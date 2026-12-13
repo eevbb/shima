@@ -44,6 +44,10 @@ impl DataDir {
         self.root.join("characters")
     }
 
+    pub fn presets_dir(&self) -> PathBuf {
+        self.root.join("presets")
+    }
+
     pub fn chats_dir(&self) -> PathBuf {
         self.root.join("chats")
     }

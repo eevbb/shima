@@ -6,12 +6,16 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use shima_protocol::chat::{BranchChat, ChatSummary, NewChat};
+use shima_protocol::presets::{AssembledPrompt, PromptPreview};
 use shima_protocol::ws::Resource;
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::chats::ChatError;
+use crate::chats::actor::ActorMsg;
 use crate::error::{ApiErr, ApiResult};
+use crate::presets::PresetStore;
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -19,6 +23,7 @@ pub fn routes() -> Router<AppState> {
         .route("/", get(list).post(create))
         .route("/{id}", delete(remove))
         .route("/{id}/branch", post(branch))
+        .route("/{id}/prompt", post(preview))
 }
 
 impl From<ChatError> for ApiErr {
@@ -63,6 +68,21 @@ async fn branch(
     let summary = state.chats.branch(&state, &user, id, branch.message_id).await?;
     state.notify(Resource::Chats);
     Ok(Json(summary))
+}
+
+/// The prompt the next reply would be written from (for the inspector).
+async fn preview(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(preview): Json<PromptPreview>,
+) -> ApiResult<Json<AssembledPrompt>> {
+    let preset = preview.preset.map(PresetStore::check).transpose()?.map(Box::new);
+    let (reply, rx) = oneshot::channel();
+    let msg = ActorMsg::Preview { user, preset, reply };
+    state.chats.send(&state, id, msg).map_err(|_| ApiErr::new(StatusCode::NOT_FOUND, "no such chat"))?;
+    let result = rx.await.map_err(|_| ApiErr::new(StatusCode::NOT_FOUND, "no such chat"))?;
+    Ok(Json(result.map_err(ApiErr::bad_request)?))
 }
 
 async fn remove(

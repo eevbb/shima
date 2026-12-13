@@ -4,6 +4,7 @@
 //! so keep it to plain serde types with no IO.
 
 pub mod chat;
+pub mod presets;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -12,6 +13,28 @@ use uuid::Uuid;
 pub const PROTOCOL_VERSION: u32 = 2;
 
 pub type UserId = Uuid;
+
+/// Author role of a prompt message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    #[default]
+    System,
+    User,
+    Assistant,
+}
+
+impl Role {
+    /// Parse a role name, case-insensitively (`model` and `char` mean assistant).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "system" => Some(Self::System),
+            "user" => Some(Self::User),
+            "assistant" | "model" | "char" | "bot" => Some(Self::Assistant),
+            _ => None,
+        }
+    }
+}
 
 /// Public view of a user account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,8 +330,8 @@ pub mod characters {
 pub mod settings {
     use super::*;
 
-    /// Per-user preferences. (Prompt presets replace the sampling fields in P4.)
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    /// Per-user preferences.
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
     #[serde(default)]
     pub struct UserSettings {
         /// The name the character sees (`{{user}}`); empty means the username.
@@ -317,23 +340,8 @@ pub mod settings {
         pub persona: String,
         /// The connection used to generate replies.
         pub connection_id: Option<Uuid>,
-        /// Total prompt + reply budget, in tokens.
-        pub context_tokens: u32,
-        pub max_tokens: u32,
-        pub temperature: Option<f64>,
-    }
-
-    impl Default for UserSettings {
-        fn default() -> Self {
-            Self {
-                display_name: String::new(),
-                persona: String::new(),
-                connection_id: None,
-                context_tokens: 32_768,
-                max_tokens: 1024,
-                temperature: None,
-            }
-        }
+        /// The preset used to build prompts (the first one if unset).
+        pub preset_id: Option<Uuid>,
     }
 }
 
@@ -386,6 +394,7 @@ pub mod ws {
         Chats,
         Connections,
         Settings,
+        Presets,
     }
 
     /// Messages sent by the server over `/api/ws`.

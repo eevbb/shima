@@ -2693,7 +2693,9 @@ dependencies = [
  "crc32fast",
  "serde",
  "serde_json",
+ "shima-protocol",
  "thiserror 2.0.21",
+ "uuid",
  "zip",
 ]
 

@@ -4,7 +4,11 @@ description = "shima's data formats and prompt logic: character cards, lorebooks
 version.workspace = true
 edition.workspace = true
 
+[dev-dependencies]
+uuid.workspace = true
+
 [dependencies]
+shima-protocol.workspace = true
 base64 = "0.23.1"
 crc32fast = "1.5.6"
 serde.workspace = true

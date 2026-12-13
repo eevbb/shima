@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::chats::{Avatar, character_avatar};
+use crate::inspector::PromptInspector;
 use crate::markdown::to_html;
 use crate::socket::{ChatView, Socket};
 use crate::util::{ago, coarse_pointer, confirm};
@@ -60,6 +61,9 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     });
     let error = RwSignal::new(None::<String>);
     let ctx = Ctx { socket, view, avatar, error };
+    let inspecting = RwSignal::new(false);
+    // Rebuild the preview when the chat changes.
+    let refresh = Signal::derive(move || view.chat.with(|c| c.as_ref().map_or(0, |c| c.seq)));
 
     // Keep the newest message in view, unless the user scrolled up to read.
     let scroller = NodeRef::<html::Div>::new();
@@ -112,6 +116,14 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 <a class="icon" href="/" title="All chats">"‹"</a>
                 {move || view! { <Avatar name=title() url=avatar.get() /> }}
                 <button class="title-button grow clamp" title="Rename" on:click=rename>{title}</button>
+                <button
+                    class="secondary small"
+                    class:active=inspecting
+                    title="See the prompt the next reply will be written from"
+                    on:click=move |_| inspecting.update(|v| *v = !*v)
+                >
+                    "Prompt"
+                </button>
             </header>
             {move || view.closed.get().map(|reason| view! { <p class="error center">{reason}</p> })}
             <div class="messages" node_ref=scroller on:scroll=on_scroll>
@@ -124,6 +136,12 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 {streaming_new}
             </div>
             <Composer ctx />
+            {move || inspecting.get().then(|| view! {
+                <div class="inspector-panel">
+                    <button class="icon close" title="Close" on:click=move |_| inspecting.set(false)>"✕"</button>
+                    <PromptInspector chat=Signal::derive(move || Some(id)) refresh=refresh />
+                </div>
+            })}
         </div>
     }
 }

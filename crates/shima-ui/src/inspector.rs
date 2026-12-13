@@ -1,0 +1,134 @@
+//! The prompt inspector: exactly what the next reply's prompt contains.
+
+use gloo_timers::callback::Timeout;
+use leptos::prelude::*;
+use shima_protocol::Role;
+use shima_protocol::presets::{AssembledPrompt, PartSource, Preset, PromptPart};
+use uuid::Uuid;
+
+use crate::api;
+
+fn role_label(role: Role) -> &'static str {
+    match role {
+        Role::System => "system",
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    }
+}
+
+/// Shows the assembled prompt for `chat`, using `preset` if given (an
+/// unsaved preset being edited) or the user's chosen one. Refreshes when
+/// either changes (debounced) or `refresh` changes.
+#[component]
+pub fn PromptInspector(
+    #[prop(into)] chat: Signal<Option<Uuid>>,
+    #[prop(optional, into)] preset: Option<Signal<Preset>>,
+    #[prop(optional, into)] refresh: Option<Signal<u64>>,
+) -> impl IntoView {
+    // Wait for a pause in typing before asking the server.
+    let debounced = RwSignal::new(preset.map(|p| p.get_untracked()));
+    let timer = StoredValue::new_local(None::<Timeout>);
+    if let Some(preset) = preset {
+        Effect::new(move |first: Option<()>| {
+            let value = preset.get();
+            if first.is_some() {
+                timer.set_value(Some(Timeout::new(400, move || debounced.set(Some(value)))));
+            }
+        });
+    }
+    let manual = RwSignal::new(0u32);
+    let prompt = LocalResource::new(move || {
+        manual.track();
+        if let Some(r) = refresh {
+            r.track();
+        }
+        let (chat, preset) = (chat.get(), debounced.get());
+        async move {
+            match chat {
+                Some(chat) => api::preview_prompt(chat, preset).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+
+    view! {
+        <div class="inspector stack">
+            <div class="row">
+                <h2 class="grow">"Prompt"</h2>
+                <button class="secondary small" on:click=move |_| manual.update(|n| *n += 1)>"Refresh"</button>
+            </div>
+            <Transition fallback=|| view! { <p class="muted">"Building…"</p> }>
+                {move || prompt.get().map(|r| match r {
+                    Err(e) => view! { <p class="error">{e}</p> }.into_any(),
+                    Ok(None) => view! { <p class="muted">"Pick a chat to preview with."</p> }.into_any(),
+                    Ok(Some(p)) => view! { <Assembled prompt=p /> }.into_any(),
+                })}
+            </Transition>
+        </div>
+    }
+}
+
+#[component]
+fn Assembled(prompt: AssembledPrompt) -> impl IntoView {
+    let budget = prompt.context_tokens.saturating_sub(prompt.max_tokens) as usize;
+    let over = prompt.tokens > budget;
+    let summary = format!(
+        "≈{} tokens of {} available ({} context − {} reply) · {} of {} messages",
+        prompt.tokens,
+        budget,
+        prompt.context_tokens,
+        prompt.max_tokens,
+        prompt.history_used,
+        prompt.history_total
+    );
+
+    // Consecutive history messages are shown as one collapsible group.
+    let mut groups: Vec<Vec<PromptPart>> = Vec::new();
+    for part in prompt.parts {
+        let is_history = matches!(part.source, PartSource::History { .. });
+        match groups.last_mut() {
+            Some(g) if is_history && matches!(g[0].source, PartSource::History { .. }) => g.push(part),
+            _ => groups.push(vec![part]),
+        }
+    }
+    let rows = groups
+        .into_iter()
+        .map(|group| {
+            if matches!(group[0].source, PartSource::History { .. }) {
+                let tokens: usize = group.iter().map(|p| p.tokens).sum();
+                let title = format!("Chat history · {} messages · ≈{tokens} tokens", group.len());
+                view! {
+                    <details class="part history">
+                        <summary>{title}</summary>
+                        {group.into_iter().map(part_view).collect_view()}
+                    </details>
+                }
+                .into_any()
+            } else {
+                group.into_iter().map(part_view).collect_view().into_any()
+            }
+        })
+        .collect_view();
+
+    view! {
+        <p class="small" class:error=over class:muted=!over>{summary}</p>
+        <div class="parts">{rows}</div>
+    }
+}
+
+fn part_view(part: PromptPart) -> impl IntoView {
+    let source = match &part.source {
+        PartSource::Block { name, .. } => name.clone(),
+        PartSource::History { index } => format!("message {}", index + 1),
+    };
+    view! {
+        <div class="part">
+            <div class="row small">
+                <span class=format!("tag role-{}", role_label(part.role))>{role_label(part.role)}</span>
+                <span class="grow clamp muted">{source}</span>
+                <span class="muted nowrap">{format!("≈{}", part.tokens)}</span>
+            </div>
+            <pre class="part-text">{part.content}</pre>
+        </div>
+    }
+}

@@ -1,0 +1,233 @@
+//! Completion presets: an ordered list of prompt blocks plus sampling
+//! settings. The prompt is built by walking the enabled blocks in order.
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::Role;
+
+/// What a block contributes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockKind {
+    /// Free text.
+    Custom,
+    /// The main instruction. A card's own system prompt replaces it (when
+    /// the preset allows), with `{{original}}` standing for this block.
+    MainPrompt,
+    Description,
+    Personality,
+    Scenario,
+    /// The user's persona.
+    Persona,
+    /// One message per `<START>` dialogue, as `{{example}}`.
+    ExampleDialogue,
+    /// Where the chat goes. Its content and role are unused.
+    ChatHistory,
+    /// Sent after the history. A card's post-history instructions replace
+    /// it (when the preset allows), with `{{original}}` standing for this block.
+    PostHistory,
+    /// Lorebook entries placed before the character (`{{lore}}`).
+    LoreBefore,
+    /// Lorebook entries placed after the character (`{{lore}}`).
+    LoreAfter,
+}
+
+impl BlockKind {
+    pub const MARKERS: [BlockKind; 10] = [
+        BlockKind::MainPrompt,
+        BlockKind::LoreBefore,
+        BlockKind::Description,
+        BlockKind::Personality,
+        BlockKind::Scenario,
+        BlockKind::Persona,
+        BlockKind::LoreAfter,
+        BlockKind::ExampleDialogue,
+        BlockKind::ChatHistory,
+        BlockKind::PostHistory,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BlockKind::Custom => "Custom",
+            BlockKind::MainPrompt => "Main prompt",
+            BlockKind::Description => "Character description",
+            BlockKind::Personality => "Character personality",
+            BlockKind::Scenario => "Scenario",
+            BlockKind::Persona => "User persona",
+            BlockKind::ExampleDialogue => "Example dialogue",
+            BlockKind::ChatHistory => "Chat history",
+            BlockKind::PostHistory => "Post-history instructions",
+            BlockKind::LoreBefore => "Lorebook (before character)",
+            BlockKind::LoreAfter => "Lorebook (after character)",
+        }
+    }
+
+    /// The template a new block of this kind starts with.
+    pub fn default_content(self) -> &'static str {
+        match self {
+            BlockKind::Custom | BlockKind::ChatHistory | BlockKind::PostHistory => "",
+            BlockKind::MainPrompt => {
+                "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}. Stay in \
+                 character, and write one reply only."
+            }
+            BlockKind::Description => "{{char}}'s description:\n{{description}}",
+            BlockKind::Personality => "{{char}}'s personality:\n{{personality}}",
+            BlockKind::Scenario => "Scenario:\n{{scenario}}",
+            BlockKind::Persona => "{{user}}'s persona:\n{{persona}}",
+            BlockKind::ExampleDialogue => "Example dialogue:\n{{example}}",
+            BlockKind::LoreBefore | BlockKind::LoreAfter => "{{lore}}",
+        }
+    }
+
+    /// Kinds that may appear once per preset.
+    pub fn is_unique(self) -> bool {
+        self != BlockKind::Custom
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptBlock {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: BlockKind,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub role: Role,
+    /// A macro template: `{{char}}`, `{{description}}`, `{{lore}}`...
+    #[serde(default)]
+    pub content: String,
+    /// Insert inside the chat history instead, this many messages from the
+    /// end (0 = after the last message). Not for the history block itself.
+    #[serde(default)]
+    pub depth: Option<u32>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl PromptBlock {
+    pub fn new(kind: BlockKind) -> Self {
+        Self {
+            id: Uuid::nil(),
+            name: kind.label().to_owned(),
+            kind,
+            enabled: true,
+            role: Role::System,
+            content: kind.default_content().to_owned(),
+            depth: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SamplingSettings {
+    /// Total budget for prompt and reply, in tokens.
+    pub context_tokens: u32,
+    /// The longest reply, in tokens.
+    pub max_tokens: u32,
+    /// `None` leaves each setting to the provider.
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub top_k: Option<u32>,
+    pub frequency_penalty: Option<f64>,
+    pub presence_penalty: Option<f64>,
+    pub stop: Vec<String>,
+}
+
+impl Default for SamplingSettings {
+    fn default() -> Self {
+        Self {
+            context_tokens: 32_768,
+            max_tokens: 1024,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+            stop: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub id: Uuid,
+    pub name: String,
+    pub blocks: Vec<PromptBlock>,
+    #[serde(default)]
+    pub sampling: SamplingSettings,
+    /// Let a card's system prompt and post-history instructions replace the
+    /// preset's.
+    #[serde(default = "yes")]
+    pub use_card_prompts: bool,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+impl Preset {
+    /// The built-in layout: main prompt, character, persona, examples,
+    /// history, post-history instructions.
+    pub fn default_named(name: &str) -> Self {
+        let blocks = BlockKind::MARKERS
+            .iter()
+            .enumerate()
+            .map(|(i, kind)| PromptBlock { id: Uuid::from_u128(i as u128 + 1), ..PromptBlock::new(*kind) })
+            .collect();
+        Self {
+            id: Uuid::nil(),
+            name: name.to_owned(),
+            blocks,
+            sampling: SamplingSettings::default(),
+            use_card_prompts: true,
+            updated_at: 0,
+        }
+    }
+}
+
+/// Where a part of an assembled prompt came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PartSource {
+    Block {
+        id: Uuid,
+        name: String,
+    },
+    /// A chat message, by its index in the chat.
+    History {
+        index: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptPart {
+    pub role: Role,
+    pub content: String,
+    pub source: PartSource,
+    /// Estimated.
+    pub tokens: usize,
+}
+
+/// The prompt as it will be sent, for the inspector.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssembledPrompt {
+    pub parts: Vec<PromptPart>,
+    /// How many of the chat's messages fit.
+    pub history_used: usize,
+    pub history_total: usize,
+    /// Estimated prompt size.
+    pub tokens: usize,
+    pub context_tokens: u32,
+    pub max_tokens: u32,
+}
+
+/// `POST /api/chats/{id}/prompt`: preview the next prompt, optionally with
+/// an unsaved preset.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PromptPreview {
+    pub preset: Option<Preset>,
+}

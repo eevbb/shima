@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 
 use shima_core::Role;
 use shima_core::card::CharacterCard;
-use shima_core::prompt::{DefaultPrompt, HistoryEntry};
+use shima_core::prompt::{HistoryEntry, PromptInput};
 use shima_protocol::chat::{
     Author, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary, GenInfo, Generation, GenerationKind,
     GenerationOutcome, Message, MessageId, Swipe,
 };
+use shima_protocol::presets::{AssembledPrompt, Preset};
 use shima_protocol::settings::UserSettings;
 use shima_protocol::ws::{ChatSync, Resource, ServerMsg};
 use shima_protocol::{UserId, UserInfo};
@@ -57,6 +58,12 @@ pub enum ActorMsg {
     Snapshot {
         reply: oneshot::Sender<Chat>,
     },
+    /// The prompt the next reply would be written from.
+    Preview {
+        user: UserInfo,
+        preset: Option<Box<Preset>>,
+        reply: oneshot::Sender<Result<AssembledPrompt, String>>,
+    },
     /// Stop for good (the chat was deleted).
     Close {
         reason: String,
@@ -75,6 +82,9 @@ pub fn reject(chat_id: ChatId, msg: ActorMsg, reason: &str) {
         }
         ActorMsg::Close { reply, .. } => {
             let _ = reply.send(());
+        }
+        ActorMsg::Preview { reply, .. } => {
+            let _ = reply.send(Err(reason.to_owned()));
         }
         ActorMsg::Unsubscribe { .. } | ActorMsg::Snapshot { .. } => {}
     }
@@ -113,9 +123,15 @@ struct Prepared {
     endpoint: Endpoint,
     model: String,
     connection: String,
+    prompt: PromptContext,
+}
+
+/// What the prompt is built from.
+struct PromptContext {
     card: Arc<CharacterCard>,
     settings: UserSettings,
     user_name: String,
+    preset: Arc<Preset>,
 }
 
 struct Actor {
@@ -226,6 +242,16 @@ impl Actor {
             ActorMsg::Snapshot { reply } => {
                 let _ = reply.send(self.chat.clone());
             }
+            ActorMsg::Preview { user, preset, reply } => {
+                let result = if self.chat.header.owner == user.id {
+                    self.prompt_context(&user, preset.map(|p| *p))
+                        .await
+                        .map(|ctx| self.assemble(&ctx, GenerationKind::New))
+                } else {
+                    Err("You can't open this chat.".to_owned())
+                };
+                let _ = reply.send(result);
+            }
             ActorMsg::Close { .. } => unreachable!("handled by run"),
         }
     }
@@ -319,7 +345,7 @@ impl Actor {
                 self.check_idle()?;
                 let prepared = self.prepare(user).await?;
                 if !text.trim().is_empty() {
-                    let op = self.user_message(user, &prepared.user_name, text);
+                    let op = self.user_message(user, &prepared.prompt.user_name, text);
                     self.commit(vec![op], by).await?;
                 }
                 self.start(prepared, user, GenerationKind::New)
@@ -409,6 +435,22 @@ impl Actor {
         ChatOp::MessageAdded { message: Message::new(Uuid::new_v4(), author, Swipe::new(text, now_ms())) }
     }
 
+    async fn prompt_context(&self, user: &UserInfo, preset: Option<Preset>) -> Result<PromptContext, String> {
+        let state = &self.state;
+        let settings = state.settings.get(user.id).await;
+        let character_id = self.chat.header.character_id.ok_or("This chat has no character.")?;
+        let card = state
+            .characters
+            .card(character_id)
+            .await
+            .ok_or("This chat's character was deleted, so it can't reply.")?;
+        let preset = match preset {
+            Some(p) => Arc::new(p),
+            None => state.presets.resolve(settings.preset_id).await,
+        };
+        Ok(PromptContext { card, user_name: user_name(user, &settings), settings, preset })
+    }
+
     async fn prepare(&self, user: &UserInfo) -> Result<Prepared, String> {
         let state = &self.state;
         let settings = state.settings.get(user.id).await;
@@ -423,50 +465,57 @@ impl Actor {
         if model.is_empty() {
             return Err(format!("Choose a model for the connection \"{}\" first.", connection.name));
         }
-        let character_id = self.chat.header.character_id.ok_or("This chat has no character.")?;
-        let card = state
-            .characters
-            .card(character_id)
-            .await
-            .ok_or("This chat's character was deleted, so it can't reply.")?;
-        Ok(Prepared {
-            endpoint,
-            model,
-            connection: connection.name.clone(),
-            card,
-            user_name: user_name(user, &settings),
-            settings,
-        })
+        let prompt = self.prompt_context(user, None).await?;
+        Ok(Prepared { endpoint, model, connection: connection.name.clone(), prompt })
     }
 
-    fn start(&mut self, p: Prepared, user: &UserInfo, kind: GenerationKind) -> Result<(), String> {
+    /// The prompt for a generation of `kind`.
+    fn assemble(&self, ctx: &PromptContext, kind: GenerationKind) -> AssembledPrompt {
         let messages = &self.chat.messages;
-        let (history_len, target) = match kind {
-            GenerationKind::New => (messages.len(), None),
-            GenerationKind::Swipe => (messages.len() - 1, messages.last()),
-            GenerationKind::Continue => (messages.len(), messages.last()),
+        let history_len = match kind {
+            GenerationKind::Swipe => messages.len().saturating_sub(1),
+            GenerationKind::New | GenerationKind::Continue => messages.len(),
         };
         let history: Vec<HistoryEntry<'_>> = messages[..history_len]
             .iter()
             .map(|m| HistoryEntry { role: role_of(&m.author), text: m.text() })
             .collect();
-        let prompt = shima_core::prompt::build(&DefaultPrompt {
-            card: &p.card,
-            user_name: &p.user_name,
-            persona: &p.settings.persona,
+        shima_core::prompt::assemble(&PromptInput {
+            preset: &ctx.preset,
+            card: &ctx.card,
+            user_name: &ctx.user_name,
+            persona: &ctx.settings.persona,
             history: &history,
-            context_tokens: p.settings.context_tokens as usize,
-            reply_tokens: p.settings.max_tokens as usize,
+            lore_before: "",
+            lore_after: "",
             seed: Uuid::new_v4().as_u64_pair().0,
-        });
+        })
+    }
+
+    fn start(&mut self, p: Prepared, user: &UserInfo, kind: GenerationKind) -> Result<(), String> {
+        let prompt = self.assemble(&p.prompt, kind);
+        let s = &p.prompt.preset.sampling;
         let request = ChatRequest {
             model: p.model.clone(),
-            messages: prompt.into_iter().map(|m| ChatMessage { role: m.role, content: m.content }).collect(),
+            messages: prompt
+                .parts
+                .into_iter()
+                .map(|m| ChatMessage { role: m.role, content: m.content })
+                .collect(),
             sampling: Sampling {
-                max_tokens: Some(p.settings.max_tokens),
-                temperature: p.settings.temperature,
-                ..Sampling::default()
+                max_tokens: Some(s.max_tokens),
+                temperature: s.temperature,
+                top_p: s.top_p,
+                top_k: s.top_k,
+                frequency_penalty: s.frequency_penalty,
+                presence_penalty: s.presence_penalty,
+                stop: s.stop.clone(),
             },
+        };
+        let messages = &self.chat.messages;
+        let target = match kind {
+            GenerationKind::New => None,
+            GenerationKind::Swipe | GenerationKind::Continue => messages.last(),
         };
 
         let (swipe, base_text, base_reasoning) = match target {
@@ -481,7 +530,7 @@ impl Actor {
             target: target.map(|m| m.id),
             author: Author::Character {
                 character_id: self.chat.header.character_id,
-                name: p.card.data.name.clone(),
+                name: p.prompt.card.data.name.clone(),
             },
             started_at: now_ms(),
             by: Some(user.id),

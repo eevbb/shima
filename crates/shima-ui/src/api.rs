@@ -8,6 +8,7 @@ use shima_protocol::auth::{ApiError, AuthStatus, Credentials};
 use shima_protocol::characters::{CharacterDetail, CharacterFields, CharacterSummary};
 use shima_protocol::chat::{BranchChat, ChatSummary, NewChat};
 use shima_protocol::connections::{ConnectionInfo, ConnectionInput, ModelInfo, ProbeModels, TestResult};
+use shima_protocol::presets::{AssembledPrompt, Preset, PromptPreview};
 use shima_protocol::settings::UserSettings;
 use uuid::Uuid;
 
@@ -51,9 +52,13 @@ async fn delete(url: &str) -> Result<(), String> {
 }
 
 /// Upload a file (or other blob) as the raw request body.
-async fn post_blob<T: DeserializeOwned>(url: &str, blob: &web_sys::Blob) -> Result<T, String> {
+async fn post_blob<T: DeserializeOwned>(
+    url: &str,
+    blob: &web_sys::Blob,
+    content_type: &str,
+) -> Result<T, String> {
     let req = Request::post(url)
-        .header("content-type", "application/octet-stream")
+        .header("content-type", content_type)
         .body(blob.clone())
         .map_err(|e| e.to_string())?;
     decode(req.send().await.map_err(network_error)?).await
@@ -132,7 +137,8 @@ pub async fn delete_character(id: Uuid) -> Result<(), String> {
 }
 
 pub async fn import_character(file: &web_sys::File) -> Result<CharacterDetail, String> {
-    post_blob(&format!("/api/characters/import?filename={}", encode_query(&file.name())), file).await
+    let url = format!("/api/characters/import?filename={}", encode_query(&file.name()));
+    post_blob(&url, file, "application/octet-stream").await
 }
 
 pub async fn set_avatar(id: Uuid, file: &web_sys::File) -> Result<CharacterDetail, String> {
@@ -169,4 +175,37 @@ pub async fn settings() -> Result<UserSettings, String> {
 
 pub async fn save_settings(settings: &UserSettings) -> Result<UserSettings, String> {
     put_json("/api/settings", settings).await
+}
+
+pub async fn list_presets() -> Result<Vec<Preset>, String> {
+    get_json("/api/presets").await
+}
+
+pub async fn preset(id: Uuid) -> Result<Preset, String> {
+    get_json(&format!("/api/presets/{id}")).await
+}
+
+pub async fn create_preset(preset: &Preset) -> Result<Preset, String> {
+    post_json("/api/presets", preset).await
+}
+
+/// Import a preset file (a preset's JSON, as exported).
+pub async fn import_preset(file: &web_sys::File) -> Result<Preset, String> {
+    post_blob("/api/presets", file, "application/json").await
+}
+
+pub async fn update_preset(id: Uuid, preset: &Preset) -> Result<Preset, String> {
+    put_json(&format!("/api/presets/{id}"), preset).await
+}
+
+pub async fn delete_preset(id: Uuid) -> Result<(), String> {
+    delete(&format!("/api/presets/{id}")).await
+}
+
+pub fn preset_export_url(id: Uuid) -> String {
+    format!("/api/presets/{id}/export")
+}
+
+pub async fn preview_prompt(chat_id: Uuid, preset: Option<Preset>) -> Result<AssembledPrompt, String> {
+    post_json(&format!("/api/chats/{chat_id}/prompt"), &PromptPreview { preset }).await
 }

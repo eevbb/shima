@@ -59,35 +59,20 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
     let display_name = RwSignal::new(settings.display_name.clone());
     let persona = RwSignal::new(settings.persona.clone());
     let connection = RwSignal::new(settings.connection_id.map(|id| id.to_string()).unwrap_or_default());
-    let context_tokens = RwSignal::new(settings.context_tokens.to_string());
-    let max_tokens = RwSignal::new(settings.max_tokens.to_string());
-    let temperature = RwSignal::new(settings.temperature.map(|t| t.to_string()).unwrap_or_default());
+    let presets = LocalResource::new(move || {
+        socket.version(Resource::Presets);
+        api::list_presets()
+    });
+    let preset = RwSignal::new(settings.preset_id.map(|id| id.to_string()).unwrap_or_default());
     let status = RwSignal::new(None::<Result<&'static str, String>>);
 
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let number = |s: RwSignal<String>, what: &str| {
-            s.get_untracked().trim().parse::<u32>().map_err(|_| format!("{what} must be a whole number."))
-        };
-        let parsed = (|| {
-            let temperature = match temperature.get_untracked().trim() {
-                "" => None,
-                t => {
-                    Some(t.parse::<f64>().map_err(|_| "Temperature must be a number, or empty.".to_owned())?)
-                }
-            };
-            Ok::<_, String>(UserSettings {
-                display_name: display_name.get_untracked(),
-                persona: persona.get_untracked(),
-                connection_id: Uuid::parse_str(&connection.get_untracked()).ok(),
-                context_tokens: number(context_tokens, "Context size")?,
-                max_tokens: number(max_tokens, "Reply length")?,
-                temperature,
-            })
-        })();
-        let settings = match parsed {
-            Ok(s) => s,
-            Err(e) => return status.set(Some(Err(e))),
+        let settings = UserSettings {
+            display_name: display_name.get_untracked(),
+            persona: persona.get_untracked(),
+            connection_id: Uuid::parse_str(&connection.get_untracked()).ok(),
+            preset_id: Uuid::parse_str(&preset.get_untracked()).ok(),
         };
         status.set(None);
         spawn_local(async move {
@@ -127,20 +112,25 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
                     </Suspense>
                 </select>
             </label>
-            <div class="row wrap">
-                <label class="grow">
-                    "Context size" <span class="hint">"Tokens for prompt and reply."</span>
-                    <input type="number" min="512" bind:value=context_tokens />
-                </label>
-                <label class="grow">
-                    "Reply length" <span class="hint">"Max tokens per reply."</span>
-                    <input type="number" min="16" bind:value=max_tokens />
-                </label>
-                <label class="grow">
-                    "Temperature" <span class="hint">"Empty uses the provider's default."</span>
-                    <input type="number" min="0" max="2" step="0.05" bind:value=temperature />
-                </label>
-            </div>
+            <label>
+                "Preset"
+                <span class="hint">"How prompts are put together, and sampling settings."</span>
+                <div class="row">
+                    <select class="grow" bind:value=preset>
+                        <option value="">"(the first one)"</option>
+                        <Suspense fallback=|| ()>
+                            {move || presets.get().and_then(Result::ok).map(|list| {
+                                list.into_iter().map(|p| {
+                                    let id = p.id.to_string();
+                                    let selected = preset.get_untracked() == id;
+                                    view! { <option value=id selected=selected>{p.name}</option> }
+                                }).collect_view()
+                            })}
+                        </Suspense>
+                    </select>
+                    <a class="button secondary" href="/presets">"Edit presets"</a>
+                </div>
+            </label>
             <div class="row">
                 <button type="submit">"Save"</button>
                 {move || status.get().map(|s| match s {

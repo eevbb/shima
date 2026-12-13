@@ -7,6 +7,7 @@ use crate::characters::CharacterStore;
 use crate::chats::ChatHub;
 use crate::config::Config;
 use crate::connections::ConnectionStore;
+use crate::presets::PresetStore;
 use crate::sessions::SessionStore;
 use crate::settings::SettingsStore;
 use crate::users::UserStore;
@@ -21,6 +22,7 @@ pub struct Inner {
     pub connections: ConnectionStore,
     pub characters: CharacterStore,
     pub settings: SettingsStore,
+    pub presets: PresetStore,
     pub chats: ChatHub,
     /// Shared HTTP client for provider requests (connection pooling).
     pub http: shima_providers::reqwest::Client,

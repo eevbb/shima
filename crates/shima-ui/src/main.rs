@@ -5,7 +5,9 @@ mod characters;
 mod chat;
 mod chats;
 mod connections;
+mod inspector;
 mod markdown;
+mod presets;
 mod settings;
 mod socket;
 mod util;
@@ -157,6 +159,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
                 <nav class="nav">
                     <A href="/" exact=true>"Chats"</A>
                     <A href="/characters">"Characters"</A>
+                    <A href="/presets">"Presets"</A>
                     <A href="/settings">"Settings"</A>
                 </nav>
                 {live_dot}
@@ -168,6 +171,8 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
                     <Route path=path!("/characters") view=characters::CharactersPage />
                     <Route path=path!("/characters/new") view=characters::NewCharacterPage />
                     <Route path=path!("/characters/:id") view=characters::CharacterPage />
+                    <Route path=path!("/presets") view=presets::PresetsPage />
+                    <Route path=path!("/presets/:id") view=presets::PresetPage />
                     <Route path=path!("/settings") view=settings::SettingsPage />
                     <Route path=path!("/connections") view=connections::ConnectionsPage />
                 </Routes>
