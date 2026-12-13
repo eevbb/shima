@@ -3,11 +3,13 @@
 use gloo_net::http::{Request, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use shima_core::lorebook::Lorebook;
 use shima_protocol::UserInfo;
 use shima_protocol::auth::{ApiError, AuthStatus, Credentials};
 use shima_protocol::characters::{CharacterDetail, CharacterFields, CharacterSummary};
 use shima_protocol::chat::{BranchChat, ChatSummary, NewChat};
 use shima_protocol::connections::{ConnectionInfo, ConnectionInput, ModelInfo, ProbeModels, TestResult};
+use shima_protocol::lorebooks::LorebookSummary;
 use shima_protocol::presets::{AssembledPrompt, Preset, PromptPreview};
 use shima_protocol::settings::UserSettings;
 use uuid::Uuid;
@@ -204,6 +206,48 @@ pub async fn delete_preset(id: Uuid) -> Result<(), String> {
 
 pub fn preset_export_url(id: Uuid) -> String {
     format!("/api/presets/{id}/export")
+}
+
+pub async fn list_lorebooks() -> Result<Vec<LorebookSummary>, String> {
+    get_json("/api/lorebooks").await
+}
+
+pub async fn lorebook(id: Uuid) -> Result<Lorebook, String> {
+    get_json(&format!("/api/lorebooks/{id}")).await
+}
+
+pub async fn create_lorebook(book: &Lorebook) -> Result<LorebookSummary, String> {
+    post_json("/api/lorebooks", book).await
+}
+
+pub async fn import_lorebook(file: &web_sys::File) -> Result<LorebookSummary, String> {
+    let url = format!("/api/lorebooks/import?filename={}", encode_query(&file.name()));
+    post_blob(&url, file, "application/json").await
+}
+
+pub async fn update_lorebook(id: Uuid, book: &Lorebook) -> Result<LorebookSummary, String> {
+    put_json(&format!("/api/lorebooks/{id}"), book).await
+}
+
+pub async fn delete_lorebook(id: Uuid) -> Result<(), String> {
+    delete(&format!("/api/lorebooks/{id}")).await
+}
+
+pub fn lorebook_export_url(id: Uuid) -> String {
+    format!("/api/lorebooks/{id}/export")
+}
+
+/// A character's embedded lorebook (`None` if the card has none).
+pub async fn character_lorebook(id: Uuid) -> Result<Option<Lorebook>, String> {
+    get_json(&format!("/api/characters/{id}/lorebook")).await
+}
+
+pub async fn set_character_lorebook(id: Uuid, book: Option<&Lorebook>) -> Result<CharacterDetail, String> {
+    put_json(&format!("/api/characters/{id}/lorebook"), &book).await
+}
+
+pub async fn set_character_lorebooks(id: Uuid, ids: &[Uuid]) -> Result<CharacterDetail, String> {
+    put_json(&format!("/api/characters/{id}/lorebooks"), &ids).await
 }
 
 pub async fn preview_prompt(chat_id: Uuid, preset: Option<Preset>) -> Result<AssembledPrompt, String> {

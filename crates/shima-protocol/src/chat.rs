@@ -109,6 +109,9 @@ pub struct ChatHeader {
     /// The chat this one was branched from, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branched_from: Option<ChatId>,
+    /// Standalone lorebooks attached to this chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lorebooks: Vec<Uuid>,
 }
 
 /// One change to a chat.
@@ -148,6 +151,10 @@ pub enum ChatOp {
     },
     Renamed {
         title: String,
+    },
+    /// The chat's attached lorebooks changed.
+    LorebooksSet {
+        ids: Vec<Uuid>,
     },
 }
 
@@ -286,6 +293,7 @@ impl Chat {
                 self.messages.remove(i);
             }
             ChatOp::Renamed { title } => self.header.title = title,
+            ChatOp::LorebooksSet { ids } => self.header.lorebooks = ids,
         }
         Ok(())
     }
@@ -386,6 +394,10 @@ pub enum ChatCommand {
     Rename {
         title: String,
     },
+    /// Attach these standalone lorebooks to the chat (replacing the list).
+    SetLorebooks {
+        ids: Vec<Uuid>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,6 +450,7 @@ mod tests {
             title: "t".into(),
             created_at: 0,
             branched_from: None,
+            lorebooks: Vec::new(),
         })
     }
 

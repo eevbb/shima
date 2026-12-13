@@ -1,0 +1,671 @@
+//! Lorebooks: the standalone library, and one editor for both standalone
+//! books and a character's embedded book.
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::hooks::{use_navigate, use_params_map};
+use shima_core::lorebook::{Lorebook, LorebookEntry};
+use shima_core::prompt::estimate_tokens;
+use shima_protocol::lorebooks::LorebookSummary;
+use shima_protocol::ws::Resource;
+use uuid::Uuid;
+
+use crate::api;
+use crate::socket::Socket;
+use crate::util::{chosen_file, confirm};
+
+#[component]
+pub fn LorebooksPage() -> impl IntoView {
+    let socket = expect_context::<Socket>();
+    let books = LocalResource::new(move || {
+        socket.version(Resource::Lorebooks);
+        api::list_lorebooks()
+    });
+    let error = RwSignal::new(None::<String>);
+    let navigate = StoredValue::new(use_navigate());
+    let open =
+        move |s: LorebookSummary| navigate.get_value()(&format!("/lorebooks/{}", s.id), Default::default());
+
+    let create = move |_| {
+        let book = Lorebook { name: Some("New lorebook".into()), ..Lorebook::default() };
+        spawn_local(async move {
+            match api::create_lorebook(&book).await {
+                Ok(s) => open(s),
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
+    let import = move |ev: leptos::ev::Event| {
+        let Some(file) = chosen_file(&ev) else { return };
+        spawn_local(async move {
+            match api::import_lorebook(&file).await {
+                Ok(s) => open(s),
+                Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
+            }
+        });
+    };
+
+    view! {
+        <div class="stack narrow">
+            <div class="row wrap">
+                <h1 class="grow">"Lorebooks"</h1>
+                <label class="button secondary">
+                    "Import"
+                    <input type="file" accept=".json,application/json" hidden on:change=import />
+                </label>
+                <button on:click=create>"New lorebook"</button>
+            </div>
+            <p class="muted small">
+                "Entries are added to the prompt when their keywords come up in the chat. "
+                "Use a lorebook in every chat (Settings), with a character (its page), or in one chat (its Lore button)."
+            </p>
+            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+                {move || books.get().map(|r| match r {
+                    Err(e) => view! { <p class="error">{e}</p> }.into_any(),
+                    Ok(list) if list.is_empty() => view! { <p class="muted center">"No lorebooks yet."</p> }.into_any(),
+                    Ok(list) => view! {
+                        <ul class="list card flush">
+                            {list.into_iter().map(|b| {
+                                let id = b.id;
+                                let delete = move |_| {
+                                    if confirm("Delete this lorebook?") {
+                                        spawn_local(async move {
+                                            if let Err(e) = api::delete_lorebook(id).await {
+                                                error.set(Some(e));
+                                            }
+                                        });
+                                    }
+                                };
+                                let entries = match b.entries {
+                                    1 => "1 entry".to_owned(),
+                                    n => format!("{n} entries"),
+                                };
+                                view! {
+                                    <li>
+                                        <div class="list-item">
+                                            <a class="grow" href=format!("/lorebooks/{id}")>
+                                                <strong class="clamp">{b.name}</strong>
+                                                <span class="muted small clamp">
+                                                    {if b.description.is_empty() { entries } else { format!("{entries} · {}", b.description) }}
+                                                </span>
+                                            </a>
+                                            <a class="icon small-icon" title="Export" href=api::lorebook_export_url(id) download>"⤓"</a>
+                                            <button class="icon" title="Delete" on:click=delete>"✕"</button>
+                                        </div>
+                                    </li>
+                                }
+                            }).collect_view()}
+                        </ul>
+                    }.into_any(),
+                })}
+            </Suspense>
+        </div>
+    }
+}
+
+/// Where the edited book is saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Standalone(Uuid),
+    /// A character's embedded book.
+    Character(Uuid),
+}
+
+fn id_param() -> Memo<Option<Uuid>> {
+    let params = use_params_map();
+    Memo::new(move |_| params.read().get("id").and_then(|s| Uuid::parse_str(&s).ok()))
+}
+
+#[component]
+pub fn LorebookPage() -> impl IntoView {
+    let id = id_param();
+    move || match id.get() {
+        Some(id) => {
+            // Loaded once: the editor keeps its own working copy until saved.
+            let book = LocalResource::new(move || api::lorebook(id));
+            view! {
+                <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+                    {move || book.get().map(|r| match r {
+                        Ok(b) => view! {
+                            <LorebookEditor initial=b target=Target::Standalone(id) back="/lorebooks".to_owned() title=None />
+                        }.into_any(),
+                        Err(e) => view! { <p class="error">{e}</p> }.into_any(),
+                    })}
+                </Suspense>
+            }
+            .into_any()
+        }
+        None => view! { <p class="muted center">"No such lorebook."</p> }.into_any(),
+    }
+}
+
+#[component]
+pub fn CharacterLorebookPage() -> impl IntoView {
+    let id = id_param();
+    move || match id.get() {
+        Some(id) => {
+            let loaded = LocalResource::new(move || async move {
+                let detail = api::character(id).await?;
+                let book = api::character_lorebook(id).await?;
+                Ok::<_, String>((detail.summary.name, book))
+            });
+            view! {
+                <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+                    {move || loaded.get().map(|r| match r {
+                        Ok((name, book)) => view! {
+                            <LorebookEditor
+                                initial=book.unwrap_or_default()
+                                target=Target::Character(id)
+                                back=format!("/characters/{id}")
+                                title=Some(format!("{name}'s lorebook"))
+                            />
+                        }.into_any(),
+                        Err(e) => view! { <p class="error">{e}</p> }.into_any(),
+                    })}
+                </Suspense>
+            }
+            .into_any()
+        }
+        None => view! { <p class="muted center">"No such character."</p> }.into_any(),
+    }
+}
+
+/// Keys as typed: comma-separated, except inside a `/regex/flags` key.
+fn split_keys(text: &str) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut open_regex = false;
+    for piece in text.split(',') {
+        match keys.last_mut() {
+            Some(last) if open_regex => {
+                last.push(',');
+                last.push_str(piece);
+            }
+            _ => keys.push(piece.to_owned()),
+        }
+        let last = keys.last().map(|k| k.trim()).unwrap_or_default();
+        open_regex = last.starts_with('/') && !is_regex_literal(last);
+    }
+    keys.into_iter().map(|k| k.trim().to_owned()).filter(|k| !k.is_empty()).collect()
+}
+
+fn is_regex_literal(key: &str) -> bool {
+    key.len() > 2
+        && key.starts_with('/')
+        && key.rfind('/').is_some_and(|end| end > 0 && key[end + 1..].chars().all(|c| "gimsuyd".contains(c)))
+}
+
+fn entry_title(e: &LorebookEntry) -> String {
+    let named = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    named(&e.name)
+        .or_else(|| named(&e.comment))
+        .or_else(|| e.keys.first().cloned())
+        .unwrap_or_else(|| "Untitled entry".into())
+}
+
+fn parse_opt_int(s: &str) -> Result<Option<i64>, ()> {
+    match s.trim() {
+        "" => Ok(None),
+        s => s.parse().map(Some).map_err(|_| ()),
+    }
+}
+
+type EditEntry = fn(&mut LorebookEntry);
+
+#[component]
+fn LorebookEditor(initial: Lorebook, target: Target, back: String, title: Option<String>) -> impl IntoView {
+    let mut initial = initial;
+    let initial_entries = std::mem::take(&mut initial.entries);
+    let next_key = StoredValue::new(initial_entries.len() as u32);
+    let entries = RwSignal::new(
+        initial_entries.into_iter().enumerate().map(|(i, e)| (i as u32, e)).collect::<Vec<_>>(),
+    );
+    let meta = RwSignal::new(initial.clone());
+    let dirty = RwSignal::new(false);
+    let status = RwSignal::new(None::<Result<&'static str, String>>);
+    let filter = RwSignal::new(String::new());
+    let open_entry = RwSignal::new(None::<u32>);
+    let touched = move || {
+        dirty.set(true);
+        status.set(None);
+    };
+    let edit_meta = move |f: &dyn Fn(&mut Lorebook)| {
+        meta.update(|m| f(m));
+        touched();
+    };
+    let edit_entry = move |key: u32, f: &dyn Fn(&mut LorebookEntry)| {
+        entries.update(|es| {
+            if let Some((_, e)) = es.iter_mut().find(|(k, _)| *k == key) {
+                f(e);
+            }
+        });
+        touched();
+    };
+
+    let navigate = StoredValue::new(use_navigate());
+    let back = StoredValue::new(back);
+    let save = move |_| {
+        let mut book = meta.get_untracked();
+        book.entries = entries.get_untracked().into_iter().map(|(_, e)| e).collect();
+        spawn_local(async move {
+            let result = match target {
+                Target::Standalone(id) => api::update_lorebook(id, &book).await.map(drop),
+                Target::Character(id) => api::set_character_lorebook(id, Some(&book)).await.map(drop),
+            };
+            match result {
+                Ok(()) => {
+                    dirty.set(false);
+                    status.set(Some(Ok("Saved.")));
+                }
+                Err(e) => status.set(Some(Err(e))),
+            }
+        });
+    };
+    let remove_embedded = move |_| {
+        let Target::Character(id) = target else { return };
+        if confirm("Remove this character's lorebook? Its entries will be lost.") {
+            spawn_local(async move {
+                match api::set_character_lorebook(id, None).await {
+                    Ok(_) => navigate.get_value()(&back.get_value(), Default::default()),
+                    Err(e) => status.set(Some(Err(e))),
+                }
+            });
+        }
+    };
+    let add_entry = move |_| {
+        let key = next_key.get_value();
+        next_key.set_value(key + 1);
+        let order =
+            entries.with_untracked(|es| es.iter().map(|(_, e)| e.insertion_order).max().unwrap_or(90) + 10);
+        entries.update(|es| {
+            es.push((key, LorebookEntry { insertion_order: order, ..LorebookEntry::default() }))
+        });
+        filter.set(String::new());
+        open_entry.set(Some(key));
+        touched();
+    };
+    let duplicate = move |key: u32| {
+        let new_key = next_key.get_value();
+        next_key.set_value(new_key + 1);
+        entries.update(|es| {
+            if let Some(i) = es.iter().position(|(k, _)| *k == key) {
+                let mut copy = es[i].1.clone();
+                copy.id = None;
+                copy.name = Some(format!("{} (copy)", entry_title(&copy)));
+                es.insert(i + 1, (new_key, copy));
+            }
+        });
+        open_entry.set(Some(new_key));
+        touched();
+    };
+    let remove = move |key: u32| {
+        if confirm("Delete this entry?") {
+            entries.update(|es| es.retain(|(k, _)| *k != key));
+            touched();
+        }
+    };
+
+    let shown = move || {
+        let needle = filter.get().trim().to_lowercase();
+        entries.with(|es| {
+            es.iter()
+                .filter(|(_, e)| {
+                    needle.is_empty()
+                        || entry_title(e).to_lowercase().contains(&needle)
+                        || e.keys.iter().any(|k| k.to_lowercase().contains(&needle))
+                        || e.content.to_lowercase().contains(&needle)
+                })
+                .map(|(k, _)| *k)
+                .collect::<Vec<_>>()
+        })
+    };
+    let count = move || entries.with(Vec::len);
+    let is_character = matches!(target, Target::Character(_));
+    let opt_num = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
+    let recursive = match initial.recursive_scanning {
+        None => "",
+        Some(true) => "on",
+        Some(false) => "off",
+    };
+
+    view! {
+        <div class="stack narrow lorebook-editor">
+            <div class="row">
+                <a class="icon" href=back.get_value()>"‹"</a>
+                {match title {
+                    Some(t) => view! { <h1 class="grow clamp">{t}</h1> }.into_any(),
+                    None => view! {
+                        <input
+                            class="grow title-input"
+                            placeholder="Lorebook name"
+                            prop:value=initial.name.clone().unwrap_or_default()
+                            on:input=move |ev| {
+                                let name = event_target_value(&ev);
+                                edit_meta(&|m| m.name = Some(name.clone()));
+                            }
+                        />
+                    }.into_any(),
+                }}
+                <button on:click=save disabled=move || !dirty.get()>"Save"</button>
+            </div>
+            <div class="row small">
+                {move || match status.get() {
+                    Some(Ok(m)) => view! { <span class="ok">{m}</span> }.into_any(),
+                    Some(Err(e)) => view! { <span class="error">{e}</span> }.into_any(),
+                    None if dirty.get() => view! { <span class="muted">"Unsaved changes"</span> }.into_any(),
+                    None => ().into_any(),
+                }}
+            </div>
+
+            <section class="card stack">
+                <label>
+                    "Description"
+                    <input
+                        prop:value=initial.description.clone().unwrap_or_default()
+                        on:input=move |ev| {
+                            let v = event_target_value(&ev);
+                            edit_meta(&|m| m.description = Some(v.clone()).filter(|v| !v.trim().is_empty()));
+                        }
+                    />
+                </label>
+                <div class="row wrap">
+                    <label class="grow">
+                        "Scan depth"
+                        <span class="hint">"Recent messages searched; empty = the preset's"</span>
+                        <input inputmode="numeric" prop:value=opt_num(initial.scan_depth) on:input=move |ev| {
+                            if let Ok(v) = parse_opt_int(&event_target_value(&ev)) {
+                                edit_meta(&|m| m.scan_depth = v);
+                            }
+                        } />
+                    </label>
+                    <label class="grow">
+                        "Token budget"
+                        <span class="hint">"For this book; empty = no own limit"</span>
+                        <input inputmode="numeric" prop:value=opt_num(initial.token_budget) on:input=move |ev| {
+                            if let Ok(v) = parse_opt_int(&event_target_value(&ev)) {
+                                edit_meta(&|m| m.token_budget = v);
+                            }
+                        } />
+                    </label>
+                    <label class="grow">
+                        "Recursive scanning"
+                        <span class="hint">"Entries can trigger entries"</span>
+                        <select on:change=move |ev| {
+                            let v = match event_target_value(&ev).as_str() {
+                                "on" => Some(true),
+                                "off" => Some(false),
+                                _ => None,
+                            };
+                            edit_meta(&|m| m.recursive_scanning = v);
+                        }>
+                            <option value="" selected=recursive.is_empty()>"As the preset says"</option>
+                            <option value="on" selected=recursive == "on">"On"</option>
+                            <option value="off" selected=recursive == "off">"Off"</option>
+                        </select>
+                    </label>
+                </div>
+            </section>
+
+            <div class="row wrap">
+                <h2 class="grow">{move || format!("Entries ({})", count())}</h2>
+                <input class="search" type="search" placeholder="Filter" bind:value=filter />
+                <button class="secondary" on:click=add_entry>"Add entry"</button>
+            </div>
+            <ul class="entries">
+                <For
+                    each=shown
+                    key=|k| *k
+                    children=move |key| view! { <EntryRow key entries edit_entry open_entry duplicate remove /> }
+                />
+            </ul>
+            {move || (count() == 0).then(|| view! { <p class="muted center">"No entries yet."</p> })}
+            {is_character.then(|| view! {
+                <div class="row">
+                    <button class="danger secondary" on:click=remove_embedded>"Remove this lorebook from the card"</button>
+                </div>
+            })}
+        </div>
+    }
+}
+
+#[component]
+fn EntryRow(
+    key: u32,
+    entries: RwSignal<Vec<(u32, LorebookEntry)>>,
+    edit_entry: impl Fn(u32, &dyn Fn(&mut LorebookEntry)) + Copy + Send + Sync + 'static,
+    open_entry: RwSignal<Option<u32>>,
+    duplicate: impl Fn(u32) + Copy + Send + Sync + 'static,
+    remove: impl Fn(u32) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let entry = move || entries.with(|es| es.iter().find(|(k, _)| *k == key).map(|(_, e)| e.clone()));
+    let Some(initial) = entry() else { return ().into_any() };
+    let update = move |f: &dyn Fn(&mut LorebookEntry)| edit_entry(key, f);
+    let expanded = move || open_entry.get() == Some(key);
+    let toggle = move |_| open_entry.update(|o| *o = if *o == Some(key) { None } else { Some(key) });
+
+    let enabled = move || entry().is_some_and(|e| e.enabled);
+    let title = move || entry().map(|e| entry_title(&e)).unwrap_or_default();
+    let tags = move || {
+        entry().map(|e| {
+            let parsed = e.parsed_content();
+            let mut tags = Vec::new();
+            if e.constant == Some(true) {
+                tags.push("always".to_owned());
+            }
+            if e.use_regex {
+                tags.push("regex".to_owned());
+            }
+            if e.position.as_deref().is_some_and(|p| p.starts_with("after")) {
+                tags.push("after char".to_owned());
+            }
+            if !parsed.decorators.is_empty() {
+                tags.push(format!("{} @@", parsed.decorators.len()));
+            }
+            tags.push(format!("~{} tokens", estimate_tokens(parsed.text.trim())));
+            tags.into_iter().map(|t| view! { <span class="tag">{t}</span> }).collect_view()
+        })
+    };
+    let keys_preview = move || entry().map(|e| e.keys.join(", ")).unwrap_or_default();
+
+    view! {
+        <li class="entry card" class:disabled=move || !enabled()>
+            <div class="entry-head">
+                <input
+                    type="checkbox"
+                    title="Enabled"
+                    prop:checked=initial.enabled
+                    on:change=move |ev| {
+                        let on = event_target_checked(&ev);
+                        update(&|e| e.enabled = on);
+                    }
+                />
+                <button class="block-name grow" on:click=toggle>
+                    <span class="stack tight grow">
+                        <span class="clamp"><strong>{title}</strong></span>
+                        <span class="muted small clamp">{keys_preview}</span>
+                    </span>
+                    {tags}
+                </button>
+                <button class="icon" title="Duplicate" on:click=move |_| duplicate(key)>"⧉"</button>
+                <button class="icon" title="Delete" on:click=move |_| remove(key)>"✕"</button>
+            </div>
+            {move || expanded().then(|| view! { <EntryDetails initial=initial.clone() update /> })}
+        </li>
+    }
+    .into_any()
+}
+
+#[component]
+fn EntryDetails(
+    initial: LorebookEntry,
+    update: impl Fn(&dyn Fn(&mut LorebookEntry)) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let flag = |label: &'static str, hint: &'static str, on: bool, set: EditEntry, unset: EditEntry| {
+        view! {
+            <label class="inline" title=hint>
+                <input type="checkbox" prop:checked=on on:change=move |ev| {
+                    if event_target_checked(&ev) { update(&set) } else { update(&unset) }
+                } />
+                {label}
+            </label>
+        }
+    };
+    let after = initial.position.as_deref().is_some_and(|p| p.starts_with("after"));
+    let order_invalid = RwSignal::new(false);
+    let priority_invalid = RwSignal::new(false);
+
+    view! {
+        <div class="block-body stack">
+            <div class="row wrap">
+                <label class="grow">
+                    "Name"
+                    <input prop:value=initial.name.clone().unwrap_or_default() on:input=move |ev| {
+                        let v = event_target_value(&ev);
+                        update(&|e| e.name = Some(v.trim().to_owned()).filter(|v| !v.is_empty()));
+                    } />
+                </label>
+                <label>
+                    "Position"
+                    <select on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        update(&|e| e.position = Some(v.clone()));
+                    }>
+                        <option value="before_char" selected=!after>"Before the character"</option>
+                        <option value="after_char" selected=after>"After the character"</option>
+                    </select>
+                </label>
+            </div>
+            <label>
+                "Keywords"
+                <span class="hint">"Comma-separated. Whole words, any case (unless set below); /regex/i works too."</span>
+                <input prop:value=initial.keys.join(", ") on:input=move |ev| {
+                    let keys = split_keys(&event_target_value(&ev));
+                    update(&|e| e.keys = keys.clone());
+                } />
+            </label>
+            <label>
+                "And also one of"
+                <span class="hint">"Optional: only activate if one of these is there too."</span>
+                <input prop:value=initial.secondary_keys.clone().unwrap_or_default().join(", ") on:input=move |ev| {
+                    let keys = split_keys(&event_target_value(&ev));
+                    update(&|e| {
+                        e.selective = Some(!keys.is_empty());
+                        e.secondary_keys = Some(keys.clone());
+                    });
+                } />
+            </label>
+            <label>
+                "Content"
+                <span class="hint">
+                    "Macros work. Lines starting with @@ are decorators: @@depth 2, @@role user, @@activate_only_after 5, "
+                    "@@exclude_keys a,b, @@scan_depth 10… go at the top."
+                </span>
+                <textarea rows=6 prop:value=initial.content.clone() on:input=move |ev| {
+                    let v = event_target_value(&ev);
+                    update(&|e| e.content = v.clone());
+                }></textarea>
+            </label>
+            <div class="row wrap">
+                <label class="grow">
+                    "Order"
+                    <span class="hint">"Lower goes first"</span>
+                    <input inputmode="numeric" class:invalid=order_invalid prop:value=initial.insertion_order.to_string() on:input=move |ev| {
+                        match event_target_value(&ev).trim().parse::<i64>() {
+                            Ok(v) => {
+                                order_invalid.set(false);
+                                update(&|e| e.insertion_order = v);
+                            }
+                            Err(_) => order_invalid.set(true),
+                        }
+                    } />
+                </label>
+                <label class="grow">
+                    "Priority"
+                    <span class="hint">"Kept first when over budget"</span>
+                    <input inputmode="numeric" class:invalid=priority_invalid prop:value=initial.priority.map(|p| p.to_string()).unwrap_or_default() on:input=move |ev| {
+                        match parse_opt_int(&event_target_value(&ev)) {
+                            Ok(v) => {
+                                priority_invalid.set(false);
+                                update(&|e| e.priority = v);
+                            }
+                            Err(()) => priority_invalid.set(true),
+                        }
+                    } />
+                </label>
+            </div>
+            <div class="row wrap">
+                {flag("Always active", "Added whether or not a keyword appears", initial.constant == Some(true),
+                    |e| e.constant = Some(true), |e| e.constant = Some(false))}
+                {flag("Case-sensitive", "Keywords must match case", initial.case_sensitive == Some(true),
+                    |e| e.case_sensitive = Some(true), |e| e.case_sensitive = Some(false))}
+                {flag("Keywords are regular expressions", "Each keyword is a regex", initial.use_regex,
+                    |e| e.use_regex = true, |e| e.use_regex = false)}
+            </div>
+            <label>
+                "Notes"
+                <span class="hint">"For you; not sent."</span>
+                <input prop:value=initial.comment.clone().unwrap_or_default() on:input=move |ev| {
+                    let v = event_target_value(&ev);
+                    update(&|e| e.comment = Some(v.clone()).filter(|v| !v.trim().is_empty()));
+                } />
+            </label>
+        </div>
+    }
+}
+
+/// Checkboxes for choosing standalone lorebooks.
+#[component]
+pub fn LorebookPicker(
+    #[prop(into)] selected: Signal<Vec<Uuid>>,
+    on_change: impl Fn(Vec<Uuid>) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let socket = expect_context::<Socket>();
+    let books = LocalResource::new(move || {
+        socket.version(Resource::Lorebooks);
+        api::list_lorebooks()
+    });
+    view! {
+        <Suspense fallback=|| view! { <p class="muted small">"Loading…"</p> }>
+            {move || books.get().map(|r| match r {
+                Err(e) => view! { <p class="error">{e}</p> }.into_any(),
+                Ok(list) if list.is_empty() => view! {
+                    <p class="muted small">"No lorebooks yet. " <a href="/lorebooks">"Make or import one"</a></p>
+                }.into_any(),
+                Ok(list) => view! {
+                    <div class="stack tight">
+                        {list.into_iter().map(|b| {
+                            let id = b.id;
+                            let checked = move || selected.with(|s| s.contains(&id));
+                            view! {
+                                <label class="inline">
+                                    <input type="checkbox" prop:checked=checked on:change=move |ev| {
+                                        let mut ids = selected.get_untracked();
+                                        ids.retain(|x| *x != id);
+                                        if event_target_checked(&ev) {
+                                            ids.push(id);
+                                        }
+                                        on_change(ids);
+                                    } />
+                                    {b.name}
+                                    <span class="muted small">{format!(" · {}", b.entries)}</span>
+                                </label>
+                            }
+                        }).collect_view()}
+                    </div>
+                }.into_any(),
+            })}
+        </Suspense>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_split_on_commas_but_not_inside_regexes() {
+        assert_eq!(split_keys(" dragon, wyrm ,, "), ["dragon", "wyrm"]);
+        assert_eq!(split_keys("/a{1,3}/i, b"), ["/a{1,3}/i", "b"]);
+        assert_eq!(split_keys("/unclosed, b"), ["/unclosed, b"]);
+    }
+}

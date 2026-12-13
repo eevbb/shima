@@ -153,6 +153,26 @@ impl Default for SamplingSettings {
     }
 }
 
+/// Defaults for lorebook scanning (a lorebook's own settings win).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoreSettings {
+    /// How many recent messages are scanned for keys.
+    pub scan_depth: u32,
+    /// The most lorebook text added to a prompt, in tokens.
+    pub token_budget: u32,
+    /// Whether activated entries can activate others.
+    pub recursive: bool,
+    /// How many rounds of that.
+    pub max_recursion: u32,
+}
+
+impl Default for LoreSettings {
+    fn default() -> Self {
+        Self { scan_depth: 4, token_budget: 2048, recursive: false, max_recursion: 3 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Preset {
     pub id: Uuid,
@@ -160,6 +180,8 @@ pub struct Preset {
     pub blocks: Vec<PromptBlock>,
     #[serde(default)]
     pub sampling: SamplingSettings,
+    #[serde(default)]
+    pub lore: LoreSettings,
     /// Let a card's system prompt and post-history instructions replace the
     /// preset's.
     #[serde(default = "yes")]
@@ -182,6 +204,7 @@ impl Preset {
             name: name.to_owned(),
             blocks,
             sampling: SamplingSettings::default(),
+            lore: LoreSettings::default(),
             use_card_prompts: true,
             updated_at: 0,
         }
@@ -199,6 +222,11 @@ pub enum PartSource {
     /// A chat message, by its index in the chat.
     History {
         index: usize,
+    },
+    /// A lorebook entry placed inside the chat.
+    Lore {
+        book: String,
+        entry: String,
     },
 }
 
@@ -222,6 +250,24 @@ pub struct AssembledPrompt {
     pub tokens: usize,
     pub context_tokens: u32,
     pub max_tokens: u32,
+    /// Every lorebook entry that activated, and whether it fit the budget.
+    #[serde(default)]
+    pub lore: Vec<LoreHit>,
+    /// Problems found while scanning (e.g. invalid regex keys).
+    #[serde(default)]
+    pub lore_warnings: Vec<String>,
+}
+
+/// One activated lorebook entry, for the inspector.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoreHit {
+    pub book: String,
+    pub entry: String,
+    /// Why it activated, e.g. `key "dragon"`.
+    pub reason: String,
+    pub tokens: usize,
+    /// False if it was left out to stay within the token budget.
+    pub included: bool,
 }
 
 /// `POST /api/chats/{id}/prompt`: preview the next prompt, optionally with

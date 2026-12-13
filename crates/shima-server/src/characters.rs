@@ -11,6 +11,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use shima_core::card::{self, Asset, CardData, CharacterCard, URI_EMBEDDED};
+use shima_core::lorebook::Lorebook;
 use shima_protocol::characters::{CharacterDetail, CharacterFields, CharacterSummary, ExportFormat};
 use shima_protocol::chat::CharacterId;
 use tokio::sync::RwLock;
@@ -26,6 +27,9 @@ struct Meta {
     /// The name of the file this was imported from, if any.
     #[serde(default)]
     source_file: Option<String>,
+    /// Standalone lorebooks linked to the character.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lorebooks: Vec<Uuid>,
 }
 
 #[derive(Clone)]
@@ -194,7 +198,60 @@ impl CharacterStore {
             fields: fields_of(d),
             lorebook_entries: d.character_book.as_ref().map_or(0, |b| b.entries.len()),
             asset_count: d.assets.as_ref().map_or(0, Vec::len),
+            lorebooks: entry.meta.lorebooks.clone(),
         })
+    }
+
+    /// The standalone lorebooks linked to a character.
+    pub async fn linked_lorebooks(&self, id: CharacterId) -> Vec<Uuid> {
+        self.entries.read().await.get(&id).map(|e| e.meta.lorebooks.clone()).unwrap_or_default()
+    }
+
+    /// The card's embedded lorebook.
+    pub async fn lorebook(&self, id: CharacterId) -> Result<Option<Lorebook>, CharacterError> {
+        let entries = self.entries.read().await;
+        let entry = entries.get(&id).ok_or(CharacterError::NotFound)?;
+        Ok(entry.card.data.character_book.clone())
+    }
+
+    /// Replace the embedded lorebook (`None` removes it).
+    pub async fn set_lorebook(&self, id: CharacterId, book: Option<Lorebook>) -> Result<(), CharacterError> {
+        self.modify(id, |card, _| {
+            card.data.character_book = book;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_linked_lorebooks(&self, id: CharacterId, ids: Vec<Uuid>) -> Result<(), CharacterError> {
+        let mut ids = ids;
+        let mut seen = std::collections::HashSet::new();
+        ids.retain(|id| seen.insert(*id));
+        self.modify(id, |_, meta| {
+            meta.lorebooks = ids;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Change a character's card and meta, and save both.
+    async fn modify(
+        &self,
+        id: CharacterId,
+        change: impl FnOnce(&mut CharacterCard, &mut Meta) -> Result<(), CharacterError>,
+    ) -> Result<(), CharacterError> {
+        let mut entries = self.entries.write().await;
+        let entry = entries.get_mut(&id).ok_or(CharacterError::NotFound)?;
+        let mut card = (*entry.card).clone();
+        let mut meta = entry.meta.clone();
+        change(&mut card, &mut meta)?;
+        meta.updated_at = now_ms();
+        let dir = self.path(id);
+        storage::write_atomic(&dir.join("card.json"), card::to_json_v3(&card)).await?;
+        storage::write_json(&dir.join("meta.json"), &meta).await?;
+        entry.card = Arc::new(card);
+        entry.meta = meta;
+        Ok(())
     }
 
     pub async fn avatar(&self, id: CharacterId) -> Option<Vec<u8>> {
@@ -213,8 +270,12 @@ impl CharacterStore {
         let id = Uuid::new_v4();
         let dir = self.path(id);
         let now = now_ms();
-        let meta =
-            Meta { created_at: now, updated_at: now, source_file: original.as_ref().map(|o| o.1.clone()) };
+        let meta = Meta {
+            created_at: now,
+            updated_at: now,
+            source_file: original.as_ref().map(|o| o.1.clone()),
+            lorebooks: Vec::new(),
+        };
         storage::write_atomic(&dir.join("card.json"), card::to_json_v3(&card)).await?;
         if let Some(avatar) = avatar {
             storage::write_atomic(&dir.join("avatar"), avatar.to_vec()).await?;
@@ -248,18 +309,7 @@ impl CharacterStore {
     }
 
     pub async fn update(&self, id: CharacterId, fields: CharacterFields) -> Result<(), CharacterError> {
-        let mut entries = self.entries.write().await;
-        let entry = entries.get_mut(&id).ok_or(CharacterError::NotFound)?;
-        let mut card = (*entry.card).clone();
-        apply_fields(&mut card.data, fields)?;
-        let mut meta = entry.meta.clone();
-        meta.updated_at = now_ms();
-        let dir = self.path(id);
-        storage::write_atomic(&dir.join("card.json"), card::to_json_v3(&card)).await?;
-        storage::write_json(&dir.join("meta.json"), &meta).await?;
-        entry.card = Arc::new(card);
-        entry.meta = meta;
-        Ok(())
+        self.modify(id, |card, _| apply_fields(&mut card.data, fields)).await
     }
 
     pub async fn set_avatar(&self, id: CharacterId, image: Vec<u8>) -> Result<(), CharacterError> {

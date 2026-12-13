@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Bumped whenever the WebSocket or REST shapes change incompatibly.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 pub type UserId = Uuid;
 
@@ -314,6 +314,9 @@ pub mod characters {
         /// Entries in the embedded lorebook (0 if there is none).
         pub lorebook_entries: usize,
         pub asset_count: usize,
+        /// Standalone lorebooks linked to this character.
+        #[serde(default)]
+        pub lorebooks: Vec<Uuid>,
     }
 
     /// Export formats for `GET /api/characters/{id}/export?format=...`.
@@ -342,6 +345,24 @@ pub mod settings {
         pub connection_id: Option<Uuid>,
         /// The preset used to build prompts (the first one if unset).
         pub preset_id: Option<Uuid>,
+        /// Standalone lorebooks used in all of this user's chats.
+        pub lorebook_ids: Vec<Uuid>,
+    }
+}
+
+pub mod lorebooks {
+    //! Standalone lorebooks (the books themselves are `shima_core::lorebook::Lorebook`).
+
+    use super::*;
+
+    /// `GET /api/lorebooks`
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct LorebookSummary {
+        pub id: Uuid,
+        pub name: String,
+        pub description: String,
+        pub entries: usize,
+        pub updated_at: u64,
     }
 }
 
@@ -395,6 +416,7 @@ pub mod ws {
         Connections,
         Settings,
         Presets,
+        Lorebooks,
     }
 
     /// Messages sent by the server over `/api/ws`.

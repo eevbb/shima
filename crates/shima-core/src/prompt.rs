@@ -8,6 +8,7 @@ use shima_protocol::presets::{AssembledPrompt, BlockKind, PartSource, Preset, Pr
 
 use crate::Role;
 use crate::card::CharacterCard;
+use crate::lorebook::activate::{LoreSource, Placement, ScanInput, activate};
 use crate::macros::{MapEnv, RenderMode, render};
 
 #[derive(Debug, Clone, Copy)]
@@ -24,9 +25,10 @@ pub struct PromptInput<'a> {
     pub persona: &'a str,
     /// Oldest first.
     pub history: &'a [HistoryEntry<'a>],
-    /// Activated lorebook text for the two lore slots (empty until lorebooks).
-    pub lore_before: &'a str,
-    pub lore_after: &'a str,
+    /// Lorebooks to scan, in priority order (chat, character, global).
+    pub lore: &'a [LoreSource<'a>],
+    /// Which greeting the chat starts with, for `@@is_greeting`.
+    pub greeting: Option<usize>,
     /// Seeds `{{random}}`, `{{roll}}` and `{{pick}}`.
     pub seed: u64,
 }
@@ -81,7 +83,12 @@ fn render_part(template: &str, block: &PromptBlock, env: &mut MapEnv) -> Option<
 
 /// What one (non-history) block renders to: usually one part, none if its
 /// source is empty, one per dialogue for examples.
-fn render_block(block: &PromptBlock, input: &PromptInput<'_>, env: &mut MapEnv) -> Vec<PromptPart> {
+fn render_block(
+    block: &PromptBlock,
+    input: &PromptInput<'_>,
+    lore: &Lore,
+    env: &mut MapEnv,
+) -> Vec<PromptPart> {
     let d = &input.card.data;
     // A card prompt replaces the block, with {{original}} standing for it.
     let with_card_override = |card_text: &str, env: &mut MapEnv| {
@@ -121,11 +128,11 @@ fn render_block(block: &PromptBlock, input: &PromptInput<'_>, env: &mut MapEnv) 
         BlockKind::Persona if has(input.persona) => {
             render_part(&block.content, block, env).into_iter().collect()
         }
-        BlockKind::LoreBefore if has(input.lore_before) => {
-            with_value("lore", input.lore_before, env).into_iter().collect()
+        BlockKind::LoreBefore if has(&lore.before) => {
+            with_value("lore", &lore.before, env).into_iter().collect()
         }
-        BlockKind::LoreAfter if has(input.lore_after) => {
-            with_value("lore", input.lore_after, env).into_iter().collect()
+        BlockKind::LoreAfter if has(&lore.after) => {
+            with_value("lore", &lore.after, env).into_iter().collect()
         }
         BlockKind::ExampleDialogue => example_dialogues(&d.mes_example)
             .into_iter()
@@ -136,26 +143,103 @@ fn render_block(block: &PromptBlock, input: &PromptInput<'_>, env: &mut MapEnv) 
     }
 }
 
+/// Where an injected part goes in the chat.
+#[derive(Debug, Clone, Copy)]
+enum Spot {
+    /// Before the last n messages.
+    FromEnd(usize),
+    /// After the first n messages.
+    FromStart(usize),
+}
+
+/// Activated lorebook text, by where it goes.
+#[derive(Default)]
+struct Lore {
+    before: String,
+    after: String,
+    in_chat: Vec<(Spot, PromptPart)>,
+    hits: Vec<shima_protocol::presets::LoreHit>,
+    warnings: Vec<String>,
+}
+
+fn scan_lore(input: &PromptInput<'_>) -> Lore {
+    if input.lore.is_empty() {
+        return Lore::default();
+    }
+    // A separate environment, so scanning doesn't shift `{{random}}` in the prompt.
+    let mut scan_env = macro_env(input.card, input.user_name, input.persona, input.seed);
+    let texts: Vec<String> =
+        input.history.iter().map(|h| render(h.text, &mut scan_env, RenderMode::Scan)).collect();
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let (activated, warnings) =
+        activate(input.lore, &ScanInput { history: &texts, greeting: input.greeting }, &input.preset.lore);
+
+    let mut env = macro_env(input.card, input.user_name, input.persona, input.seed);
+    let mut lore = Lore { warnings, ..Lore::default() };
+    for a in activated {
+        if a.hit.included {
+            let text = render(&a.text, &mut env, RenderMode::Prompt);
+            let text = text.trim();
+            if !text.is_empty() {
+                match a.placement {
+                    Placement::BeforeChar | Placement::AfterChar => {
+                        let slot = if a.placement == Placement::BeforeChar {
+                            &mut lore.before
+                        } else {
+                            &mut lore.after
+                        };
+                        if !slot.is_empty() {
+                            slot.push('\n');
+                        }
+                        slot.push_str(text);
+                    }
+                    Placement::InChat { depth, from_start, role } => {
+                        let spot = if from_start {
+                            Spot::FromStart(depth as usize)
+                        } else {
+                            Spot::FromEnd(depth as usize)
+                        };
+                        let part = PromptPart {
+                            role,
+                            content: text.to_owned(),
+                            source: PartSource::Lore { book: a.hit.book.clone(), entry: a.hit.entry.clone() },
+                            tokens: estimate_tokens(text) + MESSAGE_OVERHEAD,
+                        };
+                        lore.in_chat.push((spot, part));
+                    }
+                }
+            }
+        }
+        lore.hits.push(a.hit);
+    }
+    lore
+}
+
 pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
     let preset = input.preset;
+    let mut lore = scan_lore(input);
     let mut env = macro_env(input.card, input.user_name, input.persona, input.seed);
 
     // Blocks before and after the history, and those injected at a depth.
     let mut before = Vec::new();
     let mut after = Vec::new();
-    let mut injected: Vec<(usize, PromptPart)> = Vec::new();
+    let mut injected: Vec<(Spot, PromptPart)> = Vec::new();
     let mut has_history = false;
     for block in preset.blocks.iter().filter(|b| b.enabled) {
         if block.kind == BlockKind::ChatHistory {
             has_history = true;
             continue;
         }
-        let parts = render_block(block, input, &mut env);
+        let parts = render_block(block, input, &lore, &mut env);
         match block.depth {
-            Some(depth) => injected.extend(parts.into_iter().map(|p| (depth as usize, p))),
+            Some(depth) => injected.extend(parts.into_iter().map(|p| (Spot::FromEnd(depth as usize), p))),
             None if has_history => after.extend(parts),
             None => before.extend(parts),
         }
+    }
+    // In-chat lore needs a history to go into.
+    if has_history {
+        injected.append(&mut lore.in_chat);
     }
 
     // Fit as much recent history as the budget allows; always the newest message.
@@ -185,11 +269,15 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
     let history_used = history.len();
 
     // Depth n goes before the last n messages (deeper than the history: first).
-    // Injections at the same spot keep their preset order.
+    // Injections at the same spot keep their order: preset blocks, then lore.
+    let position = |spot: Spot| match spot {
+        Spot::FromEnd(depth) => history_used.saturating_sub(depth),
+        Spot::FromStart(depth) => depth.min(history_used),
+    };
     let mut chat = Vec::with_capacity(history.len() + injected.len());
     let mut history = history.into_iter();
-    for position in 0..=history_used {
-        for (_, p) in injected.iter().filter(|(depth, _)| history_used.saturating_sub(*depth) == position) {
+    for at in 0..=history_used {
+        for (_, p) in injected.iter().filter(|(spot, _)| position(*spot) == at) {
             chat.push(p.clone());
         }
         chat.extend(history.next());
@@ -205,6 +293,8 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
         history_total: input.history.len(),
         context_tokens: preset.sampling.context_tokens,
         max_tokens: preset.sampling.max_tokens,
+        lore: lore.hits,
+        lore_warnings: lore.warnings,
     }
 }
 
@@ -243,8 +333,8 @@ mod tests {
             user_name: "Mo",
             persona: "",
             history,
-            lore_before: "",
-            lore_after: "",
+            lore: &[],
+            greeting: None,
             seed: 1,
         }
     }
@@ -344,11 +434,38 @@ mod tests {
     }
 
     #[test]
-    fn lore_slots_render_only_with_lore() {
+    fn lorebook_entries_fill_slots_and_inject_into_chat() {
+        use crate::lorebook::{Lorebook, LorebookEntry};
+        let entry = |keys: &[&str], content: &str, position: Option<&str>| LorebookEntry {
+            keys: keys.iter().map(|k| (*k).to_owned()).collect(),
+            content: content.into(),
+            position: position.map(Into::into),
+            ..LorebookEntry::default()
+        };
+        let book = Lorebook {
+            entries: vec![
+                entry(&["dragon"], "Dragons are real, {{user}}.", None),
+                entry(&["dragon"], "Dragons fear {{char}}.", Some("after_char")),
+                entry(&["dragon"], "@@depth 0\n[Dragon nearby]", None),
+                entry(&["unicorn"], "No.", None),
+            ],
+            ..Default::default()
+        };
         let (card, preset) = (card(), Preset::default_named("p"));
-        let mut i = input(&preset, &card, &[]);
+        let history = [h(Role::User, "a dragon!")];
+        let mut i = input(&preset, &card, &history);
         assert!(!texts(&assemble(&i)).iter().any(|t| t.contains("Dragons")));
-        i.lore_before = "Dragons are real.";
-        assert_eq!(assemble(&i).parts[1].content, "Dragons are real.");
+
+        let sources = [LoreSource { name: "World", book: &book }];
+        i.lore = &sources;
+        let out = assemble(&i);
+        let t = texts(&out);
+        assert_eq!(t[1], "Dragons are real, Mo.");
+        assert_eq!(t[4], "Dragons fear Aki.");
+        let note = t.iter().position(|t| *t == "[Dragon nearby]").unwrap();
+        assert_eq!(t[note + 1], "Be brief.", "depth 0 is after the last message");
+        assert_eq!(out.lore.len(), 3);
+        assert!(out.lore.iter().all(|h| h.included && h.book == "World"));
+        assert_eq!(out.parts[note].source, PartSource::Lore { book: "World".into(), entry: "dragon".into() });
     }
 }

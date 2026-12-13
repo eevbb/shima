@@ -4,6 +4,7 @@
 //! standalone lorebook files. Activation logic lives elsewhere (later phase);
 //! this module is the data model, file format and decorator parsing.
 
+pub mod activate;
 pub mod decorators;
 
 use serde::{Deserialize, Serialize};

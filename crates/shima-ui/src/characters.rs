@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::chats::{Avatar, start_chat};
+use crate::lorebooks::LorebookPicker;
 use crate::socket::Socket;
 use crate::util::{ago, chosen_file, confirm};
 
@@ -175,6 +176,20 @@ fn CharacterDetailView(detail: CharacterDetail) -> impl IntoView {
         editing.set(false);
         Ok(())
     });
+    let linked = RwSignal::new(detail.lorebooks.clone());
+    let set_linked = move |ids: Vec<Uuid>| {
+        linked.set(ids.clone());
+        spawn_local(async move {
+            if let Err(e) = api::set_character_lorebooks(id, &ids).await {
+                error.set(Some(e));
+            }
+        });
+    };
+    let embedded = match detail.lorebook_entries {
+        0 => "This card has no lorebook of its own.".to_owned(),
+        1 => "The card's own lorebook has 1 entry.".to_owned(),
+        n => format!("The card's own lorebook has {n} entries."),
+    };
     let avatar = s.has_avatar.then(|| api::avatar_url(id, s.updated_at));
     let f = detail.fields.clone();
     let greetings = 1 + f.alternate_greetings.len();
@@ -234,6 +249,17 @@ fn CharacterDetailView(detail: CharacterDetail) -> impl IntoView {
                 }
                 .into_any()
             }}
+            <section class="card stack">
+                <h2>"Lorebooks"</h2>
+                <div class="row wrap">
+                    <span class="grow">{embedded}</span>
+                    <a class="button secondary" href=format!("/characters/{id}/lorebook")>
+                        {if detail.lorebook_entries > 0 { "Edit" } else { "Create one" }}
+                    </a>
+                </div>
+                <p class="hint">"Standalone lorebooks used in every chat with this character:"</p>
+                <LorebookPicker selected=linked on_change=set_linked />
+            </section>
             <section class="card">
                 <h2>"Chats"</h2>
                 <Suspense fallback=|| ()>

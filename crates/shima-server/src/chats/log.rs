@@ -104,6 +104,7 @@ mod tests {
             title: "a".into(),
             created_at: 1,
             branched_from: None,
+            lorebooks: Vec::new(),
         };
         let ev = |seq, title: &str| ChatEvent {
             seq,

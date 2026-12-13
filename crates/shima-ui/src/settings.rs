@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::Logout;
 use crate::api;
+use crate::lorebooks::LorebookPicker;
 use crate::socket::{ConnState, Socket};
 
 #[component]
@@ -64,6 +65,7 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
         api::list_presets()
     });
     let preset = RwSignal::new(settings.preset_id.map(|id| id.to_string()).unwrap_or_default());
+    let lorebooks = RwSignal::new(settings.lorebook_ids.clone());
     let status = RwSignal::new(None::<Result<&'static str, String>>);
 
     let submit = move |ev: leptos::ev::SubmitEvent| {
@@ -73,6 +75,7 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
             persona: persona.get_untracked(),
             connection_id: Uuid::parse_str(&connection.get_untracked()).ok(),
             preset_id: Uuid::parse_str(&preset.get_untracked()).ok(),
+            lorebook_ids: lorebooks.get_untracked(),
         };
         status.set(None);
         spawn_local(async move {
@@ -131,6 +134,9 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
                     <a class="button secondary" href="/presets">"Edit presets"</a>
                 </div>
             </label>
+            <h2>"Lorebooks"</h2>
+            <p class="hint">"Used in all your chats, along with the character's own and each chat's."</p>
+            <LorebookPicker selected=lorebooks on_change=move |ids| lorebooks.set(ids) />
             <div class="row">
                 <button type="submit">"Save"</button>
                 {move || status.get().map(|s| match s {

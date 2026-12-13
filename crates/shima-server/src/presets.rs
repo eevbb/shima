@@ -69,6 +69,9 @@ fn validate(mut p: Preset) -> Result<Preset, PresetError> {
     s.frequency_penalty = finite_in(s.frequency_penalty, -2.0, 2.0);
     s.presence_penalty = finite_in(s.presence_penalty, -2.0, 2.0);
     s.stop = s.stop.iter().filter(|x| !x.is_empty()).take(16).cloned().collect();
+    let l = &mut p.lore;
+    l.scan_depth = l.scan_depth.min(1000);
+    l.max_recursion = l.max_recursion.min(10);
     Ok(p)
 }
 

@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use shima_core::Role;
 use shima_core::card::CharacterCard;
+use shima_core::lorebook::Lorebook;
+use shima_core::lorebook::activate::LoreSource;
 use shima_core::prompt::{HistoryEntry, PromptInput};
 use shima_protocol::chat::{
     Author, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary, GenInfo, Generation, GenerationKind,
@@ -132,6 +134,9 @@ struct PromptContext {
     settings: UserSettings,
     user_name: String,
     preset: Arc<Preset>,
+    /// Lorebooks to scan, with their names: the chat's, the character's
+    /// (embedded, then linked) and the user's global ones.
+    books: Vec<(String, Arc<Lorebook>)>,
 }
 
 struct Actor {
@@ -420,6 +425,18 @@ impl Actor {
                     doomed.into_iter().map(|message_id| ChatOp::MessageDeleted { message_id }).collect();
                 self.commit(ops, by).await
             }
+            ChatCommand::SetLorebooks { ids } => {
+                let mut kept = Vec::new();
+                for id in ids {
+                    if !kept.contains(&id) && self.state.lorebooks.get(id).await.is_some() {
+                        kept.push(id);
+                    }
+                }
+                if kept == self.chat.header.lorebooks {
+                    return Ok(());
+                }
+                self.commit(vec![ChatOp::LorebooksSet { ids: kept }], by).await
+            }
             ChatCommand::Rename { title } => {
                 let title = title.trim();
                 if title.is_empty() || title.chars().count() > 200 {
@@ -448,7 +465,35 @@ impl Actor {
             Some(p) => Arc::new(p),
             None => state.presets.resolve(settings.preset_id).await,
         };
-        Ok(PromptContext { card, user_name: user_name(user, &settings), settings, preset })
+
+        // Ties in the lorebook budget go to the earlier book.
+        let embedded = card.data.character_book.as_ref().map(|book| {
+            let name = book.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+            (
+                name.map_or_else(|| format!("{} (card)", card.display_name()), str::to_owned),
+                Arc::new(book.clone()),
+            )
+        });
+        let linked = state.characters.linked_lorebooks(character_id).await;
+        let chat_books = &self.chat.header.lorebooks;
+        let mut books = Vec::new();
+        let mut seen = Vec::new();
+        let mut add_books = async |ids: &[Uuid], books: &mut Vec<(String, Arc<Lorebook>)>| {
+            for id in ids {
+                if seen.contains(id) {
+                    continue;
+                }
+                seen.push(*id);
+                if let Some(book) = state.lorebooks.get(*id).await {
+                    books.push((crate::lorebooks::book_name(&book), book));
+                }
+            }
+        };
+        add_books(chat_books, &mut books).await;
+        books.extend(embedded);
+        add_books(&linked, &mut books).await;
+        add_books(&settings.lorebook_ids, &mut books).await;
+        Ok(PromptContext { card, user_name: user_name(user, &settings), settings, preset, books })
     }
 
     async fn prepare(&self, user: &UserInfo) -> Result<Prepared, String> {
@@ -480,14 +525,21 @@ impl Actor {
             .iter()
             .map(|m| HistoryEntry { role: role_of(&m.author), text: m.text() })
             .collect();
+        let lore: Vec<LoreSource<'_>> =
+            ctx.books.iter().map(|(name, book)| LoreSource { name, book }).collect();
+        // A chat that opens with the character's message opens with a greeting.
+        let greeting = messages[..history_len]
+            .first()
+            .filter(|m| matches!(m.author, Author::Character { .. }))
+            .map(|m| m.active);
         shima_core::prompt::assemble(&PromptInput {
             preset: &ctx.preset,
             card: &ctx.card,
             user_name: &ctx.user_name,
             persona: &ctx.settings.persona,
             history: &history,
-            lore_before: "",
-            lore_after: "",
+            lore: &lore,
+            greeting,
             seed: Uuid::new_v4().as_u64_pair().0,
         })
     }

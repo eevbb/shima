@@ -4,9 +4,10 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
+use shima_core::lorebook::Lorebook;
 use shima_protocol::characters::{CharacterDetail, CharacterFields, CharacterSummary, ExportFormat};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -26,6 +27,46 @@ pub fn routes() -> Router<AppState> {
         .route("/{id}", get(detail).put(update).delete(remove))
         .route("/{id}/avatar", get(avatar).put(set_avatar).layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES)))
         .route("/{id}/export", get(export))
+        .route(
+            "/{id}/lorebook",
+            get(lorebook)
+                .put(set_lorebook)
+                .layer(DefaultBodyLimit::max(crate::api_lorebooks::MAX_BOOK_BYTES)),
+        )
+        .route("/{id}/lorebooks", put(set_linked_lorebooks))
+}
+
+/// The embedded lorebook (`null` if the card has none).
+async fn lorebook(
+    AuthUser(_): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Option<Lorebook>>> {
+    Ok(Json(state.characters.lorebook(id).await?))
+}
+
+/// Replace the embedded lorebook; `null` removes it.
+async fn set_lorebook(
+    AuthUser(_): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(book): Json<Option<Lorebook>>,
+) -> ApiResult<Json<CharacterDetail>> {
+    state.characters.set_lorebook(id, book).await?;
+    state.notify(Resource::Characters);
+    Ok(Json(state.characters.detail(id).await?))
+}
+
+/// Link standalone lorebooks to the character (replacing the list).
+async fn set_linked_lorebooks(
+    AuthUser(_): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(ids): Json<Vec<Uuid>>,
+) -> ApiResult<Json<CharacterDetail>> {
+    state.characters.set_linked_lorebooks(id, ids).await?;
+    state.notify(Resource::Characters);
+    Ok(Json(state.characters.detail(id).await?))
 }
 
 impl From<CharacterError> for ApiErr {

@@ -253,6 +253,21 @@ a.small-icon { font-size: 1.05rem; }
 .inspector-panel .inspector > .row { padding-right: 36px; }
 button.active { border-color: var(--accent); color: var(--accent); }
 
+/* Lorebooks */
+.stack.tight { gap: 4px; }
+.entries { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.entry { padding: 0; }
+.entry.disabled .entry-head { opacity: 0.5; }
+.entry-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; }
+.entry-head .block-name .stack { align-items: flex-start; min-width: 0; }
+.lore-panel {
+  position: absolute; top: 52px; right: 12px; z-index: 9; width: min(360px, calc(100% - 24px));
+  max-height: 60dvh; overflow-y: auto; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.lore-report { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; background: var(--bg); }
+.lore-report summary { cursor: pointer; font-size: 0.85rem; }
+ul.plain { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+
 @media (max-width: 900px) {
   .preset-layout { grid-template-columns: 1fr; }
   .preset-preview { position: static; max-height: none; }

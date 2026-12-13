@@ -19,6 +19,7 @@ use crate::characters::CharacterStore;
 use crate::chats::ChatHub;
 use crate::config::Config;
 use crate::connections::ConnectionStore;
+use crate::lorebooks::LorebookStore;
 use crate::presets::PresetStore;
 use crate::sessions::SessionStore;
 use crate::settings::SettingsStore;
@@ -63,6 +64,7 @@ async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
         characters: CharacterStore::load(dir.join("characters")).unwrap(),
         settings: SettingsStore::load(dir.join("settings.json")).unwrap(),
         presets: PresetStore::load(dir.join("presets")).unwrap(),
+        lorebooks: LorebookStore::load(dir.join("lorebooks")).unwrap(),
         chats: ChatHub::load(dir.join("chats")).unwrap(),
         http: shima_providers::http_client(),
         changes: broadcast::channel(16).0,

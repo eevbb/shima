@@ -3,6 +3,7 @@
 mod api_characters;
 mod api_chats;
 mod api_connections;
+mod api_lorebooks;
 mod api_presets;
 mod api_settings;
 mod assets;
@@ -13,6 +14,7 @@ mod config;
 mod connections;
 mod error;
 mod host_guard;
+mod lorebooks;
 mod presets;
 mod sessions;
 mod settings;
@@ -37,6 +39,7 @@ use crate::chats::ChatHub;
 use crate::config::Config;
 use crate::connections::ConnectionStore;
 use crate::error::ApiErr;
+use crate::lorebooks::LorebookStore;
 use crate::presets::PresetStore;
 use crate::sessions::SessionStore;
 use crate::settings::SettingsStore;
@@ -117,6 +120,7 @@ async fn serve(
     let characters = CharacterStore::load(data.characters_dir())?;
     let settings = SettingsStore::load(data.settings_file())?;
     let presets = PresetStore::load(data.presets_dir())?;
+    let lorebooks = LorebookStore::load(data.lorebooks_dir())?;
     let chats = ChatHub::load(data.chats_dir())?;
     let http = shima_providers::http_client();
     let (changes, _) = broadcast::channel(64);
@@ -128,6 +132,7 @@ async fn serve(
         characters,
         settings,
         presets,
+        lorebooks,
         chats,
         http,
         changes,
@@ -141,6 +146,7 @@ async fn serve(
         .nest("/chats", api_chats::routes())
         .nest("/settings", api_settings::routes())
         .nest("/presets", api_presets::routes())
+        .nest("/lorebooks", api_lorebooks::routes())
         .route("/ws", get(ws::upgrade))
         .fallback(|| async { ApiErr::new(StatusCode::NOT_FOUND, "no such API endpoint") });
 

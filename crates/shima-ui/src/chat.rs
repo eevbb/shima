@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::api;
 use crate::chats::{Avatar, character_avatar};
 use crate::inspector::PromptInspector;
+use crate::lorebooks::LorebookPicker;
 use crate::markdown::to_html;
 use crate::socket::{ChatView, Socket};
 use crate::util::{ago, coarse_pointer, confirm};
@@ -62,6 +63,10 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let ctx = Ctx { socket, view, avatar, error };
     let inspecting = RwSignal::new(false);
+    let choosing_lore = RwSignal::new(false);
+    let chat_lorebooks = Signal::derive(move || {
+        view.chat.with(|c| c.as_ref().map(|c| c.header.lorebooks.clone()).unwrap_or_default())
+    });
     // Rebuild the preview when the chat changes.
     let refresh = Signal::derive(move || view.chat.with(|c| c.as_ref().map_or(0, |c| c.seq)));
 
@@ -118,6 +123,17 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 <button class="title-button grow clamp" title="Rename" on:click=rename>{title}</button>
                 <button
                     class="secondary small"
+                    class:active=choosing_lore
+                    title="Lorebooks for this chat"
+                    on:click=move |_| choosing_lore.update(|v| *v = !*v)
+                >
+                    {move || match chat_lorebooks.with(Vec::len) {
+                        0 => "Lore".to_owned(),
+                        n => format!("Lore · {n}"),
+                    }}
+                </button>
+                <button
+                    class="secondary small"
                     class:active=inspecting
                     title="See the prompt the next reply will be written from"
                     on:click=move |_| inspecting.update(|v| *v = !*v)
@@ -125,6 +141,19 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                     "Prompt"
                 </button>
             </header>
+            {move || choosing_lore.get().then(|| view! {
+                <div class="card lore-panel stack">
+                    <div class="row">
+                        <strong class="grow">"Lorebooks in this chat"</strong>
+                        <button class="icon" title="Close" on:click=move |_| choosing_lore.set(false)>"✕"</button>
+                    </div>
+                    <p class="hint">"Added to the character's own and your global ones (Settings)."</p>
+                    <LorebookPicker
+                        selected=chat_lorebooks
+                        on_change=move |ids| ctx.run(ChatCommand::SetLorebooks { ids })
+                    />
+                </div>
+            })}
             {move || view.closed.get().map(|reason| view! { <p class="error center">{reason}</p> })}
             <div class="messages" node_ref=scroller on:scroll=on_scroll>
                 {move || view.chat.with(|c| c.is_none()).then(|| view! { <p class="muted center">"Loading…"</p> })}

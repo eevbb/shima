@@ -206,6 +206,7 @@ impl ChatHub {
             title: title.unwrap_or_else(|| card.data.name.clone()),
             created_at: now,
             branched_from: None,
+            lorebooks: Vec::new(),
         };
         Ok(self.insert(header, ops, &card.data.name).await?)
     }
@@ -231,6 +232,7 @@ impl ChatHub {
             title: format!("{} (branch)", chat.header.title),
             created_at: now_ms(),
             branched_from: Some(id),
+            lorebooks: chat.header.lorebooks.clone(),
         };
         let name = self.summary(id).map(|s| s.character_name).unwrap_or_default();
         Ok(self.insert(header, ops, &name).await?)

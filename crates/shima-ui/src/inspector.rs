@@ -110,8 +110,27 @@ fn Assembled(prompt: AssembledPrompt) -> impl IntoView {
         })
         .collect_view();
 
+    let lore = (!prompt.lore.is_empty() || !prompt.lore_warnings.is_empty()).then(|| {
+        let included = prompt.lore.iter().filter(|h| h.included).count();
+        let title = format!("Lorebook entries · {included} active of {} triggered", prompt.lore.len());
+        view! {
+            <details class="lore-report">
+                <summary>{title}</summary>
+                <ul class="plain small">
+                    {prompt.lore.into_iter().map(|h| view! {
+                        <li class:muted=!h.included>
+                            <strong>{h.entry}</strong>
+                            <span class="muted">{format!(" · {} · {} · ≈{}", h.book, h.reason, h.tokens)}</span>
+                        </li>
+                    }).collect_view()}
+                </ul>
+                {prompt.lore_warnings.into_iter().map(|w| view! { <p class="error small">{w}</p> }).collect_view()}
+            </details>
+        }
+    });
     view! {
         <p class="small" class:error=over class:muted=!over>{summary}</p>
+        {lore}
         <div class="parts">{rows}</div>
     }
 }
@@ -120,6 +139,7 @@ fn part_view(part: PromptPart) -> impl IntoView {
     let source = match &part.source {
         PartSource::Block { name, .. } => name.clone(),
         PartSource::History { index } => format!("message {}", index + 1),
+        PartSource::Lore { book, entry } => format!("{book} › {entry}"),
     };
     view! {
         <div class="part">

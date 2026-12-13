@@ -388,6 +388,33 @@ fn PresetEditor(initial: Preset) -> impl IntoView {
                         "Anthropic's newest API version doesn't accept temperature, top P or top K; shima leaves them out there."
                     </p>
                 </section>
+
+                <section class="card">
+                    <h2>"Lorebooks"</h2>
+                    <p class="hint">"Defaults; a lorebook's own settings win."</p>
+                    <div class="row wrap">
+                        {number_field("Scan depth", "Recent messages searched for keywords", initial.lore.scan_depth.to_string(), |p, t| {
+                            t.trim().parse().map(|v| p.lore.scan_depth = v).is_ok()
+                        })}
+                        {number_field("Token budget", "Most lorebook text per prompt", initial.lore.token_budget.to_string(), |p, t| {
+                            t.trim().parse().map(|v| p.lore.token_budget = v).is_ok()
+                        })}
+                        {number_field("Recursion steps", "If recursive", initial.lore.max_recursion.to_string(), |p, t| {
+                            t.trim().parse().map(|v| p.lore.max_recursion = v).is_ok()
+                        })}
+                    </div>
+                    <label class="inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=initial.lore.recursive
+                            on:change=move |ev| {
+                                let on = event_target_checked(&ev);
+                                edit(&|p| p.lore.recursive = on);
+                            }
+                        />
+                        "Recursive scanning: activated entries' text can activate more entries"
+                    </label>
+                </section>
             </div>
 
             <aside class="card preset-preview">
