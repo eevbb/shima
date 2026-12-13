@@ -1,0 +1,18 @@
+[package]
+name = "shima-providers"
+description = "Streaming chat clients for AI providers (OpenAI-compatible, Anthropic, Gemini)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+shima-protocol.workspace = true
+shima-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+reqwest = { version = "0.13.5", features = ["json", "stream"] }
+futures-util = "0.3.34"
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
+wiremock = "0.6.5"

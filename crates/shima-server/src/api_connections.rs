@@ -1,0 +1,139 @@
+//! `/api/connections`: manage AI provider connections and try them out.
+
+use std::time::{Duration, Instant};
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use shima_core::Role;
+use shima_protocol::UserInfo;
+use shima_protocol::connections::{ConnectionInfo, ConnectionInput, ModelInfo, ProbeModels, TestResult};
+use shima_providers::{ChatMessage, ChatRequest, ProviderError, Sampling};
+use uuid::Uuid;
+
+use crate::auth::AuthUser;
+use crate::connections::StoreError;
+use crate::error::{ApiErr, ApiResult};
+use crate::state::AppState;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list).post(create))
+        .route("/probe-models", post(probe_models))
+        .route("/{id}", put(update).delete(remove))
+        .route("/{id}/models", post(models))
+        .route("/{id}/test", post(test))
+}
+
+impl From<StoreError> for ApiErr {
+    fn from(err: StoreError) -> Self {
+        match err {
+            StoreError::Invalid(message) => ApiErr::bad_request(message),
+            StoreError::NotFound => ApiErr::new(StatusCode::NOT_FOUND, "no such connection"),
+            StoreError::Io(e) => e.into(),
+        }
+    }
+}
+
+impl From<ProviderError> for ApiErr {
+    fn from(err: ProviderError) -> Self {
+        let status = match err {
+            ProviderError::Config(_) => StatusCode::BAD_REQUEST,
+            _ => StatusCode::BAD_GATEWAY,
+        };
+        ApiErr::new(status, err.to_string())
+    }
+}
+
+/// Connections hold paid credentials, so changing or using them is admin-only.
+fn require_admin(user: &UserInfo) -> ApiResult<()> {
+    if user.is_admin { Ok(()) } else { Err(ApiErr::forbidden("only admins can manage connections")) }
+}
+
+async fn list(AuthUser(_): AuthUser, State(state): State<AppState>) -> Json<Vec<ConnectionInfo>> {
+    Json(state.connections.list().await)
+}
+
+async fn create(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Json(input): Json<ConnectionInput>,
+) -> ApiResult<Json<ConnectionInfo>> {
+    require_admin(&user)?;
+    Ok(Json(state.connections.create(input).await?))
+}
+
+async fn update(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<ConnectionInput>,
+) -> ApiResult<Json<ConnectionInfo>> {
+    require_admin(&user)?;
+    Ok(Json(state.connections.update(id, input).await?))
+}
+
+async fn remove(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<()>> {
+    require_admin(&user)?;
+    state.connections.delete(id).await?;
+    Ok(Json(()))
+}
+
+async fn models(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<ModelInfo>>> {
+    require_admin(&user)?;
+    let (endpoint, _) = state.connections.endpoint(id).await?;
+    Ok(Json(shima_providers::list_models(&state.http, &endpoint).await?))
+}
+
+async fn probe_models(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Json(probe): Json<ProbeModels>,
+) -> ApiResult<Json<Vec<ModelInfo>>> {
+    require_admin(&user)?;
+    let endpoint = state.connections.probe_endpoint(probe.connection_id, probe.input).await?;
+    Ok(Json(shima_providers::list_models(&state.http, &endpoint).await?))
+}
+
+/// Send a tiny real request and report what came back.
+async fn test(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<TestResult>> {
+    require_admin(&user)?;
+    let (endpoint, model) = state.connections.endpoint(id).await?;
+    if model.is_empty() {
+        return Err(ApiErr::bad_request("choose a model for this connection first"));
+    }
+    let request = ChatRequest {
+        model,
+        messages: vec![
+            ChatMessage { role: Role::System, content: "This is a connection test.".into() },
+            ChatMessage { role: Role::User, content: "Reply with one short, friendly sentence.".into() },
+        ],
+        sampling: Sampling { max_tokens: Some(1024), ..Sampling::default() },
+    };
+    let started = Instant::now();
+    let mut ignore = |_| {};
+    let generation = shima_providers::stream_chat(&state.http, &endpoint, &request, &mut ignore);
+    let completion = tokio::time::timeout(Duration::from_secs(120), generation).await.map_err(|_| {
+        ApiErr::new(StatusCode::GATEWAY_TIMEOUT, "the provider didn't finish within 2 minutes")
+    })??;
+    Ok(Json(TestResult {
+        reply: completion.text,
+        reasoning: completion.reasoning,
+        finish_reason: completion.finish_reason,
+        usage: completion.usage,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    }))
+}

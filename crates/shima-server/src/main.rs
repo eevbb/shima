@@ -1,8 +1,10 @@
 //! shima: a self-hosted AI roleplay frontend.
 
+mod api_connections;
 mod assets;
 mod auth;
 mod config;
+mod connections;
 mod error;
 mod host_guard;
 mod sessions;
@@ -23,6 +25,7 @@ use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
+use crate::connections::ConnectionStore;
 use crate::error::ApiErr;
 use crate::sessions::SessionStore;
 use crate::state::{AppState, Inner};
@@ -98,10 +101,14 @@ async fn serve(
     let needs_setup = users.is_empty().await;
     tracing::info!("data directory: {}", data.root().display());
 
-    let state = AppState::new(Inner { config, data, users, sessions, shutdown: shutdown_rx });
+    let connections = ConnectionStore::load(data.connections_file(), data.secrets_file())?;
+    let http = shima_providers::http_client();
+    let state =
+        AppState::new(Inner { config, data, users, sessions, connections, http, shutdown: shutdown_rx });
 
     let api = Router::new()
         .nest("/auth", auth::routes())
+        .nest("/connections", api_connections::routes())
         .route("/ws", get(ws::upgrade))
         .fallback(|| async { ApiErr::new(StatusCode::NOT_FOUND, "no such API endpoint") });
 

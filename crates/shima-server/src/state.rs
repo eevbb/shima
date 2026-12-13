@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use crate::config::Config;
+use crate::connections::ConnectionStore;
 use crate::sessions::SessionStore;
 use crate::storage::DataDir;
 use crate::users::UserStore;
@@ -16,6 +17,9 @@ pub struct Inner {
     pub data: DataDir,
     pub users: UserStore,
     pub sessions: SessionStore,
+    pub connections: ConnectionStore,
+    /// Shared HTTP client for provider requests (connection pooling).
+    pub http: shima_providers::reqwest::Client,
     /// Flips to `true` when the server is shutting down, so long-lived
     /// connections (WebSockets) can close instead of blocking shutdown.
     pub shutdown: watch::Receiver<bool>,

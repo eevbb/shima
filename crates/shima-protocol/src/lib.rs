@@ -48,6 +48,199 @@ pub mod auth {
     }
 }
 
+pub mod connections {
+    //! AI provider connections. Credentials (API keys / proxy passwords) are
+    //! write-only: the server never sends them back, only `has_credential`.
+
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ProviderKind {
+        OpenAi,
+        Anthropic,
+        Gemini,
+        OpenRouter,
+        DeepSeek,
+        Mistral,
+        XAi,
+        Groq,
+        /// Any OpenAI-compatible API: local servers (llama.cpp, KoboldCpp,
+        /// LM Studio, Ollama...), proxies, or other hosted services.
+        Custom,
+    }
+
+    /// The HTTP API dialect a provider speaks.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum WireApi {
+        OpenAiChat,
+        Anthropic,
+        Gemini,
+    }
+
+    impl ProviderKind {
+        pub const ALL: [Self; 9] = [
+            Self::OpenAi,
+            Self::Anthropic,
+            Self::Gemini,
+            Self::OpenRouter,
+            Self::DeepSeek,
+            Self::Mistral,
+            Self::XAi,
+            Self::Groq,
+            Self::Custom,
+        ];
+
+        pub fn label(self) -> &'static str {
+            match self {
+                Self::OpenAi => "OpenAI",
+                Self::Anthropic => "Anthropic (Claude)",
+                Self::Gemini => "Google Gemini",
+                Self::OpenRouter => "OpenRouter",
+                Self::DeepSeek => "DeepSeek",
+                Self::Mistral => "Mistral",
+                Self::XAi => "xAI (Grok)",
+                Self::Groq => "Groq",
+                Self::Custom => "Custom (OpenAI-compatible)",
+            }
+        }
+
+        /// `None` for `Custom`, which always needs a base URL.
+        pub fn default_base_url(self) -> Option<&'static str> {
+            Some(match self {
+                Self::OpenAi => "https://api.openai.com/v1",
+                Self::Anthropic => "https://api.anthropic.com/v1",
+                Self::Gemini => "https://generativelanguage.googleapis.com/v1beta",
+                Self::OpenRouter => "https://openrouter.ai/api/v1",
+                Self::DeepSeek => "https://api.deepseek.com",
+                Self::Mistral => "https://api.mistral.ai/v1",
+                Self::XAi => "https://api.x.ai/v1",
+                Self::Groq => "https://api.groq.com/openai/v1",
+                Self::Custom => return None,
+            })
+        }
+
+        pub fn wire(self) -> WireApi {
+            match self {
+                Self::Anthropic => WireApi::Anthropic,
+                Self::Gemini => WireApi::Gemini,
+                _ => WireApi::OpenAiChat,
+            }
+        }
+
+        /// How the credential is sent when `AuthHeader::ProviderDefault` is chosen.
+        pub fn default_auth_header(self) -> AuthHeader {
+            match self {
+                Self::Anthropic => AuthHeader::Header { name: "x-api-key".into() },
+                Self::Gemini => AuthHeader::Header { name: "x-goog-api-key".into() },
+                _ => AuthHeader::Bearer,
+            }
+        }
+
+        /// Whether the provider is usable without a key (local servers often are).
+        pub fn credential_optional(self) -> bool {
+            matches!(self, Self::Custom)
+        }
+    }
+
+    /// How the credential is attached to requests.
+    #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum AuthHeader {
+        /// Whatever the provider normally uses.
+        #[default]
+        ProviderDefault,
+        /// `Authorization: Bearer <credential>`
+        Bearer,
+        /// `<name>: <credential>`
+        Header { name: String },
+        /// Don't send the credential at all.
+        None,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct HeaderPair {
+        pub name: String,
+        pub value: String,
+    }
+
+    /// A saved connection, as the browser sees it.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ConnectionInfo {
+        pub id: Uuid,
+        pub name: String,
+        pub provider: ProviderKind,
+        pub model: String,
+        /// Overrides the provider's URL: for reverse proxies and custom servers.
+        pub base_url: Option<String>,
+        pub auth_header: AuthHeader,
+        pub extra_headers: Vec<HeaderPair>,
+        /// Anthropic only: the `anthropic-version` header to send.
+        pub api_version: Option<String>,
+        pub has_credential: bool,
+    }
+
+    /// What to do with the stored credential when saving a connection.
+    #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+    #[serde(tag = "action", rename_all = "snake_case")]
+    pub enum CredentialUpdate {
+        #[default]
+        Keep,
+        Clear,
+        Set {
+            value: String,
+        },
+    }
+
+    /// Body of `POST /api/connections` and `PUT /api/connections/{id}`.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ConnectionInput {
+        pub name: String,
+        pub provider: ProviderKind,
+        pub model: String,
+        pub base_url: Option<String>,
+        #[serde(default)]
+        pub auth_header: AuthHeader,
+        #[serde(default)]
+        pub extra_headers: Vec<HeaderPair>,
+        #[serde(default)]
+        pub api_version: Option<String>,
+        #[serde(default)]
+        pub credential: CredentialUpdate,
+    }
+
+    /// Body of `POST /api/connections/probe-models`: list models for settings
+    /// that may not be saved yet. With `connection_id`, a `Keep` credential
+    /// means that connection's stored one.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ProbeModels {
+        pub connection_id: Option<Uuid>,
+        pub input: ConnectionInput,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ModelInfo {
+        pub id: String,
+        pub name: Option<String>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+    pub struct Usage {
+        pub input_tokens: Option<u64>,
+        pub output_tokens: Option<u64>,
+    }
+
+    /// Result of `POST /api/connections/{id}/test`: a tiny real generation.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct TestResult {
+        pub reply: String,
+        pub reasoning: String,
+        pub finish_reason: Option<String>,
+        pub usage: Usage,
+        pub elapsed_ms: u64,
+    }
+}
+
 pub mod ws {
     use super::*;
 

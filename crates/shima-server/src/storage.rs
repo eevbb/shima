@@ -31,6 +31,15 @@ impl DataDir {
     pub fn sessions_file(&self) -> PathBuf {
         self.root.join("sessions.json")
     }
+
+    pub fn connections_file(&self) -> PathBuf {
+        self.root.join("connections.json")
+    }
+
+    /// API keys and proxy passwords. Plain text, so it's kept owner-only on Unix.
+    pub fn secrets_file(&self) -> PathBuf {
+        self.root.join("secrets.json")
+    }
 }
 
 fn temp_path(path: &Path) -> PathBuf {
@@ -41,11 +50,33 @@ fn temp_path(path: &Path) -> PathBuf {
 
 /// Write via a temp file + rename, so a crash never leaves a half-written file.
 pub fn write_atomic_sync(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    write_atomic_impl(path, bytes, false)
+}
+
+fn write_atomic_impl(path: &Path, bytes: &[u8], owner_only: bool) -> anyhow::Result<()> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = temp_path(path);
-    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    if owner_only {
+        // A leftover temp file from a crash would keep its old permissions.
+        let _ = std::fs::remove_file(&tmp);
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if owner_only {
+        // Set at creation, so the secret is never readable by others, even briefly.
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = owner_only;
+    let mut file = options.open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+    file.write_all(bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
     Ok(())
 }
@@ -57,6 +88,13 @@ pub async fn write_atomic(path: &Path, bytes: Vec<u8>) -> anyhow::Result<()> {
 
 pub async fn write_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
     write_atomic(path, serde_json::to_vec_pretty(value)?).await
+}
+
+/// Like [`write_json`], but the file is readable only by its owner (Unix).
+pub async fn write_secret_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value)?;
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || write_atomic_impl(&path, &bytes, true)).await?
 }
 
 /// Read a JSON file, returning `T::default()` if it doesn't exist yet.

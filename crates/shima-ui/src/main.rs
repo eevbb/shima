@@ -1,6 +1,7 @@
 //! shima browser UI.
 
 mod api;
+mod connections;
 mod socket;
 
 use leptos::prelude::*;
@@ -111,10 +112,17 @@ fn AuthForm(setup: bool, on_done: Callback<()>) -> impl IntoView {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Connections,
+    Server,
+}
+
 #[component]
 fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
     let socket = Socket::connect();
     on_cleanup(move || socket.close());
+    let page = RwSignal::new(Page::Connections);
 
     let logout = move |_| {
         socket.close();
@@ -126,6 +134,40 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
         });
     };
 
+    let live_dot = move || match socket.state.get() {
+        ConnState::Connected(_) => {
+            view! { <span class="dot ok" title="Live connection to the server"></span> }
+        }
+        ConnState::Connecting => view! { <span class="dot" title="Connecting…"></span> },
+        ConnState::Disconnected { .. } => {
+            view! { <span class="dot bad" title="Disconnected, reconnecting…"></span> }
+        }
+    };
+    let tab = move |target: Page, label: &'static str| {
+        view! {
+            <button class="tab" class:active=move || page.get() == target on:click=move |_| page.set(target)>
+                {label}
+            </button>
+        }
+    };
+
+    view! {
+        <header class="topbar">
+            <span class="brand">"shima"</span>
+            {live_dot}
+            <span class="muted">{user.username}</span>
+            <button class="secondary" on:click=logout>"Log out"</button>
+        </header>
+        <nav class="tabs">{tab(Page::Connections, "Connections")} {tab(Page::Server, "Server")}</nav>
+        {move || match page.get() {
+            Page::Connections => view! { <connections::ConnectionsPage /> }.into_any(),
+            Page::Server => view! { <ServerStatus socket /> }.into_any(),
+        }}
+    }
+}
+
+#[component]
+fn ServerStatus(socket: Socket) -> impl IntoView {
     let status = move || {
         match socket.state.get() {
         ConnState::Connecting => view! { <span class="muted">"Connecting…"</span> }.into_any(),
@@ -138,13 +180,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
         }.into_any(),
     }
     };
-
     view! {
-        <header class="topbar">
-            <span class="brand">"shima"</span>
-            <span class="muted">{user.username}</span>
-            <button class="secondary" on:click=logout>"Log out"</button>
-        </header>
         <section class="card">
             <h2>"Server connection"</h2>
             <p class="row">{status}</p>

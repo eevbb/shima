@@ -38,3 +38,27 @@ button:disabled { opacity: 0.5; cursor: default; }
 .error { color: var(--error); margin: 0; }
 .ok { color: var(--ok); }
 .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+select, textarea {
+  font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--text);
+}
+textarea { resize: vertical; }
+.mono { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 0.9em; }
+.small { font-size: 0.85rem; margin: 0; }
+.hint { font-size: 0.8rem; color: var(--muted); }
+.grow { flex: 1; min-width: 0; }
+.center { text-align: center; }
+.stack { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+label.inline { flex-direction: row; align-items: center; gap: 8px; color: var(--text); }
+details summary { cursor: pointer; color: var(--muted); }
+.tag { font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+button.danger { color: var(--error); }
+.result { border-top: 1px solid var(--border); padding-top: 10px; }
+.reply { margin: 6px 0 0; white-space: pre-wrap; }
+.tabs { display: flex; gap: 4px; margin-top: 12px; border-bottom: 1px solid var(--border); }
+.tab { background: transparent; color: var(--muted); border: none; border-bottom: 2px solid transparent; border-radius: 0; font-weight: 500; }
+.tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.dot.ok { background: var(--ok); }
+.dot.bad { background: var(--error); }
+article.card p, form.card p { margin: 0; }
