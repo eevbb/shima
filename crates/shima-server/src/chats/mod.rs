@@ -1,0 +1,258 @@
+//! Chats: storage, the in-memory index, and one actor per open chat.
+//!
+//! Every change to a chat goes through its actor (see [`actor`]), which
+//! orders changes, writes them to the log, and sends them to every connection
+//! watching the chat. Actors start when a chat is first used and stop after a
+//! while with nobody watching and nothing generating.
+
+pub mod actor;
+pub mod log;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, RwLock};
+use std::time::Duration;
+
+use anyhow::Context;
+use shima_core::macros::{RenderMode, render};
+use shima_protocol::UserInfo;
+use shima_protocol::chat::{
+    Author, CharacterId, Chat, ChatEvent, ChatHeader, ChatId, ChatOp, ChatSummary, Message, MessageId, Swipe,
+};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+use crate::state::AppState;
+use crate::users::now_ms;
+use actor::ActorMsg;
+
+pub struct ChatHub {
+    dir: PathBuf,
+    actors: Mutex<HashMap<ChatId, mpsc::UnboundedSender<ActorMsg>>>,
+    index: RwLock<HashMap<ChatId, ChatSummary>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ChatError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("no such chat")]
+    NotFound,
+    #[error(transparent)]
+    Io(#[from] anyhow::Error),
+}
+
+impl ChatHub {
+    pub fn load(dir: PathBuf) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let mut index = HashMap::new();
+        for item in std::fs::read_dir(&dir)? {
+            let item = item?;
+            let Some(id) = item.file_name().to_str().and_then(|n| Uuid::parse_str(n).ok()) else { continue };
+            let path = item.path();
+            let summary = log::read_summary(&path.join("summary.json")).or_else(|_| {
+                // Missing or stale summary: rebuild it from the log.
+                log::read(&path.join("chat.jsonl")).map(|(chat, _)| ChatSummary::of(&chat, ""))
+            });
+            match summary {
+                Ok(summary) if summary.id == id => {
+                    index.insert(id, summary);
+                }
+                Ok(_) => tracing::warn!("skipping chat {id}: its summary is for another chat"),
+                Err(e) => tracing::warn!("skipping chat {id}: {e:#}"),
+            }
+        }
+        tracing::debug!("loaded {} chats", index.len());
+        Ok(Self { dir, actors: Mutex::default(), index: RwLock::new(index) })
+    }
+
+    fn chat_dir(&self, id: ChatId) -> PathBuf {
+        self.dir.join(id.to_string())
+    }
+
+    pub fn log_path(&self, id: ChatId) -> PathBuf {
+        self.chat_dir(id).join("chat.jsonl")
+    }
+
+    pub fn summary_path(&self, id: ChatId) -> PathBuf {
+        self.chat_dir(id).join("summary.json")
+    }
+
+    pub fn summary(&self, id: ChatId) -> Option<ChatSummary> {
+        self.index.read().unwrap().get(&id).cloned()
+    }
+
+    /// The chats `user` can open, most recently changed first.
+    pub fn list(&self, user: &UserInfo) -> Vec<ChatSummary> {
+        let index = self.index.read().unwrap();
+        let mut list: Vec<_> = index.values().filter(|s| s.owner == user.id).cloned().collect();
+        list.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+        list
+    }
+
+    pub(crate) fn set_summary(&self, summary: ChatSummary) {
+        let mut index = self.index.write().unwrap();
+        // A deleted chat stays deleted.
+        if let Some(slot) = index.get_mut(&summary.id) {
+            *slot = summary;
+        }
+    }
+
+    /// Deliver a message to a chat's actor, starting it if needed. Gives the
+    /// message back if there is no such chat.
+    pub fn send(&self, state: &AppState, id: ChatId, msg: ActorMsg) -> Result<(), ActorMsg> {
+        if !self.index.read().unwrap().contains_key(&id) {
+            return Err(msg);
+        }
+        // Holding the lock while sending means an actor that is retiring
+        // (which takes the same lock) either sees this message or is gone.
+        let mut actors = self.actors.lock().unwrap();
+        let msg = match actors.get(&id) {
+            Some(tx) => match tx.send(msg) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::error::SendError(msg)) => msg,
+            },
+            None => msg,
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(msg).expect("receiver is alive");
+        actors.insert(id, tx);
+        tokio::spawn(actor::run(state.clone(), id, rx));
+        Ok(())
+    }
+
+    /// Deliver a message only if the chat's actor is running.
+    pub fn send_if_running(&self, id: ChatId, msg: ActorMsg) {
+        if let Some(tx) = self.actors.lock().unwrap().get(&id) {
+            let _ = tx.send(msg);
+        }
+    }
+
+    /// Called by an idle actor: stop it, unless messages arrived meanwhile.
+    pub(crate) fn try_retire(&self, id: ChatId, rx: &mpsc::UnboundedReceiver<ActorMsg>) -> bool {
+        let mut actors = self.actors.lock().unwrap();
+        if !rx.is_empty() {
+            return false;
+        }
+        actors.remove(&id);
+        true
+    }
+
+    /// Called by an actor that is stopping for good (chat deleted or unreadable).
+    pub(crate) fn retire(&self, id: ChatId) {
+        self.actors.lock().unwrap().remove(&id);
+    }
+
+    /// The current state of a chat, from its actor.
+    pub async fn snapshot(&self, state: &AppState, id: ChatId) -> Result<Chat, ChatError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(state, id, ActorMsg::Snapshot { reply }).map_err(|_| ChatError::NotFound)?;
+        rx.await.map_err(|_| ChatError::NotFound)
+    }
+
+    async fn insert(
+        &self,
+        header: ChatHeader,
+        ops: Vec<ChatOp>,
+        character_name: &str,
+    ) -> anyhow::Result<ChatSummary> {
+        let mut chat = Chat::new(header.clone());
+        let mut events = Vec::new();
+        for op in ops {
+            let event = ChatEvent { seq: chat.seq + 1, at: header.created_at, by: Some(header.owner), op };
+            chat.apply(event.clone())?;
+            events.push(event);
+        }
+        log::create(&self.log_path(header.id), &header, &events).await?;
+        let summary = ChatSummary::of(&chat, character_name);
+        log::write_summary(&self.summary_path(header.id), &summary).await?;
+        self.index.write().unwrap().insert(header.id, summary.clone());
+        Ok(summary)
+    }
+
+    /// Start a new chat with a character. Its greetings become the swipes of
+    /// the first message.
+    pub async fn create(
+        &self,
+        state: &AppState,
+        user: &UserInfo,
+        character_id: CharacterId,
+        title: Option<String>,
+    ) -> Result<ChatSummary, ChatError> {
+        let card = state.characters.card(character_id).await.ok_or_else(|| {
+            ChatError::Invalid("that character doesn't exist (it may have been deleted)".into())
+        })?;
+        let settings = state.settings.get(user.id).await;
+        let user_name = actor::user_name(user, &settings);
+        let now = now_ms();
+        let mut env = shima_core::prompt::macro_env(&card, &user_name, &settings.persona, now);
+        let greetings: Vec<Swipe> = std::iter::once(&card.data.first_mes)
+            .chain(&card.data.alternate_greetings)
+            .filter(|g| !g.trim().is_empty())
+            .map(|g| Swipe::new(render(g, &mut env, RenderMode::Prompt).trim(), now))
+            .collect();
+        let mut ops = Vec::new();
+        if !greetings.is_empty() {
+            let author = Author::Character { character_id: Some(character_id), name: card.data.name.clone() };
+            let mut message = Message::new(Uuid::new_v4(), author, greetings[0].clone());
+            message.swipes = greetings;
+            ops.push(ChatOp::MessageAdded { message });
+        }
+        let title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        let header = ChatHeader {
+            id: Uuid::new_v4(),
+            owner: user.id,
+            character_id: Some(character_id),
+            title: title.unwrap_or_else(|| card.data.name.clone()),
+            created_at: now,
+            branched_from: None,
+        };
+        Ok(self.insert(header, ops, &card.data.name).await?)
+    }
+
+    /// A new chat with a copy of the messages up to and including `message_id`.
+    pub async fn branch(
+        &self,
+        state: &AppState,
+        user: &UserInfo,
+        id: ChatId,
+        message_id: MessageId,
+    ) -> Result<ChatSummary, ChatError> {
+        let chat = self.snapshot(state, id).await?;
+        if chat.header.owner != user.id {
+            return Err(ChatError::NotFound);
+        }
+        let end = chat.index_of(message_id).ok_or_else(|| ChatError::Invalid("no such message".into()))?;
+        let ops = chat.messages[..=end].iter().map(|m| ChatOp::MessageAdded { message: m.clone() }).collect();
+        let header = ChatHeader {
+            id: Uuid::new_v4(),
+            owner: user.id,
+            character_id: chat.header.character_id,
+            title: format!("{} (branch)", chat.header.title),
+            created_at: now_ms(),
+            branched_from: Some(id),
+        };
+        let name = self.summary(id).map(|s| s.character_name).unwrap_or_default();
+        Ok(self.insert(header, ops, &name).await?)
+    }
+
+    pub async fn delete(&self, user: &UserInfo, id: ChatId) -> Result<(), ChatError> {
+        {
+            let mut index = self.index.write().unwrap();
+            if !index.get(&id).is_some_and(|s| s.owner == user.id) {
+                return Err(ChatError::NotFound);
+            }
+            index.remove(&id);
+        }
+        // Let a running actor stop (and tell its watchers) before the files go.
+        let (reply, done) = oneshot::channel();
+        self.send_if_running(id, ActorMsg::Close { reason: "This chat was deleted.".into(), reply });
+        let _ = tokio::time::timeout(Duration::from_secs(5), done).await;
+        let dir = self.chat_dir(id);
+        tokio::fs::remove_dir_all(&dir).await.with_context(|| format!("deleting {}", dir.display()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

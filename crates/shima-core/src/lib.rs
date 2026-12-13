@@ -7,6 +7,7 @@ pub mod card;
 mod lenient;
 pub mod lorebook;
 pub mod macros;
+pub mod prompt;
 
 use serde::{Deserialize, Serialize};
 

@@ -1,0 +1,283 @@
+//! Chat actors end to end: two connections watching one chat, a streamed
+//! generation from a mock provider, stale edits and catch-up replay.
+
+use std::time::Duration;
+
+use shima_protocol::UserInfo;
+use shima_protocol::characters::CharacterFields;
+use shima_protocol::chat::{ChatCommand, ChatOp, GenerationOutcome};
+use shima_protocol::connections::{ConnectionInput, CredentialUpdate, ProviderKind};
+use shima_protocol::settings::UserSettings;
+use shima_protocol::ws::{ChatSync, ServerMsg};
+use tokio::sync::{broadcast, mpsc, watch};
+use uuid::Uuid;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::actor::ActorMsg;
+use crate::characters::CharacterStore;
+use crate::chats::ChatHub;
+use crate::config::Config;
+use crate::connections::ConnectionStore;
+use crate::sessions::SessionStore;
+use crate::settings::SettingsStore;
+use crate::state::{AppState, Inner};
+use crate::users::UserStore;
+
+struct Client {
+    tx: mpsc::UnboundedSender<ServerMsg>,
+    rx: mpsc::UnboundedReceiver<ServerMsg>,
+    id: Uuid,
+}
+
+impl Client {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        Self { tx, rx, id: Uuid::new_v4() }
+    }
+
+    async fn next(&mut self) -> ServerMsg {
+        tokio::time::timeout(Duration::from_secs(5), self.rx.recv()).await.expect("timed out").expect("open")
+    }
+
+    /// Skip messages until one matches.
+    async fn until<T>(&mut self, mut f: impl FnMut(ServerMsg) -> Option<T>) -> T {
+        loop {
+            if let Some(found) = f(self.next().await) {
+                return found;
+            }
+        }
+    }
+}
+
+async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("shima-test-{}", Uuid::new_v4()));
+    let (_, shutdown) = watch::channel(false);
+    let connections = ConnectionStore::load(dir.join("connections.json"), dir.join("secrets.json")).unwrap();
+    let state = AppState::new(Inner {
+        config: Config::default(),
+        users: UserStore::load(dir.join("users.json")).unwrap(),
+        sessions: SessionStore::load(dir.join("sessions.json"), 1).unwrap(),
+        connections,
+        characters: CharacterStore::load(dir.join("characters")).unwrap(),
+        settings: SettingsStore::load(dir.join("settings.json")).unwrap(),
+        chats: ChatHub::load(dir.join("chats")).unwrap(),
+        http: shima_providers::http_client(),
+        changes: broadcast::channel(16).0,
+        shutdown,
+    });
+    let user = UserInfo { id: Uuid::new_v4(), username: "mo".into(), is_admin: true };
+    let conn = state
+        .connections
+        .create(ConnectionInput {
+            name: "mock".into(),
+            provider: ProviderKind::Custom,
+            model: "m".into(),
+            base_url: Some(provider_url.to_owned()),
+            auth_header: Default::default(),
+            extra_headers: vec![],
+            api_version: None,
+            credential: CredentialUpdate::Keep,
+        })
+        .await
+        .unwrap();
+    let settings =
+        UserSettings { connection_id: Some(conn.id), display_name: "Mo".into(), ..Default::default() };
+    state.settings.set(user.id, settings).await.unwrap();
+    (state, user, dir)
+}
+
+fn sse(chunks: &[&str]) -> String {
+    let mut body = String::new();
+    for (i, chunk) in chunks.iter().enumerate() {
+        let finish = if i + 1 == chunks.len() { r#""stop""# } else { "null" };
+        let content = serde_json::to_string(chunk).unwrap();
+        body.push_str(&format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"content\":{content}}},\"finish_reason\":{finish}}}]}}\n\n"
+        ));
+    }
+    body.push_str("data: [DONE]\n\n");
+    body
+}
+
+#[tokio::test]
+async fn two_watchers_see_the_same_live_chat() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(sse(&["Hello, ", "{{user}}!"]), "text/event-stream"),
+        )
+        .mount(&mock)
+        .await;
+    let (state, user, dir) = setup(&mock.uri()).await;
+    let fields = CharacterFields {
+        name: "Aki".into(),
+        first_mes: "Hi {{user}}.".into(),
+        alternate_greetings: vec!["Yo.".into()],
+        ..Default::default()
+    };
+    let character = state.characters.create(fields).await.unwrap();
+    let chat = state.chats.create(&state, &user, character, None).await.unwrap();
+    assert_eq!(chat.message_count, 1);
+    assert_eq!(chat.preview, "Hi Mo.");
+
+    let (mut a, mut b) = (Client::new(), Client::new());
+    for c in [&a, &b] {
+        let msg = ActorMsg::Subscribe { conn: c.id, user: user.clone(), since: None, outbox: c.tx.clone() };
+        assert!(state.chats.send(&state, chat.id, msg).is_ok());
+    }
+    let mut greeting = None;
+    for c in [&mut a, &mut b] {
+        let ServerMsg::Subscribed { sync: ChatSync::Snapshot { chat }, generation: None, .. } =
+            c.next().await
+        else {
+            panic!("expected a snapshot")
+        };
+        assert_eq!(chat.messages[0].swipes.len(), 2, "greetings become swipes");
+        greeting = Some(chat.messages[0].clone());
+    }
+    let greeting = greeting.unwrap();
+
+    // A sends a message; both see the user message, the stream and the reply.
+    let a_outbox = a.tx.clone();
+    let command = |request_id, command| ActorMsg::Command {
+        user: user.clone(),
+        request_id,
+        command,
+        outbox: a_outbox.clone(),
+    };
+    state.chats.send(&state, chat.id, command(1, ChatCommand::Send { text: "Hey".into() })).ok().unwrap();
+    for c in [&mut a, &mut b] {
+        let user_event =
+            c.until(|m| if let ServerMsg::Events { events, .. } = m { Some(events) } else { None }).await;
+        assert_eq!(user_event[0].seq, 2);
+        let mut streamed = String::new();
+        let outcome = c
+            .until(|m| match m {
+                ServerMsg::GenerationDelta { text, .. } => {
+                    streamed.push_str(&text);
+                    None
+                }
+                ServerMsg::Events { events, .. } => {
+                    let ChatOp::MessageAdded { message } = &events[0].op else {
+                        panic!("expected a message")
+                    };
+                    assert_eq!(message.text(), "Hello, {{user}}!", "model output is stored verbatim");
+                    None
+                }
+                ServerMsg::GenerationEnded { outcome, .. } => Some(outcome),
+                ServerMsg::CommandResult { error, .. } => {
+                    assert_eq!(error, None);
+                    None
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(outcome, GenerationOutcome::Done);
+        assert_eq!(streamed, "Hello, {{user}}!");
+    }
+
+    // The prompt had the greeting and the user's message, macros rendered.
+    let request = &mock.received_requests().await.unwrap()[0];
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    let last_two: Vec<_> =
+        messages[messages.len() - 2..].iter().map(|m| m["content"].as_str().unwrap()).collect();
+    assert_eq!(last_two, ["Hi Mo.", "Hey"]);
+
+    // An edit based on an old revision is refused.
+    let edit =
+        |rev| ChatCommand::Edit { message_id: greeting.id, swipe: 0, text: "x".into(), expected_rev: rev };
+    state
+        .chats
+        .send(&state, chat.id, command(2, ChatCommand::SelectSwipe { message_id: greeting.id, swipe: 1 }))
+        .ok();
+    state.chats.send(&state, chat.id, command(3, edit(greeting.rev))).ok();
+    let error = a
+        .until(|m| match m {
+            ServerMsg::CommandResult { request_id: 3, error } => Some(error),
+            _ => None,
+        })
+        .await;
+    assert!(error.unwrap().contains("changed elsewhere"));
+
+    // A client that saw up to seq 2 gets exactly the events after it.
+    let mut c = Client::new();
+    let msg = ActorMsg::Subscribe { conn: c.id, user: user.clone(), since: Some(2), outbox: c.tx.clone() };
+    state.chats.send(&state, chat.id, msg).ok();
+    let ServerMsg::Subscribed { sync: ChatSync::Events { events }, .. } = c.next().await else {
+        panic!("expected events")
+    };
+    assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [3, 4]);
+
+    // Someone else can't open it.
+    let stranger = UserInfo { id: Uuid::new_v4(), username: "x".into(), is_admin: false };
+    let mut d = Client::new();
+    let msg = ActorMsg::Subscribe { conn: d.id, user: stranger, since: None, outbox: d.tx.clone() };
+    state.chats.send(&state, chat.id, msg).ok();
+    assert!(matches!(d.next().await, ServerMsg::ChatClosed { .. }));
+
+    // The log on disk matches, after a restart.
+    let reloaded = ChatHub::load(dir.join("chats")).unwrap();
+    assert_eq!(reloaded.summary(chat.id).unwrap().message_count, 3);
+    let (on_disk, _) = super::log::read(&reloaded.log_path(chat.id)).unwrap();
+    assert_eq!(on_disk.seq, 4);
+    assert_eq!(on_disk.messages[0].active, 1);
+
+    // Deleting tells watchers.
+    state.chats.delete(&user, chat.id).await.unwrap();
+    assert!(matches!(
+        b.until(|m| matches!(m, ServerMsg::ChatClosed { .. }).then_some(m)).await,
+        ServerMsg::ChatClosed { .. }
+    ));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn one_generation_at_a_time_and_abort_without_text_commits_nothing() {
+    let mock = MockServer::start().await;
+    // A slow stream, so it can be aborted part way.
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(sse(&["partial"]), "text/event-stream")
+                .set_delay(Duration::from_secs(30)),
+        )
+        .mount(&mock)
+        .await;
+    let (state, user, dir) = setup(&mock.uri()).await;
+    let character =
+        state.characters.create(CharacterFields { name: "A".into(), ..Default::default() }).await.unwrap();
+    let chat = state.chats.create(&state, &user, character, None).await.unwrap();
+    assert_eq!(chat.message_count, 0, "no greeting, no message");
+
+    let mut a = Client::new();
+    let sub = ActorMsg::Subscribe { conn: a.id, user: user.clone(), since: None, outbox: a.tx.clone() };
+    state.chats.send(&state, chat.id, sub).ok();
+    let a_outbox = a.tx.clone();
+    let command = |request_id, command| ActorMsg::Command {
+        user: user.clone(),
+        request_id,
+        command,
+        outbox: a_outbox.clone(),
+    };
+    state.chats.send(&state, chat.id, command(1, ChatCommand::Generate)).ok();
+    a.until(|m| matches!(m, ServerMsg::GenerationStarted { .. }).then_some(())).await;
+    // A second generation is refused while one runs.
+    state.chats.send(&state, chat.id, command(2, ChatCommand::Generate)).ok();
+    let error = a.until(|m| match m {
+        ServerMsg::CommandResult { request_id: 2, error } => Some(error),
+        _ => None,
+    });
+    assert!(error.await.unwrap().contains("already"));
+    // Nothing was streamed yet, so aborting commits nothing.
+    state.chats.send(&state, chat.id, command(3, ChatCommand::Abort)).ok();
+    let outcome = a.until(|m| match m {
+        ServerMsg::GenerationEnded { outcome, .. } => Some(outcome),
+        ServerMsg::Events { .. } => panic!("nothing should be committed"),
+        _ => None,
+    });
+    assert_eq!(outcome.await, GenerationOutcome::Aborted);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -10,9 +10,11 @@ serde.workspace = true
 serde_json.workspace = true
 leptos = { version = "0.8.23", features = ["csr"] }
 gloo-net = { version = "0.8.0", default-features = false, features = ["http", "json"] }
-web-sys = { version = "0.3.107", features = ["WebSocket", "MessageEvent", "CloseEvent", "Location", "Window"] }
+web-sys = { version = "0.3.107", features = ["WebSocket", "MessageEvent", "CloseEvent", "Location", "Window", "File", "FileList", "HtmlInputElement", "HtmlTextAreaElement", "Blob", "Element", "MediaQueryList", "KeyboardEvent", "HtmlElement"] }
 wasm-bindgen = "0.2.130"
 js-sys = "0.3.107"
 console_error_panic_hook = "0.1.7"
 gloo-timers = "0.4.1"
 uuid = { workspace = true }
+leptos_router = "0.8.17"
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }

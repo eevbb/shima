@@ -9,6 +9,7 @@ use axum::{Json, Router};
 use shima_core::Role;
 use shima_protocol::UserInfo;
 use shima_protocol::connections::{ConnectionInfo, ConnectionInput, ModelInfo, ProbeModels, TestResult};
+use shima_protocol::ws::Resource;
 use shima_providers::{ChatMessage, ChatRequest, ProviderError, Sampling};
 use uuid::Uuid;
 
@@ -61,7 +62,9 @@ async fn create(
     Json(input): Json<ConnectionInput>,
 ) -> ApiResult<Json<ConnectionInfo>> {
     require_admin(&user)?;
-    Ok(Json(state.connections.create(input).await?))
+    let info = state.connections.create(input).await?;
+    state.notify(Resource::Connections);
+    Ok(Json(info))
 }
 
 async fn update(
@@ -71,7 +74,9 @@ async fn update(
     Json(input): Json<ConnectionInput>,
 ) -> ApiResult<Json<ConnectionInfo>> {
     require_admin(&user)?;
-    Ok(Json(state.connections.update(id, input).await?))
+    let info = state.connections.update(id, input).await?;
+    state.notify(Resource::Connections);
+    Ok(Json(info))
 }
 
 async fn remove(
@@ -81,6 +86,7 @@ async fn remove(
 ) -> ApiResult<Json<()>> {
     require_admin(&user)?;
     state.connections.delete(id).await?;
+    state.notify(Resource::Connections);
     Ok(Json(()))
 }
 

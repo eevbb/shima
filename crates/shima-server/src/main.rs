@@ -1,13 +1,19 @@
 //! shima: a self-hosted AI roleplay frontend.
 
+mod api_characters;
+mod api_chats;
 mod api_connections;
+mod api_settings;
 mod assets;
 mod auth;
+mod characters;
+mod chats;
 mod config;
 mod connections;
 mod error;
 mod host_guard;
 mod sessions;
+mod settings;
 mod state;
 mod storage;
 mod users;
@@ -21,13 +27,16 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
 use clap::{Parser, Subcommand};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tracing_subscriber::EnvFilter;
 
+use crate::characters::CharacterStore;
+use crate::chats::ChatHub;
 use crate::config::Config;
 use crate::connections::ConnectionStore;
 use crate::error::ApiErr;
 use crate::sessions::SessionStore;
+use crate::settings::SettingsStore;
 use crate::state::{AppState, Inner};
 use crate::storage::DataDir;
 use crate::users::UserStore;
@@ -102,13 +111,30 @@ async fn serve(
     tracing::info!("data directory: {}", data.root().display());
 
     let connections = ConnectionStore::load(data.connections_file(), data.secrets_file())?;
+    let characters = CharacterStore::load(data.characters_dir())?;
+    let settings = SettingsStore::load(data.settings_file())?;
+    let chats = ChatHub::load(data.chats_dir())?;
     let http = shima_providers::http_client();
-    let state =
-        AppState::new(Inner { config, data, users, sessions, connections, http, shutdown: shutdown_rx });
+    let (changes, _) = broadcast::channel(64);
+    let state = AppState::new(Inner {
+        config,
+        users,
+        sessions,
+        connections,
+        characters,
+        settings,
+        chats,
+        http,
+        changes,
+        shutdown: shutdown_rx,
+    });
 
     let api = Router::new()
         .nest("/auth", auth::routes())
         .nest("/connections", api_connections::routes())
+        .nest("/characters", api_characters::routes())
+        .nest("/chats", api_chats::routes())
+        .nest("/settings", api_settings::routes())
         .route("/ws", get(ws::upgrade))
         .fallback(|| async { ApiErr::new(StatusCode::NOT_FOUND, "no such API endpoint") });
 

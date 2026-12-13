@@ -1,8 +1,15 @@
 //! The tab's WebSocket to `/api/ws`, with automatic reconnect.
+//!
+//! Chats being watched are kept as live [`ChatView`]s: the socket applies the
+//! server's events to them, and after a reconnect it catches each one up from
+//! the last event it saw.
+
+use std::collections::HashMap;
 
 use gloo_timers::callback::Timeout;
 use leptos::prelude::*;
-use shima_protocol::ws::{ClientMsg, ServerMsg};
+use shima_protocol::chat::{Chat, ChatCommand, ChatId, Generation, GenerationOutcome};
+use shima_protocol::ws::{ChatSync, ClientMsg, Resource, ServerMsg};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{Event, MessageEvent, WebSocket};
@@ -17,19 +24,52 @@ pub enum ConnState {
     },
 }
 
+/// A chat as this tab currently sees it.
+#[derive(Clone, Copy)]
+pub struct ChatView {
+    pub id: ChatId,
+    pub chat: RwSignal<Option<Chat>>,
+    /// The reply being written right now, if any.
+    pub generation: RwSignal<Option<Generation>>,
+    /// Why the last generation failed (cleared when another starts).
+    pub failure: RwSignal<Option<String>>,
+    /// Set when the chat was deleted or can't be opened.
+    pub closed: RwSignal<Option<String>>,
+}
+
+impl ChatView {
+    fn new(id: ChatId) -> Self {
+        Self {
+            id,
+            chat: RwSignal::new(None),
+            generation: RwSignal::new(None),
+            failure: RwSignal::new(None),
+            closed: RwSignal::new(None),
+        }
+    }
+}
+
 struct Conn {
     ws: WebSocket,
     // Kept alive as long as the socket uses them.
     _handlers: [Closure<dyn FnMut(Event)>; 2],
 }
 
+type ResultCallback = Box<dyn FnOnce(Result<(), String>)>;
+
 #[derive(Clone, Copy)]
 pub struct Socket {
     pub state: RwSignal<ConnState>,
     pub rtt_ms: RwSignal<Option<f64>>,
+    /// Bumped when a list changes on the server; resources track these.
+    versions: RwSignal<HashMap<Resource, u32>>,
     conn: StoredValue<Option<Conn>, LocalStorage>,
     stopped: StoredValue<bool>,
     failures: StoredValue<u32>,
+    /// Watched chats, with how many components watch each.
+    chats: StoredValue<HashMap<ChatId, (ChatView, u32)>, LocalStorage>,
+    pending: StoredValue<HashMap<u64, ResultCallback>, LocalStorage>,
+    next_request: StoredValue<u64>,
 }
 
 fn ws_url() -> String {
@@ -44,9 +84,13 @@ impl Socket {
         let socket = Self {
             state: RwSignal::new(ConnState::Connecting),
             rtt_ms: RwSignal::new(None),
+            versions: RwSignal::new(HashMap::new()),
             conn: StoredValue::new_local(None),
             stopped: StoredValue::new(false),
             failures: StoredValue::new(0),
+            chats: StoredValue::new_local(HashMap::new()),
+            pending: StoredValue::new_local(HashMap::new()),
+            next_request: StoredValue::new(1),
         };
         socket.open();
         socket
@@ -77,23 +121,180 @@ impl Socket {
         });
         // Don't drop the closures from inside their own callback; the
         // reconnect timer replaces `conn` later, which is safe.
-        let on_close = Closure::<dyn FnMut(Event)>::new(move |_| self.schedule_reconnect());
+        let on_close = Closure::<dyn FnMut(Event)>::new(move |_| self.on_disconnect());
         ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
         self.conn.set_value(Some(Conn { ws, _handlers: [on_message, on_close] }));
     }
 
+    fn view_of(self, id: ChatId) -> Option<ChatView> {
+        self.chats.try_with_value(|chats| chats.get(&id).map(|(v, _)| *v)).flatten()
+    }
+
     fn handle(self, msg: ServerMsg) {
         match msg {
             ServerMsg::Hello { connection_id, .. } => {
+                let reconnected = self.failures.get_value() > 0;
                 self.failures.set_value(0);
                 self.state.set(ConnState::Connected(connection_id.to_string()));
+                // Catch up on everything that may have changed meanwhile.
+                for (view, _) in self.chats.with_value(|c| c.values().copied().collect::<Vec<_>>()) {
+                    self.subscribe(view);
+                }
+                if reconnected {
+                    self.versions.update(|v| v.values_mut().for_each(|n| *n += 1));
+                }
             }
             ServerMsg::Pong { nonce } => {
                 self.rtt_ms.set(Some(js_sys::Date::now() - nonce as f64));
             }
             ServerMsg::Error { message } => leptos::logging::warn!("server: {message}"),
+            ServerMsg::Subscribed { chat_id, sync, generation } => {
+                let Some(view) = self.view_of(chat_id) else { return };
+                match sync {
+                    ChatSync::Snapshot { chat } => view.chat.set(Some(*chat)),
+                    ChatSync::Events { events } => self.apply(view, events),
+                }
+                view.generation.set(generation);
+            }
+            ServerMsg::Events { chat_id, events } => {
+                if let Some(view) = self.view_of(chat_id) {
+                    self.apply(view, events);
+                }
+            }
+            ServerMsg::GenerationStarted { chat_id, generation } => {
+                if let Some(view) = self.view_of(chat_id) {
+                    view.failure.set(None);
+                    view.generation.set(Some(generation));
+                }
+            }
+            ServerMsg::GenerationDelta { chat_id, id, text, reasoning } => {
+                if let Some(view) = self.view_of(chat_id) {
+                    view.generation.update(|g| {
+                        if let Some(g) = g.as_mut().filter(|g| g.id == id) {
+                            g.text.push_str(&text);
+                            g.reasoning.push_str(&reasoning);
+                        }
+                    });
+                }
+            }
+            ServerMsg::GenerationEnded { chat_id, id, outcome } => {
+                if let Some(view) = self.view_of(chat_id) {
+                    if view.generation.with_untracked(|g| g.as_ref().is_some_and(|g| g.id == id)) {
+                        view.generation.set(None);
+                    }
+                    if let GenerationOutcome::Failed { message } = outcome {
+                        view.failure.set(Some(message));
+                    }
+                }
+            }
+            ServerMsg::CommandResult { request_id, error } => {
+                if let Some(callback) = self.pending.try_update_value(|p| p.remove(&request_id)).flatten() {
+                    callback(error.map_or(Ok(()), Err));
+                }
+            }
+            ServerMsg::Changed { resource } => {
+                self.versions.update(|v| *v.entry(resource).or_default() += 1);
+            }
+            ServerMsg::ChatClosed { chat_id, reason } => {
+                if let Some(view) = self.view_of(chat_id) {
+                    view.generation.set(None);
+                    view.closed.set(Some(reason));
+                }
+            }
         }
+    }
+
+    fn apply(self, view: ChatView, events: Vec<shima_protocol::chat::ChatEvent>) {
+        let mut ok = true;
+        view.chat.update(|chat| {
+            let Some(chat) = chat else { return };
+            for event in events {
+                if event.seq <= chat.seq {
+                    continue; // already seen
+                }
+                if let Err(e) = chat.apply(event) {
+                    leptos::logging::warn!("chat out of sync ({e}); reloading it");
+                    ok = false;
+                    break;
+                }
+            }
+        });
+        if !ok {
+            self.send(&ClientMsg::Subscribe { chat_id: view.id, since: None });
+        }
+    }
+
+    fn subscribe(self, view: ChatView) {
+        let since = view.chat.with_untracked(|c| c.as_ref().map(|c| c.seq));
+        self.send(&ClientMsg::Subscribe { chat_id: view.id, since });
+    }
+
+    /// Start watching a chat. Call [`Socket::unwatch`] when done.
+    pub fn watch(self, id: ChatId) -> ChatView {
+        if let Some(view) = self.view_of(id) {
+            self.chats.update_value(|c| {
+                c.entry(id).and_modify(|(_, n)| *n += 1).or_insert((view, 1));
+            });
+            return view;
+        }
+        let view = ChatView::new(id);
+        self.chats.update_value(|c| {
+            c.insert(id, (view, 1));
+        });
+        self.subscribe(view);
+        view
+    }
+
+    pub fn unwatch(self, id: ChatId) {
+        let gone = self
+            .chats
+            .try_update_value(|c| match c.get_mut(&id) {
+                Some((_, n)) if *n > 1 => {
+                    *n -= 1;
+                    false
+                }
+                Some(_) => c.remove(&id).is_some(),
+                None => false,
+            })
+            .unwrap_or(false);
+        if gone {
+            self.send(&ClientMsg::Unsubscribe { chat_id: id });
+        }
+    }
+
+    /// Run a command on a chat; `done` gets the server's answer.
+    pub fn command(
+        self,
+        chat_id: ChatId,
+        command: ChatCommand,
+        done: impl FnOnce(Result<(), String>) + 'static,
+    ) {
+        if !self.is_connected_untracked() {
+            done(Err("Not connected to the server; wait a moment and try again.".into()));
+            return;
+        }
+        let request_id = self.next_request.get_value();
+        self.next_request.set_value(request_id + 1);
+        self.pending.update_value(|p| {
+            p.insert(request_id, Box::new(done));
+        });
+        self.send(&ClientMsg::Command { request_id, chat_id, command });
+    }
+
+    /// A number that changes whenever `resource` changes on the server.
+    /// Reading it in a resource's fetcher refetches on changes.
+    pub fn version(self, resource: Resource) -> u32 {
+        self.versions.with(|v| v.get(&resource).copied().unwrap_or(0))
+    }
+
+    fn on_disconnect(self) {
+        // Commands in flight won't be answered now.
+        let pending = self.pending.try_update_value(std::mem::take).unwrap_or_default();
+        for (_, callback) in pending {
+            callback(Err("The connection to the server was lost.".into()));
+        }
+        self.schedule_reconnect();
     }
 
     fn schedule_reconnect(self) {
@@ -111,10 +312,16 @@ impl Socket {
         matches!(self.state.get(), ConnState::Connected(_))
     }
 
+    fn is_connected_untracked(self) -> bool {
+        matches!(self.state.get_untracked(), ConnState::Connected(_))
+    }
+
     pub fn send(self, msg: &ClientMsg) {
         let json = serde_json::to_string(msg).expect("ClientMsg serializes");
         self.conn.with_value(|conn| {
-            if let Some(conn) = conn {
+            if let Some(conn) = conn
+                && conn.ws.ready_state() == WebSocket::OPEN
+            {
                 let _ = conn.ws.send_with_str(&json);
             }
         });

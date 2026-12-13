@@ -1,0 +1,399 @@
+//! The character library: browse, import, create, edit and export.
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::hooks::{use_navigate, use_params_map};
+use shima_protocol::characters::{CharacterDetail, CharacterFields};
+use shima_protocol::ws::Resource;
+use uuid::Uuid;
+
+use crate::api;
+use crate::chats::{Avatar, start_chat};
+use crate::socket::Socket;
+use crate::util::{ago, chosen_file, confirm};
+
+#[component]
+pub fn CharactersPage() -> impl IntoView {
+    let socket = expect_context::<Socket>();
+    let characters = LocalResource::new(move || {
+        socket.version(Resource::Characters);
+        api::list_characters()
+    });
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let filter = RwSignal::new(String::new());
+    let navigate = StoredValue::new(use_navigate());
+
+    let import = move |ev: leptos::ev::Event| {
+        let Some(file) = chosen_file(&ev) else { return };
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            let result = api::import_character(&file).await;
+            busy.set(false);
+            match result {
+                Ok(c) => navigate.get_value()(&format!("/characters/{}", c.summary.id), Default::default()),
+                Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
+            }
+        });
+    };
+
+    view! {
+        <div class="stack">
+            <div class="row wrap">
+                <h1 class="grow">"Characters"</h1>
+                <input class="search" type="search" placeholder="Search" bind:value=filter />
+                <label class="button" class:disabled=busy>
+                    {move || if busy.get() { "Importing…" } else { "Import" }}
+                    <input type="file" accept=".png,.json,.charx,image/png,application/json" hidden on:change=import />
+                </label>
+                <a class="button secondary" href="/characters/new">"New"</a>
+            </div>
+            <p class="muted small">"Import Character Card files: PNG, CHARX or JSON (V1, V2 and V3)."</p>
+            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+                {move || characters.get().map(|r| match r {
+                    Err(e) => view! { <p class="error">{e}</p> }.into_any(),
+                    Ok(list) if list.is_empty() => {
+                        view! { <p class="muted center">"No characters yet."</p> }.into_any()
+                    }
+                    Ok(list) => {
+                        let needle = filter.get().to_lowercase();
+                        view! {
+                            <div class="grid">
+                                {list
+                                    .into_iter()
+                                    .filter(|c| {
+                                        needle.is_empty()
+                                            || c.name.to_lowercase().contains(&needle)
+                                            || c.tags.iter().any(|t| t.to_lowercase().contains(&needle))
+                                    })
+                                    .map(|c| {
+                                        let url = c.has_avatar.then(|| api::avatar_url(c.id, c.updated_at));
+                                        view! {
+                                            <a class="tile" href=format!("/characters/{}", c.id)>
+                                                <Avatar name=c.name.clone() url />
+                                                <strong class="clamp">{c.name.clone()}</strong>
+                                                <span class="muted small clamp3">{c.preview.clone()}</span>
+                                            </a>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+                        }
+                            .into_any()
+                    }
+                })}
+            </Suspense>
+        </div>
+    }
+}
+
+#[component]
+pub fn NewCharacterPage() -> impl IntoView {
+    let navigate = StoredValue::new(use_navigate());
+    let on_save = Callback::new(move |fields: CharacterFields| {
+        let navigate = navigate.get_value();
+        async move {
+            let c = api::create_character(&fields).await?;
+            navigate(&format!("/characters/{}", c.summary.id), Default::default());
+            Ok(())
+        }
+    });
+    view! {
+        <div class="stack narrow">
+            <div class="row">
+                <a class="icon" href="/characters">"‹"</a>
+                <h1 class="grow">"New character"</h1>
+            </div>
+            <CharacterForm fields=CharacterFields::default() on_save save_label="Create" />
+        </div>
+    }
+}
+
+#[component]
+pub fn CharacterPage() -> impl IntoView {
+    let params = use_params_map();
+    let id = Memo::new(move |_| params.read().get("id").and_then(|s| Uuid::parse_str(&s).ok()));
+    move || match id.get() {
+        Some(id) => view! { <CharacterScreen id /> }.into_any(),
+        None => view! { <p class="muted center">"No such character."</p> }.into_any(),
+    }
+}
+
+#[component]
+fn CharacterScreen(id: Uuid) -> impl IntoView {
+    let socket = expect_context::<Socket>();
+    let detail = LocalResource::new(move || {
+        socket.version(Resource::Characters);
+        api::character(id)
+    });
+    view! {
+        <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+            {move || detail.get().map(|r| match r {
+                Ok(detail) => view! { <CharacterDetailView detail /> }.into_any(),
+                Err(e) => view! { <p class="error">{e}</p> }.into_any(),
+            })}
+        </Suspense>
+    }
+}
+
+#[component]
+fn CharacterDetailView(detail: CharacterDetail) -> impl IntoView {
+    let socket = expect_context::<Socket>();
+    let s = detail.summary.clone();
+    let id = s.id;
+    let error = RwSignal::new(None::<String>);
+    let navigate = StoredValue::new(use_navigate());
+    let editing = RwSignal::new(false);
+    let chats = LocalResource::new(move || {
+        socket.version(Resource::Chats);
+        api::list_chats()
+    });
+
+    let upload_avatar = move |ev: leptos::ev::Event| {
+        let Some(file) = chosen_file(&ev) else { return };
+        spawn_local(async move {
+            if let Err(e) = api::set_avatar(id, &file).await {
+                error.set(Some(e));
+            }
+        });
+    };
+    let delete = move |_| {
+        if !confirm("Delete this character? Chats with it are kept, but can't continue.") {
+            return;
+        }
+        spawn_local(async move {
+            match api::delete_character(id).await {
+                Ok(()) => navigate.get_value()("/characters", Default::default()),
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
+    let on_save = Callback::new(move |fields: CharacterFields| async move {
+        api::update_character(id, &fields).await?;
+        editing.set(false);
+        Ok(())
+    });
+    let avatar = s.has_avatar.then(|| api::avatar_url(id, s.updated_at));
+    let f = detail.fields.clone();
+    let greetings = 1 + f.alternate_greetings.len();
+    let extras = [
+        (detail.lorebook_entries > 0).then(|| format!("lorebook with {} entries", detail.lorebook_entries)),
+        (detail.asset_count > 0).then(|| format!("{} assets", detail.asset_count)),
+        (!f.creator.is_empty()).then(|| format!("by {}", f.creator)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+
+    view! {
+        <div class="stack narrow">
+            <div class="row">
+                <a class="icon" href="/characters">"‹"</a>
+                <h1 class="grow clamp">{s.name.clone()}</h1>
+            </div>
+            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            <section class="card character-head">
+                <label class="avatar-upload" title="Change picture">
+                    <Avatar name=s.name.clone() url=avatar />
+                    <input type="file" accept="image/*" hidden on:change=upload_avatar />
+                </label>
+                <div class="stack grow">
+                    <span class="muted small">{extras}</span>
+                    <span class="muted small">{format!("{greetings} greeting(s) · updated {}", ago(s.updated_at))}</span>
+                    <div class="row wrap">
+                        <button on:click=move |_| start_chat(navigate.get_value(), id, error)>"Start chat"</button>
+                        <button class="secondary" on:click=move |_| editing.update(|e| *e = !*e)>
+                            {move || if editing.get() { "Close editor" } else { "Edit" }}
+                        </button>
+                        <details class="menu">
+                            <summary class="button secondary">"Export"</summary>
+                            <div class="menu-items">
+                                <a href=api::export_url(id, "png") download>"PNG card (V3 + V2)"</a>
+                                <a href=api::export_url(id, "charx") download>"CHARX"</a>
+                                <a href=api::export_url(id, "json_v3") download>"JSON (V3)"</a>
+                                <a href=api::export_url(id, "json_v2") download>"JSON (V2)"</a>
+                            </div>
+                        </details>
+                        <button class="danger" on:click=delete>"Delete"</button>
+                    </div>
+                </div>
+            </section>
+            {move || if editing.get() {
+                view! { <CharacterForm fields=detail.fields.clone() on_save save_label="Save" /> }.into_any()
+            } else {
+                view! {
+                    {(!f.creator_notes.trim().is_empty()).then(|| view! {
+                        <section class="card"><h2>"Creator's notes"</h2><div class="text" inner_html=crate::markdown::to_html(&f.creator_notes)></div></section>
+                    })}
+                    {(!f.description.trim().is_empty()).then(|| view! {
+                        <section class="card"><h2>"Description"</h2><p class="prewrap">{f.description.clone()}</p></section>
+                    })}
+                }
+                .into_any()
+            }}
+            <section class="card">
+                <h2>"Chats"</h2>
+                <Suspense fallback=|| ()>
+                    {move || chats.get().and_then(Result::ok).map(|list| {
+                        let list: Vec<_> = list.into_iter().filter(|c| c.character_id == Some(id)).collect();
+                        if list.is_empty() {
+                            view! { <p class="muted">"No chats with this character yet."</p> }.into_any()
+                        } else {
+                            view! {
+                                <ul class="list">
+                                    {list.into_iter().map(|c| view! {
+                                        <li>
+                                            <a class="list-item" href=format!("/chat/{}", c.id)>
+                                                <span class="grow clamp">{c.title}</span>
+                                                <span class="muted small nowrap">{format!("{} messages · {}", c.message_count, ago(c.updated_at))}</span>
+                                            </a>
+                                        </li>
+                                    }).collect_view()}
+                                </ul>
+                            }.into_any()
+                        }
+                    })}
+                </Suspense>
+            </section>
+        </div>
+    }
+}
+
+/// The card's text fields. `on_save` returns an error to show, if any.
+#[component]
+fn CharacterForm<F>(
+    fields: CharacterFields,
+    on_save: Callback<CharacterFields, F>,
+    save_label: &'static str,
+) -> impl IntoView
+where
+    F: Future<Output = Result<(), String>> + 'static,
+{
+    let name = RwSignal::new(fields.name.clone());
+    let nickname = RwSignal::new(fields.nickname.clone());
+    let description = RwSignal::new(fields.description.clone());
+    let personality = RwSignal::new(fields.personality.clone());
+    let scenario = RwSignal::new(fields.scenario.clone());
+    let first_mes = RwSignal::new(fields.first_mes.clone());
+    let alternates = RwSignal::new(fields.alternate_greetings.clone());
+    let mes_example = RwSignal::new(fields.mes_example.clone());
+    let system_prompt = RwSignal::new(fields.system_prompt.clone());
+    let post_history = RwSignal::new(fields.post_history_instructions.clone());
+    let creator_notes = RwSignal::new(fields.creator_notes.clone());
+    let creator = RwSignal::new(fields.creator.clone());
+    let version = RwSignal::new(fields.character_version.clone());
+    let tags = RwSignal::new(fields.tags.join(", "));
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let fields = CharacterFields {
+            name: name.get_untracked(),
+            nickname: nickname.get_untracked(),
+            description: description.get_untracked(),
+            personality: personality.get_untracked(),
+            scenario: scenario.get_untracked(),
+            first_mes: first_mes.get_untracked(),
+            alternate_greetings: alternates.get_untracked(),
+            mes_example: mes_example.get_untracked(),
+            system_prompt: system_prompt.get_untracked(),
+            post_history_instructions: post_history.get_untracked(),
+            creator_notes: creator_notes.get_untracked(),
+            creator: creator.get_untracked(),
+            character_version: version.get_untracked(),
+            tags: tags
+                .get_untracked()
+                .split(',')
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+                .collect(),
+        };
+        busy.set(true);
+        error.set(None);
+        let saving = on_save.run(fields);
+        spawn_local(async move {
+            let result = saving.await;
+            let _ = busy.try_set(false);
+            if let Err(e) = result {
+                let _ = error.try_set(Some(e));
+            }
+        });
+    };
+
+    let area = |label: &'static str, hint: &'static str, value: RwSignal<String>, rows: u32| {
+        view! {
+            <label>
+                {label}
+                {(!hint.is_empty()).then(|| view! { <span class="hint">{hint}</span> })}
+                <textarea bind:value=value rows=rows></textarea>
+            </label>
+        }
+    };
+
+    let alternate_indices = move || (0..alternates.with(Vec::len)).collect::<Vec<usize>>();
+    let alternate_row = move |i: usize| {
+        let value = move || alternates.with(|a| a.get(i).cloned().unwrap_or_default());
+        let on_input = move |ev: leptos::ev::Event| {
+            let v = event_target_value(&ev);
+            alternates.update(|a| {
+                if let Some(s) = a.get_mut(i) {
+                    *s = v;
+                }
+            });
+        };
+        let remove = move |_| {
+            alternates.update(|a| {
+                if i < a.len() {
+                    a.remove(i);
+                }
+            })
+        };
+        view! {
+            <div class="row top">
+                <textarea class="grow" rows=3 prop:value=value on:input=on_input></textarea>
+                <button type="button" class="icon" title="Remove" on:click=remove>"✕"</button>
+            </div>
+        }
+    };
+
+    view! {
+        <form class="card stack" on:submit=submit>
+            <div class="row wrap">
+                <label class="grow">"Name" <input bind:value=name required /></label>
+                <label class="grow">
+                    "Nickname"
+                    <span class="hint">"Used for {{char}} instead of the name, if set."</span>
+                    <input bind:value=nickname />
+                </label>
+            </div>
+            {area("Description", "", description, 8)}
+            {area("Personality", "", personality, 3)}
+            {area("Scenario", "", scenario, 3)}
+            {area("First message", "The character's greeting.", first_mes, 5)}
+            <div class="stack">
+                <span>"Alternate greetings"</span>
+                <For each=alternate_indices key=|i| *i children=alternate_row />
+                <button type="button" class="secondary small" on:click=move |_| alternates.update(|a| a.push(String::new()))>
+                    "Add a greeting"
+                </button>
+            </div>
+            {area("Example dialogue", "Start each example with <START>.", mes_example, 6)}
+            {area("System prompt", "Replaces the default main prompt; {{original}} inserts it.", system_prompt, 3)}
+            {area("Post-history instructions", "Sent after the chat history.", post_history, 3)}
+            {area("Creator's notes", "Shown to users, never sent to the model.", creator_notes, 3)}
+            <div class="row wrap">
+                <label class="grow">"Creator" <input bind:value=creator /></label>
+                <label class="grow">"Version" <input bind:value=version /></label>
+            </div>
+            <label>"Tags" <span class="hint">"Separated by commas."</span> <input bind:value=tags /></label>
+            <div class="row">
+                <button type="submit" disabled=busy>{move || if busy.get() { "Saving…" } else { save_label }}</button>
+            </div>
+            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+        </form>
+    }
+}

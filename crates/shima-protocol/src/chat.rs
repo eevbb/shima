@@ -1,0 +1,514 @@
+//! The chat model and its operation log.
+//!
+//! A chat is stored as a header plus an append-only list of [`ChatEvent`]s.
+//! The server and every client hold a [`Chat`] built by applying the same
+//! events with [`Chat::apply`], so all views of a chat stay identical: the
+//! server assigns sequence numbers, clients apply what they receive in order.
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::UserId;
+use crate::connections::Usage;
+
+pub type ChatId = Uuid;
+pub type MessageId = Uuid;
+pub type CharacterId = Uuid;
+
+/// Who wrote a message. Names are recorded as they were when the message was
+/// written, so renaming a character or user doesn't rewrite history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Author {
+    User { user_id: UserId, name: String },
+    Character { character_id: Option<CharacterId>, name: String },
+    System,
+}
+
+impl Author {
+    pub fn name(&self) -> &str {
+        match self {
+            Author::User { name, .. } | Author::Character { name, .. } => name,
+            Author::System => "System",
+        }
+    }
+
+    pub fn is_character(&self) -> bool {
+        matches!(self, Author::Character { .. })
+    }
+}
+
+/// How a swipe was generated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenInfo {
+    pub connection: String,
+    pub model: String,
+    #[serde(default)]
+    pub finish_reason: Option<String>,
+    #[serde(default)]
+    pub usage: Usage,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+}
+
+/// One alternative text of a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Swipe {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
+    pub created_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gen_info: Option<GenInfo>,
+}
+
+impl Swipe {
+    pub fn new(text: impl Into<String>, created_at: u64) -> Self {
+        Self { text: text.into(), reasoning: String::new(), created_at, gen_info: None }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: MessageId,
+    pub author: Author,
+    /// Never empty.
+    pub swipes: Vec<Swipe>,
+    /// Index of the swipe being shown (and sent to the model).
+    pub active: usize,
+    pub created_at: u64,
+    /// `seq` of the last event that changed this message. Edits carry the
+    /// rev they were based on, so stale edits can be rejected.
+    #[serde(default)]
+    pub rev: u64,
+}
+
+impl Message {
+    pub fn new(id: MessageId, author: Author, swipe: Swipe) -> Self {
+        let created_at = swipe.created_at;
+        Self { id, author, swipes: vec![swipe], active: 0, created_at, rev: 0 }
+    }
+
+    pub fn current(&self) -> &Swipe {
+        &self.swipes[self.active.min(self.swipes.len() - 1)]
+    }
+
+    pub fn text(&self) -> &str {
+        &self.current().text
+    }
+}
+
+/// The fixed part of a chat, written once when it's created.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatHeader {
+    pub id: ChatId,
+    pub owner: UserId,
+    pub character_id: Option<CharacterId>,
+    pub title: String,
+    pub created_at: u64,
+    /// The chat this one was branched from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branched_from: Option<ChatId>,
+}
+
+/// One change to a chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ChatOp {
+    /// Append a message at the end.
+    MessageAdded {
+        message: Message,
+    },
+    /// Add a swipe to a message and show it.
+    SwipeAdded {
+        message_id: MessageId,
+        swipe: Swipe,
+    },
+    /// Replace the text of one swipe (edit, or "continue" appending to it).
+    SwipeEdited {
+        message_id: MessageId,
+        swipe: usize,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gen_info: Option<GenInfo>,
+    },
+    SwipeSelected {
+        message_id: MessageId,
+        swipe: usize,
+    },
+    /// Remove one swipe (a message keeps at least one).
+    SwipeDeleted {
+        message_id: MessageId,
+        swipe: usize,
+    },
+    MessageDeleted {
+        message_id: MessageId,
+    },
+    Renamed {
+        title: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatEvent {
+    /// 1, 2, 3, ... with no gaps.
+    pub seq: u64,
+    /// Unix time in milliseconds.
+    pub at: u64,
+    /// The user whose action caused this event.
+    #[serde(default)]
+    pub by: Option<UserId>,
+    #[serde(flatten)]
+    pub op: ChatOp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chat {
+    #[serde(flatten)]
+    pub header: ChatHeader,
+    pub messages: Vec<Message>,
+    /// `seq` of the last applied event (0 for a new chat).
+    pub seq: u64,
+    /// Time of the last applied event, or creation.
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ApplyError {
+    #[error("event {got} is out of order (expected {expected})")]
+    OutOfOrder { expected: u64, got: u64 },
+    #[error("no such message")]
+    NoSuchMessage,
+    #[error("no such swipe")]
+    NoSuchSwipe,
+    #[error("a message must keep at least one swipe")]
+    LastSwipe,
+    #[error("a message must have at least one swipe")]
+    EmptyMessage,
+    #[error("a message with that id already exists")]
+    DuplicateMessage,
+}
+
+impl Chat {
+    pub fn new(header: ChatHeader) -> Self {
+        let updated_at = header.created_at;
+        Self { header, messages: Vec::new(), seq: 0, updated_at }
+    }
+
+    pub fn id(&self) -> ChatId {
+        self.header.id
+    }
+
+    pub fn message(&self, id: MessageId) -> Option<&Message> {
+        self.messages.iter().find(|m| m.id == id)
+    }
+
+    pub fn index_of(&self, id: MessageId) -> Option<usize> {
+        self.messages.iter().position(|m| m.id == id)
+    }
+
+    /// Check that `op` would apply, without changing anything.
+    pub fn check(&self, op: &ChatOp) -> Result<(), ApplyError> {
+        let mut probe = self.clone();
+        probe.apply_op(op.clone(), 0)
+    }
+
+    /// Apply the next event. Events must arrive in `seq` order; an event
+    /// that fails leaves the chat unchanged.
+    pub fn apply(&mut self, event: ChatEvent) -> Result<(), ApplyError> {
+        let expected = self.seq + 1;
+        if event.seq != expected {
+            return Err(ApplyError::OutOfOrder { expected, got: event.seq });
+        }
+        self.apply_op(event.op, event.seq)?;
+        self.seq = event.seq;
+        self.updated_at = event.at;
+        Ok(())
+    }
+
+    fn apply_op(&mut self, op: ChatOp, seq: u64) -> Result<(), ApplyError> {
+        match op {
+            ChatOp::MessageAdded { mut message } => {
+                if message.swipes.is_empty() {
+                    return Err(ApplyError::EmptyMessage);
+                }
+                if self.index_of(message.id).is_some() {
+                    return Err(ApplyError::DuplicateMessage);
+                }
+                message.active = message.active.min(message.swipes.len() - 1);
+                message.rev = seq;
+                self.messages.push(message);
+            }
+            ChatOp::SwipeAdded { message_id, swipe } => {
+                let m = self.message_mut(message_id)?;
+                m.swipes.push(swipe);
+                m.active = m.swipes.len() - 1;
+                m.rev = seq;
+            }
+            ChatOp::SwipeEdited { message_id, swipe, text, reasoning, gen_info } => {
+                let m = self.message_mut(message_id)?;
+                let s = m.swipes.get_mut(swipe).ok_or(ApplyError::NoSuchSwipe)?;
+                s.text = text;
+                if let Some(reasoning) = reasoning {
+                    s.reasoning = reasoning;
+                }
+                if gen_info.is_some() {
+                    s.gen_info = gen_info;
+                }
+                m.rev = seq;
+            }
+            ChatOp::SwipeSelected { message_id, swipe } => {
+                let m = self.message_mut(message_id)?;
+                if swipe >= m.swipes.len() {
+                    return Err(ApplyError::NoSuchSwipe);
+                }
+                m.active = swipe;
+                m.rev = seq;
+            }
+            ChatOp::SwipeDeleted { message_id, swipe } => {
+                let m = self.message_mut(message_id)?;
+                if swipe >= m.swipes.len() {
+                    return Err(ApplyError::NoSuchSwipe);
+                }
+                if m.swipes.len() == 1 {
+                    return Err(ApplyError::LastSwipe);
+                }
+                m.swipes.remove(swipe);
+                if m.active > swipe || m.active >= m.swipes.len() {
+                    m.active = m.active.saturating_sub(1);
+                }
+                m.rev = seq;
+            }
+            ChatOp::MessageDeleted { message_id } => {
+                let i = self.index_of(message_id).ok_or(ApplyError::NoSuchMessage)?;
+                self.messages.remove(i);
+            }
+            ChatOp::Renamed { title } => self.header.title = title,
+        }
+        Ok(())
+    }
+
+    fn message_mut(&mut self, id: MessageId) -> Result<&mut Message, ApplyError> {
+        self.messages.iter_mut().find(|m| m.id == id).ok_or(ApplyError::NoSuchMessage)
+    }
+}
+
+/// Summary of a chat for lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatSummary {
+    pub id: ChatId,
+    pub owner: UserId,
+    pub title: String,
+    pub character_id: Option<CharacterId>,
+    pub character_name: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub message_count: usize,
+    /// The start of the last message, for previews.
+    pub preview: String,
+}
+
+impl ChatSummary {
+    pub fn of(chat: &Chat, character_name: &str) -> Self {
+        let preview = chat.messages.last().map(|m| m.text().chars().take(140).collect()).unwrap_or_default();
+        Self {
+            id: chat.header.id,
+            owner: chat.header.owner,
+            title: chat.header.title.clone(),
+            character_id: chat.header.character_id,
+            character_name: character_name.to_owned(),
+            created_at: chat.header.created_at,
+            updated_at: chat.updated_at,
+            message_count: chat.messages.len(),
+            preview,
+        }
+    }
+}
+
+/// `POST /api/chats`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewChat {
+    pub character_id: CharacterId,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// `POST /api/chats/{id}/branch`: a new chat with the messages up to and
+/// including `message_id`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BranchChat {
+    pub message_id: MessageId,
+}
+
+/// An action on a chat, sent over the WebSocket.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ChatCommand {
+    /// Add a user message (if `text` isn't empty) and generate a reply.
+    Send {
+        text: String,
+    },
+    /// Add a user message without generating.
+    Post {
+        text: String,
+    },
+    /// Generate a new character message at the end.
+    Generate,
+    /// Generate another swipe for the last message (a character message).
+    Regenerate,
+    /// Extend the last message's current swipe.
+    Continue,
+    /// Stop the running generation, keeping what was written so far.
+    Abort,
+    Edit {
+        message_id: MessageId,
+        swipe: usize,
+        text: String,
+        expected_rev: u64,
+    },
+    SelectSwipe {
+        message_id: MessageId,
+        swipe: usize,
+    },
+    DeleteSwipe {
+        message_id: MessageId,
+        swipe: usize,
+    },
+    DeleteMessage {
+        message_id: MessageId,
+    },
+    /// Delete a message and everything after it.
+    DeleteFrom {
+        message_id: MessageId,
+    },
+    Rename {
+        title: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationKind {
+    /// A new message.
+    New,
+    /// A new swipe of `target`.
+    Swipe,
+    /// Appending to `target`'s current swipe.
+    Continue,
+}
+
+/// A generation in progress. Streamed text isn't part of the chat until the
+/// generation ends and its result is committed as an event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Generation {
+    pub id: Uuid,
+    pub kind: GenerationKind,
+    /// The message being extended or swiped (not set for `New`).
+    pub target: Option<MessageId>,
+    pub author: Author,
+    pub started_at: u64,
+    pub by: Option<UserId>,
+    /// Everything streamed so far.
+    pub text: String,
+    pub reasoning: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum GenerationOutcome {
+    /// Finished; its result was committed.
+    Done,
+    /// Stopped by a user; any partial text was committed.
+    Aborted,
+    /// Failed; nothing was committed.
+    Failed { message: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chat() -> Chat {
+        Chat::new(ChatHeader {
+            id: Uuid::from_u128(1),
+            owner: Uuid::from_u128(2),
+            character_id: None,
+            title: "t".into(),
+            created_at: 0,
+            branched_from: None,
+        })
+    }
+
+    fn ev(seq: u64, op: ChatOp) -> ChatEvent {
+        ChatEvent { seq, at: seq * 10, by: None, op }
+    }
+
+    fn msg(id: u128, text: &str) -> Message {
+        Message::new(Uuid::from_u128(id), Author::System, Swipe::new(text, 0))
+    }
+
+    #[test]
+    fn applies_in_order_and_tracks_revs() {
+        let mut c = chat();
+        let m = Uuid::from_u128(10);
+        c.apply(ev(1, ChatOp::MessageAdded { message: msg(10, "a") })).unwrap();
+        c.apply(ev(2, ChatOp::MessageAdded { message: msg(11, "b") })).unwrap();
+        c.apply(ev(3, ChatOp::SwipeAdded { message_id: m, swipe: Swipe::new("a2", 0) })).unwrap();
+        assert_eq!(c.seq, 3);
+        assert_eq!(c.updated_at, 30);
+        assert_eq!(c.messages[0].active, 1);
+        assert_eq!(c.messages[0].text(), "a2");
+        assert_eq!(c.messages[0].rev, 3);
+        assert_eq!(c.messages[1].rev, 2);
+
+        let err = c.apply(ev(5, ChatOp::Renamed { title: "x".into() })).unwrap_err();
+        assert_eq!(err, ApplyError::OutOfOrder { expected: 4, got: 5 });
+    }
+
+    #[test]
+    fn failed_events_change_nothing() {
+        let mut c = chat();
+        c.apply(ev(1, ChatOp::MessageAdded { message: msg(10, "a") })).unwrap();
+        let before = c.clone();
+        let m = Uuid::from_u128(10);
+        assert_eq!(
+            c.apply(ev(2, ChatOp::SwipeDeleted { message_id: m, swipe: 0 })),
+            Err(ApplyError::LastSwipe)
+        );
+        assert_eq!(
+            c.apply(ev(2, ChatOp::SwipeSelected { message_id: m, swipe: 3 })),
+            Err(ApplyError::NoSuchSwipe)
+        );
+        assert_eq!(
+            c.apply(ev(2, ChatOp::MessageAdded { message: msg(10, "dup") })),
+            Err(ApplyError::DuplicateMessage)
+        );
+        assert_eq!(c, before);
+    }
+
+    #[test]
+    fn deleting_swipes_keeps_a_sensible_active_swipe() {
+        let mut c = chat();
+        let m = Uuid::from_u128(10);
+        c.apply(ev(1, ChatOp::MessageAdded { message: msg(10, "0") })).unwrap();
+        c.apply(ev(2, ChatOp::SwipeAdded { message_id: m, swipe: Swipe::new("1", 0) })).unwrap();
+        c.apply(ev(3, ChatOp::SwipeAdded { message_id: m, swipe: Swipe::new("2", 0) })).unwrap();
+        // Showing "2"; deleting it shows "1".
+        c.apply(ev(4, ChatOp::SwipeDeleted { message_id: m, swipe: 2 })).unwrap();
+        assert_eq!(c.messages[0].text(), "1");
+        // Deleting an earlier swipe keeps showing the same text.
+        c.apply(ev(5, ChatOp::SwipeDeleted { message_id: m, swipe: 0 })).unwrap();
+        assert_eq!(c.messages[0].text(), "1");
+        assert_eq!(c.messages[0].active, 0);
+    }
+
+    #[test]
+    fn events_round_trip_as_flat_json() {
+        let e = ev(1, ChatOp::Renamed { title: "x".into() });
+        let json = serde_json::to_string(&e).unwrap();
+        assert_eq!(json, r#"{"seq":1,"at":10,"by":null,"op":"renamed","title":"x"}"#);
+        assert_eq!(serde_json::from_str::<ChatEvent>(&json).unwrap(), e);
+    }
+}

@@ -5,7 +5,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use shima_protocol::UserInfo;
 use shima_protocol::auth::{ApiError, AuthStatus, Credentials};
+use shima_protocol::characters::{CharacterDetail, CharacterFields, CharacterSummary};
+use shima_protocol::chat::{BranchChat, ChatSummary, NewChat};
 use shima_protocol::connections::{ConnectionInfo, ConnectionInput, ModelInfo, ProbeModels, TestResult};
+use shima_protocol::settings::UserSettings;
 use uuid::Uuid;
 
 async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T, String> {
@@ -38,8 +41,34 @@ async fn put_json<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> Res
     decode(req.send().await.map_err(network_error)?).await
 }
 
+/// For calls whose success has no body (or one we don't need).
+async fn expect_ok(resp: Response) -> Result<(), String> {
+    if resp.ok() { Ok(()) } else { decode::<()>(resp).await }
+}
+
 async fn delete(url: &str) -> Result<(), String> {
-    decode(Request::delete(url).send().await.map_err(network_error)?).await
+    expect_ok(Request::delete(url).send().await.map_err(network_error)?).await
+}
+
+/// Upload a file (or other blob) as the raw request body.
+async fn post_blob<T: DeserializeOwned>(url: &str, blob: &web_sys::Blob) -> Result<T, String> {
+    let req = Request::post(url)
+        .header("content-type", "application/octet-stream")
+        .body(blob.clone())
+        .map_err(|e| e.to_string())?;
+    decode(req.send().await.map_err(network_error)?).await
+}
+
+async fn put_blob<T: DeserializeOwned>(url: &str, blob: &web_sys::Blob) -> Result<T, String> {
+    let req = Request::put(url)
+        .header("content-type", "application/octet-stream")
+        .body(blob.clone())
+        .map_err(|e| e.to_string())?;
+    decode(req.send().await.map_err(network_error)?).await
+}
+
+fn encode_query(value: &str) -> String {
+    js_sys::encode_uri_component(value).into()
 }
 
 pub async fn auth_status() -> Result<AuthStatus, String> {
@@ -55,7 +84,7 @@ pub async fn login(creds: Credentials) -> Result<UserInfo, String> {
 }
 
 pub async fn logout() -> Result<(), String> {
-    post_json("/api/auth/logout", &()).await
+    expect_ok(Request::post("/api/auth/logout").send().await.map_err(network_error)?).await
 }
 
 pub async fn list_connections() -> Result<Vec<ConnectionInfo>, String> {
@@ -80,4 +109,64 @@ pub async fn probe_models(probe: &ProbeModels) -> Result<Vec<ModelInfo>, String>
 
 pub async fn test_connection(id: Uuid) -> Result<TestResult, String> {
     post_json(&format!("/api/connections/{id}/test"), &()).await
+}
+
+pub async fn list_characters() -> Result<Vec<CharacterSummary>, String> {
+    get_json("/api/characters").await
+}
+
+pub async fn character(id: Uuid) -> Result<CharacterDetail, String> {
+    get_json(&format!("/api/characters/{id}")).await
+}
+
+pub async fn create_character(fields: &CharacterFields) -> Result<CharacterDetail, String> {
+    post_json("/api/characters", fields).await
+}
+
+pub async fn update_character(id: Uuid, fields: &CharacterFields) -> Result<CharacterDetail, String> {
+    put_json(&format!("/api/characters/{id}"), fields).await
+}
+
+pub async fn delete_character(id: Uuid) -> Result<(), String> {
+    delete(&format!("/api/characters/{id}")).await
+}
+
+pub async fn import_character(file: &web_sys::File) -> Result<CharacterDetail, String> {
+    post_blob(&format!("/api/characters/import?filename={}", encode_query(&file.name())), file).await
+}
+
+pub async fn set_avatar(id: Uuid, file: &web_sys::File) -> Result<CharacterDetail, String> {
+    put_blob(&format!("/api/characters/{id}/avatar"), file).await
+}
+
+pub fn avatar_url(id: Uuid, version: u64) -> String {
+    format!("/api/characters/{id}/avatar?v={version}")
+}
+
+pub fn export_url(id: Uuid, format: &str) -> String {
+    format!("/api/characters/{id}/export?format={format}")
+}
+
+pub async fn list_chats() -> Result<Vec<ChatSummary>, String> {
+    get_json("/api/chats").await
+}
+
+pub async fn create_chat(new: &NewChat) -> Result<ChatSummary, String> {
+    post_json("/api/chats", new).await
+}
+
+pub async fn branch_chat(id: Uuid, branch: &BranchChat) -> Result<ChatSummary, String> {
+    post_json(&format!("/api/chats/{id}/branch"), branch).await
+}
+
+pub async fn delete_chat(id: Uuid) -> Result<(), String> {
+    delete(&format!("/api/chats/{id}")).await
+}
+
+pub async fn settings() -> Result<UserSettings, String> {
+    get_json("/api/settings").await
+}
+
+pub async fn save_settings(settings: &UserSettings) -> Result<UserSettings, String> {
+    put_json("/api/settings", settings).await
 }

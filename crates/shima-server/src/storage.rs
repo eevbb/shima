@@ -36,6 +36,18 @@ impl DataDir {
         self.root.join("connections.json")
     }
 
+    pub fn settings_file(&self) -> PathBuf {
+        self.root.join("settings.json")
+    }
+
+    pub fn characters_dir(&self) -> PathBuf {
+        self.root.join("characters")
+    }
+
+    pub fn chats_dir(&self) -> PathBuf {
+        self.root.join("chats")
+    }
+
     /// API keys and proxy passwords. Plain text, so it's kept owner-only on Unix.
     pub fn secrets_file(&self) -> PathBuf {
         self.root.join("secrets.json")

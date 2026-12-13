@@ -1,0 +1,161 @@
+//! The home page: recent chats, and starting new ones.
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::NavigateOptions;
+use leptos_router::hooks::use_navigate;
+use shima_protocol::characters::CharacterSummary;
+use shima_protocol::chat::{ChatSummary, NewChat};
+use shima_protocol::ws::Resource;
+use uuid::Uuid;
+
+use crate::api;
+use crate::socket::Socket;
+use crate::util::{ago, confirm, initial};
+
+#[component]
+pub fn Avatar(name: String, url: Option<String>) -> impl IntoView {
+    match url {
+        Some(url) => view! { <img class="avatar" src=url alt="" loading="lazy" /> }.into_any(),
+        None => view! { <span class="avatar placeholder">{initial(&name)}</span> }.into_any(),
+    }
+}
+
+pub fn character_avatar(characters: &[CharacterSummary], id: Option<Uuid>) -> Option<String> {
+    let c = characters.iter().find(|c| Some(c.id) == id)?;
+    c.has_avatar.then(|| api::avatar_url(c.id, c.updated_at))
+}
+
+/// Start a chat with a character and open it.
+pub fn start_chat(
+    navigate: impl Fn(&str, NavigateOptions) + 'static,
+    character_id: Uuid,
+    error: RwSignal<Option<String>>,
+) {
+    spawn_local(async move {
+        match api::create_chat(&NewChat { character_id, title: None }).await {
+            Ok(chat) => navigate(&format!("/chat/{}", chat.id), Default::default()),
+            Err(e) => error.set(Some(e)),
+        }
+    });
+}
+
+#[component]
+pub fn ChatsPage() -> impl IntoView {
+    let socket = expect_context::<Socket>();
+    let chats = LocalResource::new(move || {
+        socket.version(Resource::Chats);
+        api::list_chats()
+    });
+    let characters = LocalResource::new(move || {
+        socket.version(Resource::Characters);
+        api::list_characters()
+    });
+    let picking = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let navigate = StoredValue::new(use_navigate());
+
+    let picker = move || {
+        picking.get().then(|| {
+            view! {
+                <section class="card">
+                    <div class="row">
+                        <h2 class="grow">"Chat with…"</h2>
+                        <button class="secondary" on:click=move |_| picking.set(false)>"Cancel"</button>
+                    </div>
+                    <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+                        {move || characters.get().map(|r| match r {
+                            Err(e) => view! { <p class="error">{e}</p> }.into_any(),
+                            Ok(list) if list.is_empty() => view! {
+                                <p class="muted">
+                                    "No characters yet. "
+                                    <a href="/characters">"Import or create one"</a>
+                                    " first."
+                                </p>
+                            }.into_any(),
+                            Ok(list) => view! {
+                                <ul class="list">
+                                    {list.into_iter().map(|c| {
+                                        let id = c.id;
+                                        let url = c.has_avatar.then(|| api::avatar_url(c.id, c.updated_at));
+                                        view! {
+                                            <li>
+                                                <button class="list-item" on:click=move |_| start_chat(navigate.get_value(), id, error)>
+                                                    <Avatar name=c.name.clone() url />
+                                                    <span class="grow">
+                                                        <strong>{c.name.clone()}</strong>
+                                                        <span class="muted clamp">{c.preview.clone()}</span>
+                                                    </span>
+                                                </button>
+                                            </li>
+                                        }
+                                    }).collect_view()}
+                                </ul>
+                            }.into_any(),
+                        })}
+                    </Suspense>
+                </section>
+            }
+        })
+    };
+
+    let row = move |chat: ChatSummary, avatar: Option<String>| {
+        let id = chat.id;
+        let delete = move |ev: leptos::ev::MouseEvent| {
+            ev.prevent_default();
+            ev.stop_propagation();
+            if confirm("Delete this chat? This can't be undone.") {
+                spawn_local(async move {
+                    if let Err(e) = api::delete_chat(id).await {
+                        error.set(Some(e));
+                    }
+                });
+            }
+        };
+        view! {
+            <li>
+                <a class="list-item" href=format!("/chat/{id}")>
+                    <Avatar name=chat.character_name.clone() url=avatar />
+                    <span class="grow">
+                        <span class="row-between">
+                            <strong class="clamp">{chat.title.clone()}</strong>
+                            <span class="muted small nowrap">{ago(chat.updated_at)}</span>
+                        </span>
+                        <span class="muted clamp">{chat.preview.clone()}</span>
+                    </span>
+                    <button class="icon" title="Delete chat" on:click=delete>"✕"</button>
+                </a>
+            </li>
+        }
+    };
+
+    view! {
+        <div class="stack narrow">
+            <div class="row">
+                <h1 class="grow">"Chats"</h1>
+                <button on:click=move |_| picking.set(true)>"New chat"</button>
+            </div>
+            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            {picker}
+            <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+                {move || {
+                    let characters = characters.get().and_then(Result::ok).unwrap_or_default();
+                    chats.get().map(|r| match r {
+                        Err(e) => view! { <p class="error">{e}</p> }.into_any(),
+                        Ok(list) if list.is_empty() => view! {
+                            <p class="muted center">"No chats yet. Start one with “New chat”."</p>
+                        }.into_any(),
+                        Ok(list) => view! {
+                            <ul class="list card flush">
+                                {list.into_iter().map(|chat| {
+                                    let avatar = character_avatar(&characters, chat.character_id);
+                                    row(chat, avatar)
+                                }).collect_view()}
+                            </ul>
+                        }.into_any(),
+                    })
+                }}
+            </Suspense>
+        </div>
+    }
+}

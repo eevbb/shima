@@ -3,11 +3,13 @@
 //! Everything here must compile for both native and `wasm32-unknown-unknown`,
 //! so keep it to plain serde types with no IO.
 
+pub mod chat;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Bumped whenever the WebSocket or REST shapes change incompatibly.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 pub type UserId = Uuid;
 
@@ -241,14 +243,149 @@ pub mod connections {
     }
 }
 
+pub mod characters {
+    //! The character library.
+
+    use super::*;
+    use crate::chat::CharacterId;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CharacterSummary {
+        pub id: CharacterId,
+        pub name: String,
+        pub creator: String,
+        pub tags: Vec<String>,
+        pub has_avatar: bool,
+        pub created_at: u64,
+        pub updated_at: u64,
+        /// The start of the creator notes or description, for lists.
+        pub preview: String,
+    }
+
+    /// The editable text fields of a card. Everything else in the card
+    /// (lorebook, extensions, assets) is kept as it is when these change.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct CharacterFields {
+        pub name: String,
+        pub nickname: String,
+        pub description: String,
+        pub personality: String,
+        pub scenario: String,
+        pub first_mes: String,
+        pub alternate_greetings: Vec<String>,
+        pub mes_example: String,
+        pub system_prompt: String,
+        pub post_history_instructions: String,
+        pub creator_notes: String,
+        pub creator: String,
+        pub character_version: String,
+        pub tags: Vec<String>,
+    }
+
+    /// `GET /api/characters/{id}`
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CharacterDetail {
+        pub summary: CharacterSummary,
+        pub fields: CharacterFields,
+        /// Entries in the embedded lorebook (0 if there is none).
+        pub lorebook_entries: usize,
+        pub asset_count: usize,
+    }
+
+    /// Export formats for `GET /api/characters/{id}/export?format=...`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ExportFormat {
+        Png,
+        Charx,
+        JsonV3,
+        JsonV2,
+    }
+}
+
+pub mod settings {
+    use super::*;
+
+    /// Per-user preferences. (Prompt presets replace the sampling fields in P4.)
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct UserSettings {
+        /// The name the character sees (`{{user}}`); empty means the username.
+        pub display_name: String,
+        /// Description of the user's persona, added to the prompt.
+        pub persona: String,
+        /// The connection used to generate replies.
+        pub connection_id: Option<Uuid>,
+        /// Total prompt + reply budget, in tokens.
+        pub context_tokens: u32,
+        pub max_tokens: u32,
+        pub temperature: Option<f64>,
+    }
+
+    impl Default for UserSettings {
+        fn default() -> Self {
+            Self {
+                display_name: String::new(),
+                persona: String::new(),
+                connection_id: None,
+                context_tokens: 32_768,
+                max_tokens: 1024,
+                temperature: None,
+            }
+        }
+    }
+}
+
 pub mod ws {
     use super::*;
+    use crate::chat::{Chat, ChatCommand, ChatEvent, ChatId, Generation, GenerationOutcome};
 
     /// Messages sent by the browser over `/api/ws`.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(tag = "type", rename_all = "snake_case")]
     pub enum ClientMsg {
-        Ping { nonce: u64 },
+        Ping {
+            nonce: u64,
+        },
+        /// Start receiving a chat's events. With `since`, the server sends only
+        /// the events after that seq if it still can, else a full snapshot.
+        Subscribe {
+            chat_id: ChatId,
+            #[serde(default)]
+            since: Option<u64>,
+        },
+        Unsubscribe {
+            chat_id: ChatId,
+        },
+        Command {
+            request_id: u64,
+            chat_id: ChatId,
+            command: ChatCommand,
+        },
+    }
+
+    /// How a subscription catches up.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum ChatSync {
+        Snapshot {
+            chat: Box<Chat>,
+        },
+        /// The events after the client's `since`, possibly none.
+        Events {
+            events: Vec<ChatEvent>,
+        },
+    }
+
+    /// What changed, for lists other tabs should refresh.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Resource {
+        Characters,
+        Chats,
+        Connections,
+        Settings,
     }
 
     /// Messages sent by the server over `/api/ws`.
@@ -268,6 +405,45 @@ pub mod ws {
         },
         Error {
             message: String,
+        },
+        Subscribed {
+            chat_id: ChatId,
+            sync: ChatSync,
+            generation: Option<Generation>,
+        },
+        Events {
+            chat_id: ChatId,
+            events: Vec<ChatEvent>,
+        },
+        GenerationStarted {
+            chat_id: ChatId,
+            generation: Generation,
+        },
+        /// More streamed text, to append.
+        GenerationDelta {
+            chat_id: ChatId,
+            id: Uuid,
+            text: String,
+            reasoning: String,
+        },
+        /// Sent after the generation's result (if any) was sent as an event.
+        GenerationEnded {
+            chat_id: ChatId,
+            id: Uuid,
+            outcome: GenerationOutcome,
+        },
+        /// The answer to a `Command`.
+        CommandResult {
+            request_id: u64,
+            error: Option<String>,
+        },
+        Changed {
+            resource: Resource,
+        },
+        /// The chat was deleted or can't be opened; the subscription is gone.
+        ChatClosed {
+            chat_id: ChatId,
+            reason: String,
         },
     }
 }

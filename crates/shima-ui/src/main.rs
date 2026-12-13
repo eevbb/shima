@@ -1,11 +1,19 @@
 //! shima browser UI.
 
 mod api;
+mod characters;
+mod chat;
+mod chats;
 mod connections;
+mod markdown;
+mod settings;
 mod socket;
+mod util;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::components::{A, Route, Router, Routes};
+use leptos_router::path;
 use shima_protocol::UserInfo;
 use shima_protocol::auth::Credentials;
 
@@ -22,7 +30,7 @@ fn App() -> impl IntoView {
     let refresh = Callback::new(move |()| status.refetch());
 
     view! {
-        <main class="app">
+        <div class="app">
             <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || status.get().map(|result| match result {
                     Err(e) => view! { <p class="error">{e}</p> }.into_any(),
@@ -43,7 +51,7 @@ fn App() -> impl IntoView {
                     },
                 })}
             </Suspense>
-        </main>
+        </div>
     }
 }
 
@@ -112,19 +120,17 @@ fn AuthForm(setup: bool, on_done: Callback<()>) -> impl IntoView {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Connections,
-    Server,
-}
+/// Logs out and returns to the login form.
+#[derive(Clone, Copy)]
+pub struct Logout(pub Callback<()>);
 
 #[component]
 fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
     let socket = Socket::connect();
     on_cleanup(move || socket.close());
-    let page = RwSignal::new(Page::Connections);
-
-    let logout = move |_| {
+    provide_context(socket);
+    provide_context(user);
+    provide_context(Logout(Callback::new(move |()| {
         socket.close();
         spawn_local(async move {
             if let Err(e) = api::logout().await {
@@ -132,7 +138,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
             }
             on_logout.run(());
         });
-    };
+    })));
 
     let live_dot = move || match socket.state.get() {
         ConnState::Connected(_) => {
@@ -143,51 +149,29 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
             view! { <span class="dot bad" title="Disconnected, reconnecting…"></span> }
         }
     };
-    let tab = move |target: Page, label: &'static str| {
-        view! {
-            <button class="tab" class:active=move || page.get() == target on:click=move |_| page.set(target)>
-                {label}
-            </button>
-        }
-    };
 
     view! {
-        <header class="topbar">
-            <span class="brand">"shima"</span>
-            {live_dot}
-            <span class="muted">{user.username}</span>
-            <button class="secondary" on:click=logout>"Log out"</button>
-        </header>
-        <nav class="tabs">{tab(Page::Connections, "Connections")} {tab(Page::Server, "Server")}</nav>
-        {move || match page.get() {
-            Page::Connections => view! { <connections::ConnectionsPage /> }.into_any(),
-            Page::Server => view! { <ServerStatus socket /> }.into_any(),
-        }}
-    }
-}
-
-#[component]
-fn ServerStatus(socket: Socket) -> impl IntoView {
-    let status = move || {
-        match socket.state.get() {
-        ConnState::Connecting => view! { <span class="muted">"Connecting…"</span> }.into_any(),
-        ConnState::Connected(id) => view! {
-            <span class="ok">"Live"</span>
-            <span class="muted">{format!(" · connection {}", &id[..8.min(id.len())])}</span>
-        }.into_any(),
-        ConnState::Disconnected { retry_in_ms } => view! {
-            <span class="error">{format!("Disconnected, retrying in {:.1}s", f64::from(retry_in_ms) / 1000.0)}</span>
-        }.into_any(),
-    }
-    };
-    view! {
-        <section class="card">
-            <h2>"Server connection"</h2>
-            <p class="row">{status}</p>
-            <div class="row">
-                <button on:click=move |_| socket.ping() disabled=move || !socket.is_connected()>"Ping"</button>
-                {move || socket.rtt_ms.get().map(|ms| view! { <span class="muted">{format!("round trip {ms:.0} ms")}</span> })}
+        <Router>
+            <header class="topbar">
+                <a class="brand" href="/">"shima"</a>
+                <nav class="nav">
+                    <A href="/" exact=true>"Chats"</A>
+                    <A href="/characters">"Characters"</A>
+                    <A href="/settings">"Settings"</A>
+                </nav>
+                {live_dot}
+            </header>
+            <div class="page">
+                <Routes fallback=|| view! { <p class="muted center">"Nothing here."</p> }>
+                    <Route path=path!("/") view=chats::ChatsPage />
+                    <Route path=path!("/chat/:id") view=chat::ChatPage />
+                    <Route path=path!("/characters") view=characters::CharactersPage />
+                    <Route path=path!("/characters/new") view=characters::NewCharacterPage />
+                    <Route path=path!("/characters/:id") view=characters::CharacterPage />
+                    <Route path=path!("/settings") view=settings::SettingsPage />
+                    <Route path=path!("/connections") view=connections::ConnectionsPage />
+                </Routes>
             </div>
-        </section>
+        </Router>
     }
 }

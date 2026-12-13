@@ -128,5 +128,7 @@ fn check() -> Result<(), String> {
         "-D",
         "warnings",
     ]))?;
-    run(cargo().args(["test", "--workspace", "--exclude", "shima-ui"]))
+    run(cargo().args(["test", "--workspace", "--exclude", "shima-ui"]))?;
+    // The UI's pure logic (markdown) also runs natively.
+    run(cargo().args(["test", "--package", "shima-ui"]))
 }

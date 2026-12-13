@@ -1,0 +1,608 @@
+//! One task per open chat: the only writer of its log.
+//!
+//! The actor applies commands in the order they arrive, so two tabs (or a PC
+//! and a phone) editing the same chat never overwrite each other. It also
+//! runs the chat's generation: streamed text goes to every watcher as it
+//! arrives, and the finished reply is committed as an ordinary event, even
+//! if nobody is watching any more.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use shima_core::Role;
+use shima_core::card::CharacterCard;
+use shima_core::prompt::{DefaultPrompt, HistoryEntry};
+use shima_protocol::chat::{
+    Author, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary, GenInfo, Generation, GenerationKind,
+    GenerationOutcome, Message, MessageId, Swipe,
+};
+use shima_protocol::settings::UserSettings;
+use shima_protocol::ws::{ChatSync, Resource, ServerMsg};
+use shima_protocol::{UserId, UserInfo};
+use shima_providers::{ChatMessage, ChatRequest, Completion, Endpoint, Sampling, StreamEvent};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+use super::log;
+use crate::state::AppState;
+use crate::users::now_ms;
+
+/// Where a connection's messages go.
+pub type Outbox = mpsc::UnboundedSender<ServerMsg>;
+/// Identifies one WebSocket connection.
+pub type ConnId = Uuid;
+
+/// How long an actor with no watchers and no generation stays loaded.
+const IDLE: Duration = Duration::from_secs(60);
+
+pub enum ActorMsg {
+    Subscribe {
+        conn: ConnId,
+        user: UserInfo,
+        since: Option<u64>,
+        outbox: Outbox,
+    },
+    Unsubscribe {
+        conn: ConnId,
+    },
+    Command {
+        user: UserInfo,
+        request_id: u64,
+        command: ChatCommand,
+        outbox: Outbox,
+    },
+    Snapshot {
+        reply: oneshot::Sender<Chat>,
+    },
+    /// Stop for good (the chat was deleted).
+    Close {
+        reason: String,
+        reply: oneshot::Sender<()>,
+    },
+}
+
+/// Answer a message that can't be delivered to a chat.
+pub fn reject(chat_id: ChatId, msg: ActorMsg, reason: &str) {
+    match msg {
+        ActorMsg::Subscribe { outbox, .. } => {
+            let _ = outbox.send(ServerMsg::ChatClosed { chat_id, reason: reason.to_owned() });
+        }
+        ActorMsg::Command { request_id, outbox, .. } => {
+            let _ = outbox.send(ServerMsg::CommandResult { request_id, error: Some(reason.to_owned()) });
+        }
+        ActorMsg::Close { reply, .. } => {
+            let _ = reply.send(());
+        }
+        ActorMsg::Unsubscribe { .. } | ActorMsg::Snapshot { .. } => {}
+    }
+}
+
+/// The name `{{user}}` resolves to.
+pub fn user_name(user: &UserInfo, settings: &UserSettings) -> String {
+    if settings.display_name.trim().is_empty() {
+        user.username.clone()
+    } else {
+        settings.display_name.trim().to_owned()
+    }
+}
+
+enum GenMsg {
+    Delta(StreamEvent),
+    Done(Result<Completion, String>),
+}
+
+struct Running {
+    generation: Generation,
+    rx: mpsc::UnboundedReceiver<GenMsg>,
+    task: JoinHandle<()>,
+    connection: String,
+    model: String,
+    started: Instant,
+    /// For swipes and continues: which swipe of the target is affected, and
+    /// (for continues) its text before.
+    swipe: usize,
+    base_text: String,
+    base_reasoning: String,
+}
+
+/// Everything needed to generate, gathered before anything changes.
+struct Prepared {
+    endpoint: Endpoint,
+    model: String,
+    connection: String,
+    card: Arc<CharacterCard>,
+    settings: UserSettings,
+    user_name: String,
+}
+
+struct Actor {
+    state: AppState,
+    path: PathBuf,
+    chat: Chat,
+    recent: VecDeque<ChatEvent>,
+    subs: HashMap<ConnId, Outbox>,
+    running: Option<Running>,
+}
+
+pub async fn run(state: AppState, id: ChatId, mut rx: mpsc::UnboundedReceiver<ActorMsg>) {
+    let path = state.chats.log_path(id);
+    let read_path = path.clone();
+    let loaded = tokio::task::spawn_blocking(move || log::read(&read_path)).await;
+    let (chat, recent) = match loaded {
+        Ok(Ok(loaded)) => loaded,
+        Ok(Err(e)) => return fail(&state, id, rx, &format!("couldn't open chat {id}: {e:#}")),
+        Err(e) => return fail(&state, id, rx, &format!("couldn't open chat {id}: {e}")),
+    };
+    let mut actor = Actor { state: state.clone(), path, chat, recent, subs: HashMap::new(), running: None };
+    tracing::debug!(chat = %id, "chat opened");
+    loop {
+        let idle = actor.subs.is_empty() && actor.running.is_none();
+        tokio::select! {
+            msg = rx.recv() => {
+                let Some(msg) = msg else { break };
+                if let ActorMsg::Close { reason, reply } = msg {
+                    actor.close(&reason);
+                    let _ = reply.send(());
+                    state.chats.retire(id);
+                    rx.close();
+                    while let Ok(msg) = rx.try_recv() {
+                        reject(id, msg, &reason);
+                    }
+                    break;
+                }
+                actor.handle(msg).await;
+            }
+            msg = next_gen_msg(&mut actor.running) => actor.on_gen_msg(msg).await,
+            () = tokio::time::sleep(IDLE), if idle => {
+                if state.chats.try_retire(id, &rx) {
+                    break;
+                }
+            }
+        }
+    }
+    tracing::debug!(chat = %id, "chat closed");
+}
+
+/// The chat can't be loaded: answer everything sent so far and stop.
+fn fail(state: &AppState, id: ChatId, mut rx: mpsc::UnboundedReceiver<ActorMsg>, error: &str) {
+    tracing::error!("{error}");
+    state.chats.retire(id);
+    rx.close();
+    while let Ok(msg) = rx.try_recv() {
+        reject(id, msg, "This chat couldn't be loaded; see the server log.");
+    }
+}
+
+async fn next_gen_msg(running: &mut Option<Running>) -> GenMsg {
+    match running {
+        Some(r) => r.rx.recv().await.unwrap_or_else(|| GenMsg::Done(Err("the generation stopped".into()))),
+        None => std::future::pending().await,
+    }
+}
+
+fn role_of(author: &Author) -> Role {
+    match author {
+        Author::User { .. } => Role::User,
+        Author::Character { .. } => Role::Assistant,
+        Author::System => Role::System,
+    }
+}
+
+impl Actor {
+    fn id(&self) -> ChatId {
+        self.chat.id()
+    }
+
+    fn broadcast(&mut self, msg: ServerMsg) {
+        self.subs.retain(|_, outbox| outbox.send(msg.clone()).is_ok());
+    }
+
+    fn close(&mut self, reason: &str) {
+        if let Some(running) = self.running.take() {
+            running.task.abort();
+        }
+        let chat_id = self.id();
+        self.broadcast(ServerMsg::ChatClosed { chat_id, reason: reason.to_owned() });
+        self.subs.clear();
+    }
+
+    async fn handle(&mut self, msg: ActorMsg) {
+        match msg {
+            ActorMsg::Subscribe { conn, user, since, outbox } => self.subscribe(conn, &user, since, outbox),
+            ActorMsg::Unsubscribe { conn } => {
+                self.subs.remove(&conn);
+            }
+            ActorMsg::Command { user, request_id, command, outbox } => {
+                let error = if self.chat.header.owner == user.id {
+                    self.command(&user, command).await.err()
+                } else {
+                    Some("You can't change this chat.".to_owned())
+                };
+                let _ = outbox.send(ServerMsg::CommandResult { request_id, error });
+            }
+            ActorMsg::Snapshot { reply } => {
+                let _ = reply.send(self.chat.clone());
+            }
+            ActorMsg::Close { .. } => unreachable!("handled by run"),
+        }
+    }
+
+    fn subscribe(&mut self, conn: ConnId, user: &UserInfo, since: Option<u64>, outbox: Outbox) {
+        let chat_id = self.id();
+        if self.chat.header.owner != user.id {
+            let _ =
+                outbox.send(ServerMsg::ChatClosed { chat_id, reason: "You can't open this chat.".into() });
+            return;
+        }
+        let oldest = self.recent.front().map_or(self.chat.seq + 1, |e| e.seq);
+        let sync = match since {
+            // The client is caught up to `since`, and we still have everything after it.
+            Some(since) if since <= self.chat.seq && since + 1 >= oldest => {
+                ChatSync::Events { events: self.recent.iter().filter(|e| e.seq > since).cloned().collect() }
+            }
+            _ => ChatSync::Snapshot { chat: Box::new(self.chat.clone()) },
+        };
+        let generation = self.running.as_ref().map(|r| r.generation.clone());
+        if outbox.send(ServerMsg::Subscribed { chat_id, sync, generation }).is_ok() {
+            self.subs.insert(conn, outbox);
+        }
+    }
+
+    /// Apply, save and announce a batch of changes, all or nothing.
+    async fn commit(&mut self, ops: Vec<ChatOp>, by: Option<UserId>) -> Result<(), String> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let mut next = self.chat.clone();
+        let mut events = Vec::with_capacity(ops.len());
+        for op in ops {
+            let event = ChatEvent { seq: next.seq + 1, at: now_ms(), by, op };
+            next.apply(event.clone()).map_err(|e| e.to_string())?;
+            events.push(event);
+        }
+        if let Err(e) = log::append(&self.path, &events).await {
+            tracing::error!("saving chat {}: {e:#}", self.id());
+            return Err("The chat couldn't be saved; see the server log.".into());
+        }
+        self.chat = next;
+        for event in &events {
+            if self.recent.len() == log::REPLAY_EVENTS {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(event.clone());
+        }
+        let chat_id = self.id();
+        self.broadcast(ServerMsg::Events { chat_id, events });
+        self.save_summary().await;
+        Ok(())
+    }
+
+    async fn save_summary(&self) {
+        let name = match self.chat.header.character_id {
+            Some(id) => self.state.characters.name(id).await,
+            None => None,
+        };
+        let name = name.or_else(|| self.state.chats.summary(self.id()).map(|s| s.character_name));
+        let summary = ChatSummary::of(&self.chat, &name.unwrap_or_default());
+        if let Err(e) = log::write_summary(&self.state.chats.summary_path(self.id()), &summary).await {
+            tracing::warn!("saving chat summary: {e:#}");
+        }
+        self.state.chats.set_summary(summary);
+        self.state.notify(Resource::Chats);
+    }
+
+    fn message(&self, id: MessageId) -> Result<&Message, String> {
+        self.chat.message(id).ok_or_else(|| "That message no longer exists.".to_owned())
+    }
+
+    /// Refuse to change the message a generation is writing to.
+    fn check_not_generating_into(&self, id: MessageId) -> Result<(), String> {
+        match &self.running {
+            Some(r) if r.generation.target == Some(id) => {
+                Err("That message is being written; stop the generation first.".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_idle(&self) -> Result<(), String> {
+        if self.running.is_some() { Err("A reply is already being written.".into()) } else { Ok(()) }
+    }
+
+    async fn command(&mut self, user: &UserInfo, command: ChatCommand) -> Result<(), String> {
+        let by = Some(user.id);
+        match command {
+            ChatCommand::Send { text } => {
+                self.check_idle()?;
+                let prepared = self.prepare(user).await?;
+                if !text.trim().is_empty() {
+                    let op = self.user_message(user, &prepared.user_name, text);
+                    self.commit(vec![op], by).await?;
+                }
+                self.start(prepared, user, GenerationKind::New)
+            }
+            ChatCommand::Post { text } => {
+                self.check_idle()?;
+                if text.trim().is_empty() {
+                    return Err("The message is empty.".into());
+                }
+                let settings = self.state.settings.get(user.id).await;
+                let op = self.user_message(user, &user_name(user, &settings), text);
+                self.commit(vec![op], by).await
+            }
+            ChatCommand::Generate => {
+                self.check_idle()?;
+                let prepared = self.prepare(user).await?;
+                self.start(prepared, user, GenerationKind::New)
+            }
+            ChatCommand::Regenerate => {
+                self.check_idle()?;
+                let prepared = self.prepare(user).await?;
+                // After a user message there is nothing to swipe: write a new reply.
+                let kind = match self.chat.messages.last() {
+                    Some(m) if m.author.is_character() => GenerationKind::Swipe,
+                    _ => GenerationKind::New,
+                };
+                self.start(prepared, user, kind)
+            }
+            ChatCommand::Continue => {
+                self.check_idle()?;
+                match self.chat.messages.last() {
+                    Some(m) if m.author.is_character() => {}
+                    _ => return Err("Only a character's last message can be continued.".into()),
+                }
+                let prepared = self.prepare(user).await?;
+                self.start(prepared, user, GenerationKind::Continue)
+            }
+            ChatCommand::Abort => {
+                if self.running.is_some() {
+                    self.finish(None).await;
+                }
+                Ok(())
+            }
+            ChatCommand::Edit { message_id, swipe, text, expected_rev } => {
+                self.check_not_generating_into(message_id)?;
+                let message = self.message(message_id)?;
+                if message.rev != expected_rev {
+                    return Err("This message was changed elsewhere; look again before editing.".into());
+                }
+                let op = ChatOp::SwipeEdited { message_id, swipe, text, reasoning: None, gen_info: None };
+                self.commit(vec![op], by).await
+            }
+            ChatCommand::SelectSwipe { message_id, swipe } => {
+                self.check_not_generating_into(message_id)?;
+                self.commit(vec![ChatOp::SwipeSelected { message_id, swipe }], by).await
+            }
+            ChatCommand::DeleteSwipe { message_id, swipe } => {
+                self.check_not_generating_into(message_id)?;
+                self.commit(vec![ChatOp::SwipeDeleted { message_id, swipe }], by).await
+            }
+            ChatCommand::DeleteMessage { message_id } => {
+                self.check_not_generating_into(message_id)?;
+                self.commit(vec![ChatOp::MessageDeleted { message_id }], by).await
+            }
+            ChatCommand::DeleteFrom { message_id } => {
+                let start = self.chat.index_of(message_id).ok_or("That message no longer exists.")?;
+                let doomed: Vec<MessageId> = self.chat.messages[start..].iter().map(|m| m.id).collect();
+                for id in &doomed {
+                    self.check_not_generating_into(*id)?;
+                }
+                let ops =
+                    doomed.into_iter().map(|message_id| ChatOp::MessageDeleted { message_id }).collect();
+                self.commit(ops, by).await
+            }
+            ChatCommand::Rename { title } => {
+                let title = title.trim();
+                if title.is_empty() || title.chars().count() > 200 {
+                    return Err("Give the chat a title (up to 200 characters).".into());
+                }
+                self.commit(vec![ChatOp::Renamed { title: title.to_owned() }], by).await
+            }
+        }
+    }
+
+    fn user_message(&self, user: &UserInfo, name: &str, text: String) -> ChatOp {
+        let author = Author::User { user_id: user.id, name: name.to_owned() };
+        ChatOp::MessageAdded { message: Message::new(Uuid::new_v4(), author, Swipe::new(text, now_ms())) }
+    }
+
+    async fn prepare(&self, user: &UserInfo) -> Result<Prepared, String> {
+        let state = &self.state;
+        let settings = state.settings.get(user.id).await;
+        let connections = state.connections.list().await;
+        let connection = match settings.connection_id {
+            Some(id) => connections.iter().find(|c| c.id == id),
+            None if connections.len() == 1 => connections.first(),
+            None => None,
+        }
+        .ok_or("Choose a connection in Settings first.")?;
+        let (endpoint, model) = state.connections.endpoint(connection.id).await.map_err(|e| e.to_string())?;
+        if model.is_empty() {
+            return Err(format!("Choose a model for the connection \"{}\" first.", connection.name));
+        }
+        let character_id = self.chat.header.character_id.ok_or("This chat has no character.")?;
+        let card = state
+            .characters
+            .card(character_id)
+            .await
+            .ok_or("This chat's character was deleted, so it can't reply.")?;
+        Ok(Prepared {
+            endpoint,
+            model,
+            connection: connection.name.clone(),
+            card,
+            user_name: user_name(user, &settings),
+            settings,
+        })
+    }
+
+    fn start(&mut self, p: Prepared, user: &UserInfo, kind: GenerationKind) -> Result<(), String> {
+        let messages = &self.chat.messages;
+        let (history_len, target) = match kind {
+            GenerationKind::New => (messages.len(), None),
+            GenerationKind::Swipe => (messages.len() - 1, messages.last()),
+            GenerationKind::Continue => (messages.len(), messages.last()),
+        };
+        let history: Vec<HistoryEntry<'_>> = messages[..history_len]
+            .iter()
+            .map(|m| HistoryEntry { role: role_of(&m.author), text: m.text() })
+            .collect();
+        let prompt = shima_core::prompt::build(&DefaultPrompt {
+            card: &p.card,
+            user_name: &p.user_name,
+            persona: &p.settings.persona,
+            history: &history,
+            context_tokens: p.settings.context_tokens as usize,
+            reply_tokens: p.settings.max_tokens as usize,
+            seed: Uuid::new_v4().as_u64_pair().0,
+        });
+        let request = ChatRequest {
+            model: p.model.clone(),
+            messages: prompt.into_iter().map(|m| ChatMessage { role: m.role, content: m.content }).collect(),
+            sampling: Sampling {
+                max_tokens: Some(p.settings.max_tokens),
+                temperature: p.settings.temperature,
+                ..Sampling::default()
+            },
+        };
+
+        let (swipe, base_text, base_reasoning) = match target {
+            Some(m) if kind == GenerationKind::Continue => {
+                (m.active, m.text().to_owned(), m.current().reasoning.clone())
+            }
+            _ => (0, String::new(), String::new()),
+        };
+        let generation = Generation {
+            id: Uuid::new_v4(),
+            kind,
+            target: target.map(|m| m.id),
+            author: Author::Character {
+                character_id: self.chat.header.character_id,
+                name: p.card.data.name.clone(),
+            },
+            started_at: now_ms(),
+            by: Some(user.id),
+            text: String::new(),
+            reasoning: String::new(),
+        };
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        let http = self.state.http.clone();
+        let endpoint = p.endpoint;
+        let task = tokio::spawn(async move {
+            let deltas = tx.clone();
+            let mut sink = move |event| {
+                let _ = deltas.send(GenMsg::Delta(event));
+            };
+            let result = shima_providers::stream_chat(&http, &endpoint, &request, &mut sink).await;
+            let _ = tx.send(GenMsg::Done(result.map_err(|e| e.to_string())));
+        });
+        tracing::debug!(chat = %self.id(), model = %p.model, ?kind, "generation started");
+        let chat_id = self.id();
+        self.broadcast(ServerMsg::GenerationStarted { chat_id, generation: generation.clone() });
+        self.running = Some(Running {
+            generation,
+            rx,
+            task,
+            connection: p.connection,
+            model: p.model,
+            started: Instant::now(),
+            swipe,
+            base_text,
+            base_reasoning,
+        });
+        Ok(())
+    }
+
+    async fn on_gen_msg(&mut self, msg: GenMsg) {
+        let Some(running) = self.running.as_mut() else { return };
+        // Send everything that has arrived so far as one delta.
+        let (mut text, mut reasoning) = (String::new(), String::new());
+        let mut done = None;
+        let mut next = Some(msg);
+        while let Some(msg) = next.take() {
+            match msg {
+                GenMsg::Delta(StreamEvent::Text(t)) => text.push_str(&t),
+                GenMsg::Delta(StreamEvent::Reasoning(r)) => reasoning.push_str(&r),
+                GenMsg::Done(result) => {
+                    done = Some(result);
+                    break;
+                }
+            }
+            next = running.rx.try_recv().ok();
+        }
+        if !text.is_empty() || !reasoning.is_empty() {
+            running.generation.text.push_str(&text);
+            running.generation.reasoning.push_str(&reasoning);
+            let (chat_id, id) = (self.chat.id(), running.generation.id);
+            self.broadcast(ServerMsg::GenerationDelta { chat_id, id, text, reasoning });
+        }
+        if let Some(result) = done {
+            self.finish(Some(result)).await;
+        }
+    }
+
+    /// End the running generation: `None` means aborted by a user.
+    async fn finish(&mut self, result: Option<Result<Completion, String>>) {
+        let Some(running) = self.running.take() else { return };
+        running.task.abort();
+        let g = &running.generation;
+        let (finish_reason, usage) = match &result {
+            Some(Ok(c)) => (c.finish_reason.clone(), c.usage),
+            _ => (None, Default::default()),
+        };
+        let gen_info = GenInfo {
+            connection: running.connection.clone(),
+            model: running.model.clone(),
+            finish_reason: finish_reason.clone(),
+            usage,
+            elapsed_ms: running.started.elapsed().as_millis() as u64,
+        };
+        let aborted = result.is_none();
+        let outcome = match result {
+            Some(Err(message)) => GenerationOutcome::Failed { message },
+            _ if g.text.trim().is_empty() && aborted => GenerationOutcome::Aborted,
+            _ if g.text.trim().is_empty() => GenerationOutcome::Failed {
+                message: match finish_reason {
+                    Some(reason) => format!("The model returned an empty reply (finish reason: {reason})."),
+                    None => "The model returned an empty reply.".into(),
+                },
+            },
+            _ => {
+                let now = now_ms();
+                let reply = || Swipe {
+                    text: g.text.trim().to_owned(),
+                    reasoning: g.reasoning.trim().to_owned(),
+                    created_at: now,
+                    gen_info: Some(gen_info.clone()),
+                };
+                let op = match (g.kind, g.target) {
+                    (GenerationKind::Swipe, Some(message_id)) => {
+                        ChatOp::SwipeAdded { message_id, swipe: reply() }
+                    }
+                    (GenerationKind::Continue, Some(message_id)) => ChatOp::SwipeEdited {
+                        message_id,
+                        swipe: running.swipe,
+                        text: format!("{}{}", running.base_text, g.text.trim_end()),
+                        reasoning: Some(format!("{}{}", running.base_reasoning, g.reasoning)),
+                        gen_info: Some(gen_info.clone()),
+                    },
+                    _ => ChatOp::MessageAdded {
+                        message: Message::new(Uuid::new_v4(), g.author.clone(), reply()),
+                    },
+                };
+                match self.commit(vec![op], g.by).await {
+                    Ok(()) if aborted => GenerationOutcome::Aborted,
+                    Ok(()) => GenerationOutcome::Done,
+                    Err(message) => GenerationOutcome::Failed { message },
+                }
+            }
+        };
+        tracing::debug!(chat = %self.id(), ?outcome, "generation ended");
+        let (chat_id, id) = (self.id(), running.generation.id);
+        self.broadcast(ServerMsg::GenerationEnded { chat_id, id, outcome });
+    }
+}

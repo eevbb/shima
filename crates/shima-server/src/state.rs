@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
-use tokio::sync::watch;
+use shima_protocol::ws::Resource;
+use tokio::sync::{broadcast, watch};
 
+use crate::characters::CharacterStore;
+use crate::chats::ChatHub;
 use crate::config::Config;
 use crate::connections::ConnectionStore;
 use crate::sessions::SessionStore;
-use crate::storage::DataDir;
+use crate::settings::SettingsStore;
 use crate::users::UserStore;
 
 #[derive(Clone)]
@@ -13,13 +16,16 @@ pub struct AppState(Arc<Inner>);
 
 pub struct Inner {
     pub config: Config,
-    #[expect(dead_code, reason = "used once characters and chats are stored (P1)")]
-    pub data: DataDir,
     pub users: UserStore,
     pub sessions: SessionStore,
     pub connections: ConnectionStore,
+    pub characters: CharacterStore,
+    pub settings: SettingsStore,
+    pub chats: ChatHub,
     /// Shared HTTP client for provider requests (connection pooling).
     pub http: shima_providers::reqwest::Client,
+    /// Tells every WebSocket when a list (characters, chats...) changed.
+    pub changes: broadcast::Sender<Resource>,
     /// Flips to `true` when the server is shutting down, so long-lived
     /// connections (WebSockets) can close instead of blocking shutdown.
     pub shutdown: watch::Receiver<bool>,
@@ -28,6 +34,11 @@ pub struct Inner {
 impl AppState {
     pub fn new(inner: Inner) -> Self {
         Self(Arc::new(inner))
+    }
+
+    /// Let open tabs know they should refresh a list.
+    pub fn notify(&self, resource: Resource) {
+        let _ = self.changes.send(resource);
     }
 }
 
