@@ -11,6 +11,7 @@ use crate::Logout;
 use crate::api;
 use crate::lorebooks::LorebookPicker;
 use crate::socket::{ConnState, Socket};
+use crate::ui::PageHeader;
 
 #[component]
 pub fn SettingsPage() -> impl IntoView {
@@ -23,13 +24,13 @@ pub fn SettingsPage() -> impl IntoView {
     });
     view! {
         <div class="stack narrow">
-            <h1>"Settings"</h1>
-            <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+            <PageHeader><h1>"Settings"</h1></PageHeader>
+            <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || settings.get().map(|r| match r {
                     Ok(s) => view! { <SettingsForm settings=s /> }.into_any(),
                     Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                 })}
-            </Suspense>
+            </Transition>
             <section class="card">
                 <h2>"AI connections"</h2>
                 <p class="muted">"API keys, reverse proxies and local servers."</p>
@@ -102,7 +103,7 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
                 "Connection"
                 <select bind:value=connection>
                     <option value="">"(choose one)"</option>
-                    <Suspense fallback=|| ()>
+                    <Transition fallback=|| ()>
                         {move || connections.get().and_then(Result::ok).map(|list| {
                             list.into_iter().map(|c| {
                                 let label = if c.model.is_empty() { c.name.clone() } else { format!("{} · {}", c.name, c.model) };
@@ -112,7 +113,7 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
                                 view! { <option value=id selected=selected>{label}</option> }
                             }).collect_view()
                         })}
-                    </Suspense>
+                    </Transition>
                 </select>
             </label>
             <label>
@@ -121,7 +122,7 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
                 <div class="row">
                     <select class="grow" bind:value=preset>
                         <option value="">"(the first one)"</option>
-                        <Suspense fallback=|| ()>
+                        <Transition fallback=|| ()>
                             {move || presets.get().and_then(Result::ok).map(|list| {
                                 list.into_iter().map(|p| {
                                     let id = p.id.to_string();
@@ -129,7 +130,7 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
                                     view! { <option value=id selected=selected>{p.name}</option> }
                                 }).collect_view()
                             })}
-                        </Suspense>
+                        </Transition>
                     </select>
                     <a class="button secondary" href="/presets">"Edit presets"</a>
                 </div>

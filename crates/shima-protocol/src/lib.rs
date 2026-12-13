@@ -166,6 +166,44 @@ pub mod connections {
         pub fn credential_optional(self) -> bool {
             matches!(self, Self::Custom)
         }
+
+        /// Whether requests to this provider carry `param`. The adapters and
+        /// the preset editor both go by this.
+        pub fn supports(self, param: SamplingParam) -> bool {
+            use SamplingParam::*;
+            match param {
+                Temperature | TopP | Stop => true,
+                TopK => matches!(self, Self::Anthropic | Self::Gemini | Self::OpenRouter | Self::Custom),
+                FrequencyPenalty | PresencePenalty => self != Self::Anthropic,
+            }
+        }
+    }
+
+    /// The optional sampling settings of a preset.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SamplingParam {
+        Temperature,
+        TopP,
+        TopK,
+        FrequencyPenalty,
+        PresencePenalty,
+        Stop,
+    }
+
+    impl SamplingParam {
+        pub const ALL: [SamplingParam; 6] = [
+            Self::Temperature,
+            Self::TopP,
+            Self::TopK,
+            Self::FrequencyPenalty,
+            Self::PresencePenalty,
+            Self::Stop,
+        ];
+
+        /// Sent to every provider.
+        pub fn shared(self) -> bool {
+            ProviderKind::ALL.iter().all(|p| p.supports(self))
+        }
     }
 
     /// How the credential is attached to requests.

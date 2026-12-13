@@ -51,7 +51,11 @@ fn validate(mut p: Preset) -> Result<Preset, PresetError> {
             block.id = Uuid::new_v4();
             ids.insert(block.id);
         }
-        block.name = block.name.trim().chars().take(80).collect();
+        // Standard blocks are named after what they are; only custom ones are named freely.
+        block.name = match block.kind {
+            BlockKind::Custom => block.name.trim().chars().take(80).collect(),
+            _ => String::new(),
+        };
         if block.name.is_empty() {
             block.name = block.kind.label().to_owned();
         }

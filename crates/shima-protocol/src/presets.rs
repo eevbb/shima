@@ -102,6 +102,10 @@ pub struct PromptBlock {
     /// end (0 = after the last message). Not for the history block itself.
     #[serde(default)]
     pub depth: Option<u32>,
+    /// Main prompt and post-history blocks: let a character card's own
+    /// system prompt / post-history instructions replace this block's text.
+    #[serde(default = "yes")]
+    pub allow_card_override: bool,
 }
 
 fn yes() -> bool {
@@ -118,6 +122,7 @@ impl PromptBlock {
             role: Role::System,
             content: kind.default_content().to_owned(),
             depth: None,
+            allow_card_override: true,
         }
     }
 }
@@ -174,6 +179,7 @@ impl Default for LoreSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredPreset")]
 pub struct Preset {
     pub id: Uuid,
     pub name: String,
@@ -182,12 +188,37 @@ pub struct Preset {
     pub sampling: SamplingSettings,
     #[serde(default)]
     pub lore: LoreSettings,
-    /// Let a card's system prompt and post-history instructions replace the
-    /// preset's.
-    #[serde(default = "yes")]
-    pub use_card_prompts: bool,
     #[serde(default)]
     pub updated_at: u64,
+}
+
+/// A preset as stored, including fields from older versions.
+#[derive(Deserialize)]
+struct StoredPreset {
+    id: Uuid,
+    name: String,
+    blocks: Vec<PromptBlock>,
+    #[serde(default)]
+    sampling: SamplingSettings,
+    #[serde(default)]
+    lore: LoreSettings,
+    #[serde(default)]
+    updated_at: u64,
+    /// Before card overrides were per block: one switch for both.
+    #[serde(default)]
+    use_card_prompts: Option<bool>,
+}
+
+impl From<StoredPreset> for Preset {
+    fn from(p: StoredPreset) -> Self {
+        let mut blocks = p.blocks;
+        if p.use_card_prompts == Some(false) {
+            for b in &mut blocks {
+                b.allow_card_override = false;
+            }
+        }
+        Self { id: p.id, name: p.name, blocks, sampling: p.sampling, lore: p.lore, updated_at: p.updated_at }
+    }
 }
 
 impl Preset {
@@ -205,7 +236,6 @@ impl Preset {
             blocks,
             sampling: SamplingSettings::default(),
             lore: LoreSettings::default(),
-            use_card_prompts: true,
             updated_at: 0,
         }
     }
@@ -276,4 +306,21 @@ pub struct LoreHit {
 #[serde(default)]
 pub struct PromptPreview {
     pub preset: Option<Preset>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_global_card_switch_becomes_per_block() {
+        let mut json = serde_json::to_value(Preset::default_named("p")).unwrap();
+        assert!(json.get("use_card_prompts").is_none());
+        json["use_card_prompts"] = false.into();
+        let p: Preset = serde_json::from_value(json).unwrap();
+        assert!(p.blocks.iter().all(|b| !b.allow_card_override));
+        let p: Preset =
+            serde_json::from_value(serde_json::to_value(Preset::default_named("p")).unwrap()).unwrap();
+        assert!(p.blocks.iter().all(|b| b.allow_card_override));
+    }
 }

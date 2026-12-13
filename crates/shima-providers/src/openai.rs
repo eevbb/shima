@@ -50,10 +50,8 @@ pub(crate) fn build(endpoint: &Endpoint, request: &ChatRequest) -> Result<(Strin
     float("top_p", s.top_p);
     float("frequency_penalty", s.frequency_penalty);
     float("presence_penalty", s.presence_penalty);
-    // Not part of the OpenAI API (it rejects unknown fields), but widely supported elsewhere.
-    if let Some(k) = s.top_k
-        && matches!(provider, ProviderKind::OpenRouter | ProviderKind::Custom)
-    {
+    // Already left out for providers that reject it (see `ProviderKind::supports`).
+    if let Some(k) = s.top_k {
         body.insert("top_k".into(), k.into());
     }
     if !s.stop.is_empty() {

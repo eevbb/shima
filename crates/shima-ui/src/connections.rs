@@ -8,6 +8,7 @@ use shima_protocol::connections::{
 };
 
 use crate::api;
+use crate::ui::{Actions, ComboOption, Combobox, FieldLabel, Ic, Icon, PageHeader};
 
 #[derive(Debug, Clone, PartialEq)]
 enum Editing {
@@ -27,21 +28,22 @@ pub fn ConnectionsPage() -> impl IntoView {
     let cancel = Callback::new(move |()| editing.set(Editing::None));
 
     view! {
-        <section class="card">
-            <div class="row">
-                <h2 class="grow">"AI connections"</h2>
+        <div class="stack narrow">
+        <PageHeader back="/settings">
+            <h1>"AI connections"</h1>
+            <Actions slot>
                 <button
                     on:click=move |_| editing.set(Editing::New)
                     disabled=move || editing.get() != Editing::None
                 >
                     "Add connection"
                 </button>
-            </div>
-            <p class="muted small">
-                "API keys are stored on the shima server and never sent back to the browser. "
-                "To use a reverse proxy, set its URL as the base URL and its password as the key."
-            </p>
-        </section>
+            </Actions>
+        </PageHeader>
+        <p class="muted small">
+            "API keys are stored on the shima server and never sent back to the browser. "
+            "To use a reverse proxy, set its URL as the base URL and its password as the key."
+        </p>
         {move || match editing.get() {
             Editing::New => view! { <ConnectionForm existing=None on_saved=reload on_cancel=cancel /> }.into_any(),
             Editing::Existing(c) => {
@@ -49,7 +51,7 @@ pub fn ConnectionsPage() -> impl IntoView {
             }
             Editing::None => ().into_any(),
         }}
-        <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+        <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
             {move || {
                 list.get()
                     .map(|result| match result {
@@ -74,7 +76,8 @@ pub fn ConnectionsPage() -> impl IntoView {
                         }
                     })
             }}
-        </Suspense>
+        </Transition>
+        </div>
     }
 }
 
@@ -266,20 +269,16 @@ fn ConnectionForm(
         },
     };
 
-    let fetch_models = move |_| {
-        models_status.set(Some(Ok("Fetching…".into())));
+    let fetched = RwSignal::new(false);
+    let fetch_models = move || {
+        fetched.set(true);
+        models_status.set(Some(Ok("Fetching the model list…".into())));
         let probe = ProbeModels { connection_id: existing_id, input: input() };
         spawn_local(async move {
             match api::probe_models(&probe).await {
                 Ok(list) => {
-                    let msg = format!("{} models available; pick one in the Model field.", list.len());
-                    if model.get_untracked().is_empty()
-                        && let Some(first) = list.first()
-                    {
-                        model.set(first.id.clone());
-                    }
                     models.set(list);
-                    models_status.set(Some(Ok(msg)));
+                    models_status.set(None);
                 }
                 Err(e) => models_status.set(Some(Err(e))),
             }
@@ -331,6 +330,7 @@ fn ConnectionForm(
                     provider.set(ProviderKind::ALL[i.min(ProviderKind::ALL.len() - 1)]);
                     models.set(Vec::new());
                     models_status.set(None);
+                    fetched.set(false);
                 }>
                     {ProviderKind::ALL
                         .iter()
@@ -375,21 +375,26 @@ fn ConnectionForm(
                         </label>
                     }
                 })}
-            <label>
-                "Model"
-                <div class="row">
-                    <input class="grow mono" bind:value=model list="model-options" autocapitalize="none" spellcheck="false" />
-                    <button type="button" class="secondary" on:click=fetch_models>"Fetch models"</button>
+            <div class="stack tight">
+                <FieldLabel text="Model" info="The model replies are written by. Pick one from the list (it's fetched from the provider when you open it) or type any model name: whatever you type is sent as is.\n\nSome servers (local ones, proxies) don't list models; type the name then." />
+                <div class="row tight">
+                    <Combobox
+                        value=model
+                        options=Signal::derive(move || models.get().into_iter().map(|m| ComboOption { value: m.id, label: m.name }).collect::<Vec<_>>())
+                        on_open=Callback::new(move |()| if !fetched.get_untracked() { fetch_models() })
+                        empty=Signal::derive(move || {
+                            if models.with(Vec::is_empty) && fetched.get() {
+                                "No models listed; your text is used as is.".to_owned()
+                            } else {
+                                "No matches; your text is used as is.".to_owned()
+                            }
+                        })
+                        placeholder="e.g. gpt-4o, claude-sonnet-5-5"
+                    />
+                    <button type="button" class="icon" title="Fetch the model list again" on:click=move |_| fetch_models()>
+                        <Icon icon=Ic::Refresh />
+                    </button>
                 </div>
-                <datalist id="model-options">
-                    {move || {
-                        models
-                            .get()
-                            .into_iter()
-                            .map(|m| view! { <option value=m.id.clone()>{m.name.unwrap_or_default()}</option> })
-                            .collect_view()
-                    }}
-                </datalist>
                 {move || {
                     models_status
                         .get()
@@ -398,7 +403,7 @@ fn ConnectionForm(
                             Err(e) => view! { <span class="error small">{e}</span> }.into_any(),
                         })
                 }}
-            </label>
+            </div>
             <details>
                 <summary>"Advanced"</summary>
                 <div class="stack">

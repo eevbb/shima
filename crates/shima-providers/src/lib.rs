@@ -41,6 +41,23 @@ pub struct Sampling {
     pub stop: Vec<String>,
 }
 
+impl Sampling {
+    /// Only the settings `provider` takes (see `ProviderKind::supports`).
+    pub fn for_provider(&self, provider: ProviderKind) -> Sampling {
+        use shima_protocol::connections::SamplingParam as P;
+        let keep = |p: P| provider.supports(p);
+        Sampling {
+            max_tokens: self.max_tokens,
+            temperature: self.temperature.filter(|_| keep(P::Temperature)),
+            top_p: self.top_p.filter(|_| keep(P::TopP)),
+            top_k: self.top_k.filter(|_| keep(P::TopK)),
+            frequency_penalty: self.frequency_penalty.filter(|_| keep(P::FrequencyPenalty)),
+            presence_penalty: self.presence_penalty.filter(|_| keep(P::PresencePenalty)),
+            stop: if keep(P::Stop) { self.stop.clone() } else { Vec::new() },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatRequest {
     pub model: String,
@@ -214,6 +231,8 @@ pub async fn stream_chat(
     sink: &mut Sink<'_>,
 ) -> Result<Completion, ProviderError> {
     let wire = endpoint.provider.wire();
+    let request =
+        &ChatRequest { sampling: request.sampling.for_provider(endpoint.provider), ..request.clone() };
     let (url, body) = match wire {
         WireApi::OpenAiChat => openai::build(endpoint, request)?,
         WireApi::Anthropic => anthropic::build(endpoint, request)?,

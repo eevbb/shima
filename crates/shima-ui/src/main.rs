@@ -1,16 +1,19 @@
 //! shima browser UI.
 
 mod api;
+mod block_order;
 mod characters;
 mod chat;
 mod chats;
 mod connections;
+mod highlight;
 mod inspector;
 mod lorebooks;
 mod markdown;
 mod presets;
 mod settings;
 mod socket;
+mod ui;
 mod util;
 
 use leptos::prelude::*;
@@ -24,7 +27,34 @@ use crate::socket::{ConnState, Socket};
 
 fn main() {
     console_error_panic_hook::set_once();
+    markdown::install_copy_buttons();
+    track_visual_viewport();
     leptos::mount::mount_to_body(App);
+}
+
+/// Keep the app exactly as big as the visible part of the page. Mobile
+/// browsers shrink that when the keyboard opens (and some scroll the page
+/// instead of resizing it); pinning the app to it keeps the composer above
+/// the keyboard and the message list scrollable on its own.
+fn track_visual_viewport() {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+    let Some(vv) = window().visual_viewport() else { return };
+    let update = {
+        let vv = vv.clone();
+        move || {
+            let Some(root) = document().document_element() else { return };
+            let Ok(root) = root.dyn_into::<web_sys::HtmlElement>() else { return };
+            let style = root.style();
+            let _ = style.set_property("--app-h", &format!("{}px", vv.height()));
+            let _ = style.set_property("--app-top", &format!("{}px", vv.offset_top()));
+        }
+    };
+    update();
+    let callback = Closure::<dyn FnMut()>::new(update);
+    let _ = vv.add_event_listener_with_callback("resize", callback.as_ref().unchecked_ref());
+    let _ = vv.add_event_listener_with_callback("scroll", callback.as_ref().unchecked_ref());
+    callback.forget();
 }
 
 #[component]
@@ -34,7 +64,7 @@ fn App() -> impl IntoView {
 
     view! {
         <div class="app">
-            <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+            <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || status.get().map(|result| match result {
                     Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                     Ok(s) => match (s.user, s.setup_required, s.setup_allowed) {
@@ -53,7 +83,7 @@ fn App() -> impl IntoView {
                         (None, false, _) => view! { <AuthForm setup=false on_done=refresh /> }.into_any(),
                     },
                 })}
-            </Suspense>
+            </Transition>
         </div>
     }
 }

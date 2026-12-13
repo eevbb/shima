@@ -691,9 +691,9 @@ impl Actor {
                         reasoning: Some(format!("{}{}", running.base_reasoning, g.reasoning)),
                         gen_info: Some(gen_info.clone()),
                     },
-                    _ => ChatOp::MessageAdded {
-                        message: Message::new(Uuid::new_v4(), g.author.clone(), reply()),
-                    },
+                    // The new message takes the generation's id, so clients can
+                    // swap the streamed text for it in place.
+                    _ => ChatOp::MessageAdded { message: Message::new(g.id, g.author.clone(), reply()) },
                 };
                 match self.commit(vec![op], g.by).await {
                     Ok(()) if aborted => GenerationOutcome::Aborted,

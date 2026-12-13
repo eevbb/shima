@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::socket::Socket;
+use crate::ui::{Actions, Ic, Icon, PageHeader};
 use crate::util::{ago, confirm, initial};
 
 #[component]
@@ -63,7 +64,7 @@ pub fn ChatsPage() -> impl IntoView {
                         <h2 class="grow">"Chat with…"</h2>
                         <button class="secondary" on:click=move |_| picking.set(false)>"Cancel"</button>
                     </div>
-                    <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+                    <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                         {move || characters.get().map(|r| match r {
                             Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                             Ok(list) if list.is_empty() => view! {
@@ -93,7 +94,7 @@ pub fn ChatsPage() -> impl IntoView {
                                 </ul>
                             }.into_any(),
                         })}
-                    </Suspense>
+                    </Transition>
                 </section>
             }
         })
@@ -123,7 +124,7 @@ pub fn ChatsPage() -> impl IntoView {
                         </span>
                         <span class="muted clamp">{chat.preview.clone()}</span>
                     </span>
-                    <button class="icon" title="Delete chat" on:click=delete>"✕"</button>
+                    <button class="icon" title="Delete chat" on:click=delete><Icon icon=Ic::Trash /></button>
                 </a>
             </li>
         }
@@ -131,13 +132,13 @@ pub fn ChatsPage() -> impl IntoView {
 
     view! {
         <div class="stack narrow">
-            <div class="row">
-                <h1 class="grow">"Chats"</h1>
-                <button on:click=move |_| picking.set(true)>"New chat"</button>
-            </div>
+            <PageHeader>
+                <h1>"Chats"</h1>
+                <Actions slot><button on:click=move |_| picking.set(true)>"New chat"</button></Actions>
+            </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
             {picker}
-            <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+            <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || {
                     let characters = characters.get().and_then(Result::ok).unwrap_or_default();
                     chats.get().map(|r| match r {
@@ -155,7 +156,7 @@ pub fn ChatsPage() -> impl IntoView {
                         }.into_any(),
                     })
                 }}
-            </Suspense>
+            </Transition>
         </div>
     }
 }

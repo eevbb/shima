@@ -11,6 +11,7 @@ use crate::api;
 use crate::chats::{Avatar, start_chat};
 use crate::lorebooks::LorebookPicker;
 use crate::socket::Socket;
+use crate::ui::{Actions, Ic, Icon, PageHeader};
 use crate::util::{ago, chosen_file, confirm};
 
 #[component]
@@ -41,18 +42,20 @@ pub fn CharactersPage() -> impl IntoView {
 
     view! {
         <div class="stack">
-            <div class="row wrap">
-                <h1 class="grow">"Characters"</h1>
-                <input class="search" type="search" placeholder="Search" bind:value=filter />
-                <label class="button" class:disabled=busy>
-                    {move || if busy.get() { "Importing…" } else { "Import" }}
-                    <input type="file" accept=".png,.json,.charx,image/png,application/json" hidden on:change=import />
-                </label>
-                <a class="button secondary" href="/characters/new">"New"</a>
-            </div>
+            <PageHeader>
+                <h1>"Characters"</h1>
+                <Actions slot>
+                    <input class="search" type="search" placeholder="Search" bind:value=filter />
+                    <label class="button secondary" class:disabled=busy>
+                        {move || if busy.get() { "Importing…" } else { "Import" }}
+                        <input type="file" accept=".png,.json,.charx,image/png,application/json" hidden on:change=import />
+                    </label>
+                    <a class="button" href="/characters/new">"New character"</a>
+                </Actions>
+            </PageHeader>
             <p class="muted small">"Import Character Card files: PNG, CHARX or JSON (V1, V2 and V3)."</p>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
-            <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+            <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || characters.get().map(|r| match r {
                     Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                     Ok(list) if list.is_empty() => {
@@ -85,7 +88,7 @@ pub fn CharactersPage() -> impl IntoView {
                             .into_any()
                     }
                 })}
-            </Suspense>
+            </Transition>
         </div>
     }
 }
@@ -103,10 +106,7 @@ pub fn NewCharacterPage() -> impl IntoView {
     });
     view! {
         <div class="stack narrow">
-            <div class="row">
-                <a class="icon" href="/characters">"‹"</a>
-                <h1 class="grow">"New character"</h1>
-            </div>
+            <PageHeader back="/characters"><h1>"New character"</h1></PageHeader>
             <CharacterForm fields=CharacterFields::default() on_save save_label="Create" />
         </div>
     }
@@ -130,12 +130,12 @@ fn CharacterScreen(id: Uuid) -> impl IntoView {
         api::character(id)
     });
     view! {
-        <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
+        <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
             {move || detail.get().map(|r| match r {
                 Ok(detail) => view! { <CharacterDetailView detail /> }.into_any(),
                 Err(e) => view! { <p class="error">{e}</p> }.into_any(),
             })}
-        </Suspense>
+        </Transition>
     }
 }
 
@@ -176,6 +176,7 @@ fn CharacterDetailView(detail: CharacterDetail) -> impl IntoView {
         editing.set(false);
         Ok(())
     });
+    let title = s.name.clone();
     let linked = RwSignal::new(detail.lorebooks.clone());
     let set_linked = move |ids: Vec<Uuid>| {
         linked.set(ids.clone());
@@ -205,10 +206,7 @@ fn CharacterDetailView(detail: CharacterDetail) -> impl IntoView {
 
     view! {
         <div class="stack narrow">
-            <div class="row">
-                <a class="icon" href="/characters">"‹"</a>
-                <h1 class="grow clamp">{s.name.clone()}</h1>
-            </div>
+            <PageHeader back="/characters"><h1>{title}</h1></PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
             <section class="card character-head">
                 <label class="avatar-upload" title="Change picture">
@@ -262,7 +260,7 @@ fn CharacterDetailView(detail: CharacterDetail) -> impl IntoView {
             </section>
             <section class="card">
                 <h2>"Chats"</h2>
-                <Suspense fallback=|| ()>
+                <Transition fallback=|| ()>
                     {move || chats.get().and_then(Result::ok).map(|list| {
                         let list: Vec<_> = list.into_iter().filter(|c| c.character_id == Some(id)).collect();
                         if list.is_empty() {
@@ -282,7 +280,7 @@ fn CharacterDetailView(detail: CharacterDetail) -> impl IntoView {
                             }.into_any()
                         }
                     })}
-                </Suspense>
+                </Transition>
             </section>
         </div>
     }
@@ -381,7 +379,7 @@ where
         view! {
             <div class="row top">
                 <textarea class="grow" rows=3 prop:value=value on:input=on_input></textarea>
-                <button type="button" class="icon" title="Remove" on:click=remove>"✕"</button>
+                <button type="button" class="icon" title="Remove" on:click=remove><Icon icon=Ic::Close /></button>
             </div>
         }
     };

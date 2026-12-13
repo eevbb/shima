@@ -92,7 +92,7 @@ fn render_block(
     let d = &input.card.data;
     // A card prompt replaces the block, with {{original}} standing for it.
     let with_card_override = |card_text: &str, env: &mut MapEnv| {
-        if input.preset.use_card_prompts && !card_text.trim().is_empty() {
+        if block.allow_card_override && !card_text.trim().is_empty() {
             let original = render(&block.content, env, RenderMode::Prompt);
             env.set("original", original.trim());
             let out = render_part(card_text, block, env);
@@ -376,7 +376,9 @@ mod tests {
         assert!(out.parts[0].content.starts_with("Write Aki's next reply"));
         assert!(out.parts[0].content.ends_with("Use present tense."));
 
-        preset.use_card_prompts = false;
+        for b in &mut preset.blocks {
+            b.allow_card_override = false;
+        }
         let out = assemble(&input(&preset, &card, &[]));
         assert!(!out.parts[0].content.contains("present tense"));
         assert!(!texts(&out).contains(&"Be brief."), "the preset's (empty) post-history block is used");

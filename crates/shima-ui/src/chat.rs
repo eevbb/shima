@@ -4,9 +4,11 @@ use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_navigate, use_params_map};
-use shima_protocol::chat::{BranchChat, ChatCommand, Generation, GenerationKind, Message};
+use shima_protocol::chat::{BranchChat, ChatCommand, GenerationKind, Message};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 use crate::api;
 use crate::chats::{Avatar, character_avatar};
@@ -14,6 +16,7 @@ use crate::inspector::PromptInspector;
 use crate::lorebooks::LorebookPicker;
 use crate::markdown::to_html;
 use crate::socket::{ChatView, Socket};
+use crate::ui::{Ic, Icon};
 use crate::util::{ago, coarse_pointer, confirm};
 
 #[component]
@@ -56,9 +59,21 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         socket.version(Resource::Characters);
         api::list_characters()
     });
-    let avatar = Signal::derive(move || {
-        let character_id = view.chat.with(|c| c.as_ref().and_then(|c| c.header.character_id));
-        characters.get().and_then(Result::ok).and_then(|list| character_avatar(&list, character_id))
+    let character_id = Memo::new(move |_| view.chat.with(|c| c.as_ref().and_then(|c| c.header.character_id)));
+    // A memo, so a refreshed character list doesn't re-create every avatar image.
+    let avatar = Memo::new(move |_| {
+        characters.get().and_then(Result::ok).and_then(|list| character_avatar(&list, character_id.get()))
+    });
+    let avatar = Signal::from(avatar);
+    let creator_notes = LocalResource::new(move || {
+        socket.version(Resource::Characters);
+        let id = character_id.get();
+        async move {
+            match id {
+                Some(id) => api::character(id).await.ok().map(|d| d.fields.creator_notes),
+                None => None,
+            }
+        }
     });
     let error = RwSignal::new(None::<String>);
     let ctx = Ctx { socket, view, avatar, error };
@@ -70,26 +85,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     // Rebuild the preview when the chat changes.
     let refresh = Signal::derive(move || view.chat.with(|c| c.as_ref().map_or(0, |c| c.seq)));
 
-    // Keep the newest message in view, unless the user scrolled up to read.
-    let scroller = NodeRef::<html::Div>::new();
-    let stick = StoredValue::new(true);
-    let on_scroll = move |_| {
-        if let Some(el) = scroller.get_untracked() {
-            stick.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
-        }
-    };
-    Effect::new(move |_| {
-        view.chat.track();
-        view.generation.track();
-        if stick.get_value() {
-            request_animation_frame(move || {
-                if let Some(el) = scroller.get_untracked() {
-                    el.set_scroll_top(el.scroll_height());
-                }
-            });
-        }
-    });
-
+    let scroll = ChatScroll::new(view);
     let title = move || view.chat.with(|c| c.as_ref().map(|c| c.header.title.clone()).unwrap_or_default());
     let rename = move |_| {
         let current = title();
@@ -102,23 +98,28 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     };
 
     // Messages, re-rendered individually when their revision changes.
-    let rows = move || {
-        view.chat.with(|c| {
-            let Some(c) = c else { return Vec::new() };
-            let last = c.messages.len().saturating_sub(1);
-            c.messages.iter().enumerate().map(|(i, m)| (m.clone(), i == last)).collect::<Vec<_>>()
-        })
-    };
-    let streaming_new = move || {
-        view.generation.get().filter(|g| g.kind == GenerationKind::New).map(|g| {
-            view! { <StreamingMessage generation=g avatar /> }
+    let rows = move || view.chat.with(|c| c.as_ref().map(|c| c.messages.clone()).unwrap_or_default());
+    let last_id =
+        Memo::new(move |_| view.chat.with(|c| c.as_ref().and_then(|c| c.messages.last().map(|m| m.id))));
+    // Mounted once per new reply; its text updates in place.
+    let streaming_id = Memo::new(move |_| {
+        view.generation.with(|g| g.as_ref().filter(|g| g.kind == GenerationKind::New).map(|g| g.id))
+    });
+    let notes = move || {
+        creator_notes.get().flatten().filter(|n| !n.trim().is_empty()).map(|n| {
+            view! {
+                <details class="creator-notes" open>
+                    <summary>"Creator's notes"</summary>
+                    <div class="text" inner_html=to_html(&n)></div>
+                </details>
+            }
         })
     };
 
     view! {
         <div class="chat">
             <header class="chat-head">
-                <a class="icon" href="/" title="All chats">"‹"</a>
+                <a class="icon" href="/" title="All chats"><Icon icon=Ic::Back /></a>
                 {move || view! { <Avatar name=title() url=avatar.get() /> }}
                 <button class="title-button grow clamp" title="Rename" on:click=rename>{title}</button>
                 <button
@@ -145,7 +146,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 <div class="card lore-panel stack">
                     <div class="row">
                         <strong class="grow">"Lorebooks in this chat"</strong>
-                        <button class="icon" title="Close" on:click=move |_| choosing_lore.set(false)>"✕"</button>
+                        <button class="icon" title="Close" on:click=move |_| choosing_lore.set(false)><Icon icon=Ic::Close /></button>
                     </div>
                     <p class="hint">"Added to the character's own and your global ones (Settings)."</p>
                     <LorebookPicker
@@ -155,19 +156,25 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 </div>
             })}
             {move || view.closed.get().map(|reason| view! { <p class="error center">{reason}</p> })}
-            <div class="messages" node_ref=scroller on:scroll=on_scroll>
+            <div class="messages" node_ref=scroll.scroller on:scroll=move |_| scroll.on_scroll()>
                 {move || view.chat.with(|c| c.is_none()).then(|| view! { <p class="muted center">"Loading…"</p> })}
+                {notes}
                 <For
                     each=rows
-                    key=|(m, last)| (m.id, m.rev, *last)
-                    children=move |(message, is_last)| view! { <MessageRow message is_last ctx /> }
+                    key=|m| (m.id, m.rev)
+                    children=move |message| {
+                        let id = message.id;
+                        let is_last = Signal::derive(move || last_id.get() == Some(id));
+                        view! { <MessageRow message is_last ctx /> }
+                    }
                 />
-                {streaming_new}
+                {move || streaming_id.get().map(|_| view! { <StreamingMessage view avatar /> })}
+                <div class="chat-spacer" node_ref=scroll.spacer></div>
             </div>
             <Composer ctx />
             {move || inspecting.get().then(|| view! {
                 <div class="inspector-panel">
-                    <button class="icon close" title="Close" on:click=move |_| inspecting.set(false)>"✕"</button>
+                    <button class="icon close" title="Close" on:click=move |_| inspecting.set(false)><Icon icon=Ic::Close /></button>
                     <PromptInspector chat=Signal::derive(move || Some(id)) refresh=refresh />
                 </div>
             })}
@@ -191,9 +198,16 @@ fn reasoning_block(reasoning: String, open: bool) -> impl IntoView {
 }
 
 #[component]
-fn StreamingMessage(generation: Generation, avatar: Signal<Option<String>>) -> impl IntoView {
-    let name = generation.author.name().to_owned();
-    let writing = generation.text.is_empty();
+fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>) -> impl IntoView {
+    let name = view
+        .generation
+        .with_untracked(|g| g.as_ref().map(|g| g.author.name().to_owned()).unwrap_or_default());
+    let text =
+        Memo::new(move |_| view.generation.with(|g| g.as_ref().map(|g| g.text.clone()).unwrap_or_default()));
+    let reasoning = Memo::new(move |_| {
+        view.generation.with(|g| g.as_ref().map(|g| g.reasoning.clone()).unwrap_or_default())
+    });
+    let writing = Memo::new(move |_| text.with(String::is_empty));
     view! {
         <article class="msg char streaming">
             {
@@ -202,11 +216,11 @@ fn StreamingMessage(generation: Generation, avatar: Signal<Option<String>>) -> i
             }
             <div class="body">
                 <header><span class="name">{name}</span></header>
-                {reasoning_block(generation.reasoning.clone(), writing)}
-                {if writing {
+                {move || reasoning_block(reasoning.get(), writing.get())}
+                {move || if writing.get() {
                     view! { <p class="muted typing">"…"</p> }.into_any()
                 } else {
-                    markdown(&generation.text).into_any()
+                    text.with(|t| markdown(t)).into_any()
                 }}
             </div>
         </article>
@@ -214,7 +228,7 @@ fn StreamingMessage(generation: Generation, avatar: Signal<Option<String>>) -> i
 }
 
 #[component]
-fn MessageRow(message: Message, is_last: bool, ctx: Ctx) -> impl IntoView {
+fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoView {
     let id = message.id;
     let is_character = message.author.is_character();
     let name = message.author.name().to_owned();
@@ -272,28 +286,30 @@ fn MessageRow(message: Message, is_last: bool, ctx: Ctx) -> impl IntoView {
             ctx.run(ChatCommand::Regenerate);
         }
     };
-    let swipes = (is_character && (count > 1 || is_last)).then(|| {
+    let swipes = move || {
+        (is_character && (count > 1 || is_last.get())).then(|| {
         view! {
             <div class="swipes">
                 <button class="icon" title="Previous version" disabled=move || active == 0 || generating() on:click=prev>
-                    "‹"
+                    <Icon icon=Ic::Back />
                 </button>
                 <span class="muted small">{format!("{}/{}", active + 1, count)}</span>
                 <button
                     class="icon"
                     title=if active + 1 < count { "Next version" } else { "Write another version" }
-                    disabled=move || generating() || (active + 1 >= count && !is_last)
+                    disabled=move || generating() || (active + 1 >= count && !is_last.get())
                     on:click=next
                 >
-                    "›"
+                    <Icon icon=Ic::Forward />
                 </button>
             </div>
         }
-    });
+    })
+    };
     let time_title = swipe.gen_info.as_ref().map(|g| format!("{} · {}", g.connection, g.model));
 
     view! {
-        <article class="msg" class:char=is_character class:user=!is_character>
+        <article class="msg" class:char=is_character class:user=!is_character data-msg=id.to_string()>
             {
                 let name = name.clone();
                 move || {
@@ -306,9 +322,9 @@ fn MessageRow(message: Message, is_last: bool, ctx: Ctx) -> impl IntoView {
                     <span class="name">{name}</span>
                     <span class="muted small" title=time_title>{ago(swipe.created_at)}</span>
                     <span class="actions">
-                        <button class="icon" title="Edit" on:click=start_edit>"✎"</button>
-                        <button class="icon" title="Branch from here" on:click=branch>"⑂"</button>
-                        <button class="icon" title="Delete" on:click=delete>"✕"</button>
+                        <button class="icon" title="Edit" on:click=start_edit><Icon icon=Ic::Edit /></button>
+                        <button class="icon" title="Branch from here" on:click=branch><Icon icon=Ic::Branch /></button>
+                        <button class="icon" title="Delete" on:click=delete><Icon icon=Ic::Trash /></button>
                     </span>
                 </header>
                 {body}
@@ -396,7 +412,8 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                     on:click=move |_| ctx.run(ChatCommand::Regenerate)
                     title="Write another version of the last reply"
                 >
-                    "↻ Regenerate"
+                    <Icon icon=Ic::Refresh />
+                    "Regenerate"
                 </button>
                 <button
                     class="secondary small"
@@ -404,7 +421,8 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                     on:click=move |_| ctx.run(ChatCommand::Continue)
                     title="Make the last reply longer"
                 >
-                    "→ Continue"
+                    <Icon icon=Ic::Continue />
+                    "Continue"
                 </button>
             </div>
             <form class="composer" on:submit=on_submit>
@@ -423,4 +441,155 @@ fn Composer(ctx: Ctx) -> impl IntoView {
             </form>
         </div>
     }
+}
+
+/// Scrolling for the message list:
+///
+/// - opening a chat shows the newest message;
+/// - new messages are followed only while you're at the bottom;
+/// - a reply that starts being written is scrolled to the top of the list
+///   once, then left alone: streaming never moves the list, and you can
+///   scroll freely while it writes;
+/// - a spacer after the last message makes that position reachable while the
+///   reply is short, and shrinks as it grows, so the list never jumps.
+#[derive(Clone, Copy)]
+struct ChatScroll {
+    scroller: NodeRef<html::Div>,
+    spacer: NodeRef<html::Div>,
+    at_bottom: StoredValue<bool>,
+    /// Top of the reply being written (or last written), in list coordinates.
+    anchor: StoredValue<Option<i32>>,
+}
+
+impl ChatScroll {
+    fn new(view: ChatView) -> Self {
+        let this = Self {
+            scroller: NodeRef::new(),
+            spacer: NodeRef::new(),
+            at_bottom: StoredValue::new(true),
+            anchor: StoredValue::new(None),
+        };
+
+        // Opening the chat, and messages being added or removed.
+        let shape = Memo::new(move |_| {
+            view.chat.with(|c| {
+                c.as_ref()
+                    .map(|c| (c.messages.len(), c.messages.last().is_some_and(|m| !m.author.is_character())))
+            })
+        });
+        Effect::new(move |prev: Option<Option<(usize, bool)>>| {
+            let now = shape.get();
+            match (prev.flatten(), now) {
+                (None, Some(_)) => after_render(move || this.to_bottom()),
+                (Some((before, _)), Some((count, last_is_user))) if count > before && last_is_user => {
+                    // You (or someone) wrote a message: the next reply anchors anew.
+                    this.anchor.set_value(None);
+                    let follow = this.at_bottom.get_value();
+                    after_render(move || {
+                        this.fit();
+                        if follow {
+                            this.to_bottom();
+                        }
+                    });
+                }
+                (Some(_), Some(_)) => after_render(move || this.fit()),
+                _ => {}
+            }
+            now
+        });
+
+        // A reply starting: bring it to the top, once.
+        let started =
+            Memo::new(move |_| view.generation.with(|g| g.as_ref().map(|g| (g.id, g.kind, g.target))));
+        Effect::new(move |prev: Option<Option<(Uuid, GenerationKind, Option<Uuid>)>>| {
+            let now = started.get();
+            if let Some((id, kind, target)) = now
+                && prev.flatten().map(|p| p.0) != Some(id)
+            {
+                let selector = match (kind, target) {
+                    (GenerationKind::New, _) => Some(".msg.streaming".to_owned()),
+                    (GenerationKind::Swipe, Some(target)) => Some(format!("[data-msg=\"{target}\"]")),
+                    _ => None,
+                };
+                if let Some(selector) = selector {
+                    after_render(move || this.align(&selector));
+                }
+            }
+            now
+        });
+        // While it streams, only the spacer changes.
+        Effect::new(move |_| {
+            view.generation.with(|g| g.as_ref().map(|g| g.text.len() + g.reasoning.len()));
+            after_render(move || this.fit());
+        });
+
+        // The list changing size (the keyboard opening, the composer growing):
+        // stay at the bottom if you were there.
+        let observer = StoredValue::new_local(None::<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>);
+        Effect::new(move |_| {
+            let Some(el) = this.scroller.get() else { return };
+            if observer.with_value(Option::is_some) {
+                return;
+            }
+            let callback = Closure::<dyn FnMut()>::new(move || {
+                this.fit();
+                if this.at_bottom.get_value() && this.anchor.get_value().is_none() {
+                    this.to_bottom();
+                }
+            });
+            if let Ok(ro) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
+                ro.observe(&el);
+                observer.set_value(Some((ro, callback)));
+            }
+        });
+        on_cleanup(move || {
+            if let Some(Some((ro, _))) = observer.try_update_value(Option::take) {
+                ro.disconnect();
+            }
+        });
+        this
+    }
+
+    fn on_scroll(self) {
+        if let Some(el) = self.scroller.get_untracked() {
+            self.at_bottom.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
+        }
+    }
+
+    fn to_bottom(self) {
+        if let Some(el) = self.scroller.get_untracked() {
+            el.set_scroll_top(el.scroll_height());
+        }
+    }
+
+    /// Scroll the element matching `selector` to the top, and anchor the spacer to it.
+    fn align(self, selector: &str) {
+        let Some(el) = self.scroller.get_untracked() else { return };
+        let Some(target) = el.query_selector(selector).ok().flatten() else { return };
+        let Ok(target) = target.dyn_into::<web_sys::HtmlElement>() else { return };
+        let top = target.offset_top();
+        self.anchor.set_value(Some(top));
+        self.fit();
+        let options = web_sys::ScrollToOptions::new();
+        options.set_top(f64::from((top - 8).max(0)));
+        options.set_behavior(web_sys::ScrollBehavior::Smooth);
+        el.scroll_to_with_scroll_to_options(&options);
+    }
+
+    /// Size the spacer so the anchored reply can sit at the top of the list.
+    fn fit(self) {
+        let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked()) else {
+            return;
+        };
+        let height = match self.anchor.get_value() {
+            Some(top) => (el.client_height() - (spacer.offset_top() - top)).max(0),
+            None => 0,
+        };
+        let _ = web_sys::HtmlElement::style(&spacer).set_property("height", &format!("{height}px"));
+    }
+}
+
+/// Run `f` once the DOM has been updated (before the next paint).
+fn after_render(f: impl FnOnce() + 'static) {
+    request_animation_frame(f);
 }

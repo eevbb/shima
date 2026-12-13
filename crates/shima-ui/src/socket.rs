@@ -206,6 +206,24 @@ impl Socket {
     }
 
     fn apply(self, view: ChatView, events: Vec<shima_protocol::chat::ChatEvent>) {
+        use shima_protocol::chat::ChatOp;
+        // When the running generation's result arrives, drop the streamed copy in
+        // the same update, so the message is swapped in place (no flash or jump).
+        let committed = view.generation.with_untracked(|g| {
+            g.as_ref().is_some_and(|g| {
+                events.iter().any(|e| match &e.op {
+                    ChatOp::MessageAdded { message } => message.id == g.id,
+                    ChatOp::SwipeAdded { message_id, .. } => Some(*message_id) == g.target,
+                    ChatOp::SwipeEdited { message_id, gen_info: Some(_), .. } => {
+                        Some(*message_id) == g.target
+                    }
+                    _ => false,
+                })
+            })
+        });
+        if committed {
+            view.generation.set(None);
+        }
         let mut ok = true;
         view.chat.update(|chat| {
             let Some(chat) = chat else { return };
