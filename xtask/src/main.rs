@@ -117,8 +117,11 @@ fn check() -> Result<(), String> {
     ]))?;
     run(cargo().args([
         "clippy",
+        // shima-core is shared with the browser, so it must build for wasm too.
         "--package",
         "shima-ui",
+        "--package",
+        "shima-core",
         "--target",
         "wasm32-unknown-unknown",
         "--",

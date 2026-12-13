@@ -1,0 +1,13 @@
+[package]
+name = "shima-core"
+description = "shima's data formats and prompt logic: character cards, lorebooks, macros (no IO, wasm-compatible)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+crc32fast = "1.5.6"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
