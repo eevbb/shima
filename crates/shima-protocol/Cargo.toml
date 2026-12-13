@@ -1,0 +1,12 @@
+[package]
+name = "shima-protocol"
+description = "Wire types shared by the shima server and UI"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

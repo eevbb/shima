@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+# The UI is wasm-only and built by Trunk; keep it out of plain `cargo build`.
+default-members = ["crates/shima-server", "crates/shima-protocol"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+shima-protocol = { path = "crates/shima-protocol" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+uuid = { version = "1.29.3", features = ["serde"] }
+anyhow = "1.0.105"
+thiserror = "2.0.21"
+
+[profile.release]
+lto = "thin"
+
+[profile.release.package.shima-ui]
+opt-level = "z"
+codegen-units = 1

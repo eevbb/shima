@@ -1,0 +1,17 @@
+[package]
+name = "shima-ui"
+description = "shima browser UI (Leptos, client-side rendered)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+shima-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+leptos = { version = "0.8.23", features = ["csr"] }
+gloo-net = { version = "0.8.0", default-features = false, features = ["http", "json"] }
+web-sys = { version = "0.3.107", features = ["WebSocket", "MessageEvent", "CloseEvent", "Location", "Window"] }
+wasm-bindgen = "0.2.130"
+js-sys = "0.3.107"
+console_error_panic_hook = "0.1.7"
+gloo-timers = "0.4.1"

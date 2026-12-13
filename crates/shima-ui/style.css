@@ -1,0 +1,40 @@
+:root {
+  --bg: #15161a;
+  --panel: #1f2026;
+  --border: #33343c;
+  --text: #e6e6ea;
+  --muted: #9a9ba5;
+  --accent: #8fa8ff;
+  --error: #ff8a8a;
+  --ok: #7ad69a;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100dvh; }
+.app { max-width: 720px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px 16px; }
+.card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+  padding: 20px; margin-top: 16px; display: flex; flex-direction: column; gap: 12px;
+}
+.card h1, .card h2 { margin: 0; font-size: 1.25rem; }
+label { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; color: var(--muted); }
+input {
+  font: inherit; font-size: 16px; /* 16px stops iOS zooming into inputs */
+  padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text);
+}
+input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+button {
+  font: inherit; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--accent); color: #111; font-weight: 600; cursor: pointer;
+}
+button.secondary { background: transparent; color: var(--text); font-weight: 400; }
+button:disabled { opacity: 0.5; cursor: default; }
+.topbar { display: flex; align-items: center; gap: 12px; }
+.brand { font-weight: 700; font-size: 1.2rem; margin-right: auto; }
+.muted { color: var(--muted); }
+.error { color: var(--error); margin: 0; }
+.ok { color: var(--ok); }
+.row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
