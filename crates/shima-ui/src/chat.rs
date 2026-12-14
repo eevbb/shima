@@ -79,7 +79,7 @@ impl Ctx {
             self.view.id,
             ChatCommand::Edit { message_id: id, swipe, text, expected_rev: rev },
             move |r| match r {
-                Ok(()) => self.scroll.keep_still(move || {
+                Ok(()) => self.scroll.keep_still(id, move || {
                     drafts.update(|d| {
                         d.remove(&id);
                     });
@@ -91,7 +91,7 @@ impl Ctx {
 
     fn cancel_edit(self, id: Uuid) {
         let drafts = self.drafts;
-        self.scroll.keep_still(move || {
+        self.scroll.keep_still(id, move || {
             drafts.update(|d| {
                 d.remove(&id);
             });
@@ -428,8 +428,11 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let text_for_edit = message.text().to_owned();
     let start_edit = move |_| {
         let text = text_for_edit.clone();
-        ctx.drafts.update(|d| {
-            d.insert(id, text);
+        let drafts = ctx.drafts;
+        ctx.scroll.keep_still(id, move || {
+            drafts.update(|d| {
+                d.insert(id, text);
+            });
         });
     };
     let branch = move || {
@@ -629,9 +632,16 @@ fn Editor(id: Uuid, swipe: usize, rev: u64, ctx: Ctx) -> impl IntoView {
         focus.set_prevent_scroll(true);
         let _ = el.focus_with_options(&focus);
         let _ = el.set_selection_range(0, 0);
-        let options = web_sys::ScrollIntoViewOptions::new();
-        options.set_block(web_sys::ScrollLogicalPosition::Nearest);
-        el.scroll_into_view_with_scroll_into_view_options(&options);
+        // Its message stays put (see `ChatScroll::keep_still`); only if its
+        // header, with Save and Cancel, is out of sight (a message just added
+        // above another) does the list move, as little as it takes.
+        if let Some(header) =
+            el.closest("article").ok().flatten().and_then(|a| a.query_selector("header").ok().flatten())
+        {
+            let options = web_sys::ScrollIntoViewOptions::new();
+            options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+            header.scroll_into_view_with_scroll_into_view_options(&options);
+        }
     });
     let on_keydown = move |ev: leptos::ev::KeyboardEvent| match ev.key().as_str() {
         "Escape" => ctx.cancel_edit(id),
@@ -1073,28 +1083,40 @@ impl ChatScroll {
         el.scroll_to_with_scroll_to_options(&options);
     }
 
-    /// Make a change that may shorten the list (an editor closing) without
-    /// moving what you see: where the list would end above the view, the
-    /// spacer holds the difference.
-    fn keep_still(self, change: impl FnOnce()) {
-        let Some(top) = self.scroller.get_untracked().map(|el| el.scroll_top()) else {
+    /// Make a change to one message's size (its editor opening or closing) without
+    /// moving it on screen: its top stays where it was, and the list doesn't
+    /// follow the bottom (being at the bottom while it was shorter was no
+    /// choice of yours). Only if the list would then end above the view does
+    /// the spacer hold the difference.
+    fn keep_still(self, id: Uuid, change: impl FnOnce()) {
+        let selector = format!("[data-msg=\"{id}\"]");
+        let find = move |el: &web_sys::HtmlElement| {
+            el.query_selector(&selector)
+                .ok()
+                .flatten()
+                .and_then(|m| m.dyn_into::<web_sys::HtmlElement>().ok())
+        };
+        let Some((el, msg)) = self.scroller.get_untracked().and_then(|el| find(&el).map(|m| (el, m))) else {
             change();
             return;
         };
+        // Where the message's top is in the view.
+        let on_screen = msg.offset_top() - el.scroll_top();
         change();
         after_render(move || {
             let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked())
             else {
                 return;
             };
-            // How much room below the messages the view needs.
+            let Some(msg) = find(&el) else { return };
+            let top = msg.offset_top() - on_screen;
+            // How much room below the messages that position needs.
             let below = top + el.client_height() - (el.scroll_height() - spacer.offset_height());
             self.hold.set_value(below.max(0));
             self.size_spacer();
             el.set_scroll_top(top);
-            if self.at_bottom.get_value() {
-                self.pinned.set_value(Some(el.scroll_top()));
-            }
+            self.pinned.set_value(Some(el.scroll_top()));
+            self.at_bottom.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
         });
     }
 

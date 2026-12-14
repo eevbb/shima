@@ -475,6 +475,7 @@ def check_message_editor(s, ids):
     area = page.locator("textarea.edit")
     area.wait_for()
     page.wait_for_timeout(200)
+    rich = area.input_value()
     h, sh, top = area.evaluate("e => [e.clientHeight, e.scrollHeight, e.getBoundingClientRect().top]")
     f.check(w, h >= min(sh, vh * 0.5) - 4, f"a long message gets a tall editor ({h}px for {sh}px of text)")
     f.check(w, h <= vh * 0.75, f"...but it fits on screen ({h}px of {vh})")
@@ -511,6 +512,44 @@ def check_message_editor(s, ids):
     page.wait_for_timeout(400)
     after = last.bounding_box()["y"]
     f.check(w, abs(after - before) <= 1, f"cancelling leaves the last message in place ({before:.0f} -> {after:.0f})")
+
+    # The same with a last message that renders taller than its editor (rich
+    # markdown), its top in view, at the bottom of the chat: closing the
+    # editor makes the list longer, and the view must not follow it down.
+    page.locator(".composer textarea").fill(rich)
+    page.locator("button[aria-label=Post]").click()
+    page.wait_for_timeout(600)
+    last = page.locator("article.msg").last
+    scroller.evaluate("e => e.scrollTo(0, e.scrollHeight)")
+    page.wait_for_timeout(200)
+    # Its header just in view (as far down as that allows).
+    last.evaluate("m => { const s = m.closest('.messages'); s.scrollTop = Math.min(s.scrollTop, m.offsetTop - 8) }")
+    page.wait_for_timeout(300)
+    last.locator("header").hover()
+    opened_at = last.bounding_box()["y"]
+    last.locator("button[title=Edit]").click()
+    page.locator("textarea.edit").wait_for()
+    page.wait_for_timeout(400)
+    f.check(w, abs(last.bounding_box()["y"] - opened_at) <= 1,
+            f"opening the editor leaves the message in place ({opened_at:.0f} -> {last.bounding_box()['y']:.0f})")
+    cancel = last.locator("button", has_text="Cancel")
+    view = scroller.bounding_box()
+    cb = cancel.bounding_box()
+    shown = cb and view and view["y"] <= cb["y"] and cb["y"] + cb["height"] <= view["y"] + view["height"]
+    editing_height = last.bounding_box()["height"]
+    before = last.bounding_box()["y"]
+    cancel.click()
+    page.wait_for_timeout(400)
+    after = last.bounding_box()["y"]
+    taller = last.bounding_box()["height"] - editing_height
+    f.check(w, shown and taller > 20, f"(the message is in view and renders taller than its editor: {shown}, +{taller:.0f}px)")
+    f.check(w, abs(after - before) <= 1, f"...cancelling leaves it in place too ({before:.0f} -> {after:.0f})")
+    # Tidy up for the checks after this one.
+    last.locator("header").hover()
+    last.locator("button[aria-haspopup=menu]").click()
+    page.once("dialog", lambda d: d.accept())
+    page.locator(".action-menu [role=menuitem]", has_text="Delete message").click()
+    page.wait_for_timeout(400)
     s.no_errors("message editor")
 
 
