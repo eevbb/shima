@@ -189,6 +189,10 @@ impl CharacterStore {
         self.entries.read().await.get(&id).map(|e| e.card.clone())
     }
 
+    pub async fn summary(&self, id: CharacterId) -> Option<CharacterSummary> {
+        self.entries.read().await.get(&id).map(|e| summary(id, e))
+    }
+
     pub async fn name(&self, id: CharacterId) -> Option<String> {
         self.entries.read().await.get(&id).map(|e| e.card.data.name.clone())
     }

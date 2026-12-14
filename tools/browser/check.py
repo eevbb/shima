@@ -516,6 +516,17 @@ def check_preset_editor(s, ids):
     print(f"- {s.name} preset editor")
     s.goto(f"/presets/{ids['preset']}")
     page, f, w = s.page, s.failures, s.where("preset")
+    # The chat to preview with shows its character's picture, the same one
+    # as in the chats list.
+    lead = page.locator("button[aria-label='Preview with'] .lead img")
+    page.wait_for_timeout(300)
+    f.check(w, lead.count() == 1 and "/api/characters/" in (lead.get_attribute("src") or ""),
+            "the preview's chat shows its character's picture")
+    chats = s.context.request.get("/api/chats").json()
+    with_pic = [c for c in chats if c.get("character_avatar")]
+    f.check(w, with_pic and all(f"/api/characters/{c['character_id']}/avatar?v={c['character_avatar']}" for c in with_pic)
+            and (lead.get_attribute("src") or "").endswith(f"v={with_pic[0]['character_avatar']}"),
+            "chats carry their character's picture, so every list shows the same one")
     names = block_names(page)
     f.check(w, names[:2] == ["Main prompt", "Style guide"], f"blocks listed ({names[:3]})")
     f.check(w, block_names(page, nested=True) == ["Author's note", "Last reminder"], "depth blocks are inside the chat history")
@@ -803,7 +814,7 @@ def check_personas(s, ids):
     s.layout("personas")
     # Switch persona from the chat.
     s.goto(f"/chat/{ids['chat']}")
-    f.check(w, page.locator(".composer .composer-avatar .avatar").count() == 1, "your persona's picture is beside the message box")
+    f.check(w, page.locator(".composer-wrap .composer-avatar .avatar").count() == 1, "your persona's picture is beside the message box")
     tools = page.locator(".composer-wrap .tools")
     order = tools.evaluate("t => [...t.children].map(c => c.className || c.tagName)")
     f.check(w, "choose" in order[0] and any("secondary" in c for c in order[-1:]), f"name on the left, actions on the right ({order})")
@@ -854,12 +865,32 @@ def check_chat_actions(s, ids):
     f.check(w, first.locator(".actions button[title=Delete]").count() == 0, "no delete button on messages")
     f.check(w, first.locator(".actions button[title=Edit]").count() == 1 and first.locator(".actions button[aria-haspopup=menu]").count() == 1,
             "an edit button and a menu")
+    page.wait_for_timeout(300)  # let the chat settle: a menu closes if its button scrolls away
     first.locator("button[aria-haspopup=menu]").click()
     items = page.locator(".action-menu [role=menuitem]").all_inner_texts()
     f.check(w, any("Swipes" in i for i in items) and not any("Delete this swipe" in i for i in items)
             and any("Add a message above" in i for i in items),
             f"an earlier message: swipes list, add above, no swipe delete ({items})")
+    swipes_item = page.locator(".action-menu [role=menuitem]", has_text="Swipes")
+    note = swipes_item.locator(".note")
+    f.check(w, note.count() == 1 and note.inner_text().strip().isdigit(), "the Swipes item shows how many there are")
+    swipes_item.click()
+    modal = page.locator(".modal[aria-label=Swipes]")
+    n = modal.locator(".swipe-item").count()
+    f.check(w, note.count() == 0 and modal.locator("button[title='Delete this swipe'], button[title=\"The only swipe can't be deleted\"]").count() == n,
+            f"the swipes list can always delete, even on an earlier message ({n} swipes)")
     page.keyboard.press("Escape")
+    page.wait_for_timeout(200)
+
+    # The message box is laid out like a message: picture at the top left.
+    pic = page.locator(".composer-wrap .composer-avatar").bounding_box()
+    tools = page.locator(".composer-wrap .tools").bounding_box()
+    box = page.locator(".composer textarea").bounding_box()
+    f.check(w, pic and tools and box and abs(pic["y"] - tools["y"]) <= 6 and pic["x"] + pic["width"] <= box["x"],
+            f"your picture sits at the top left, beside the name and the box ({pic}, {tools})")
+    msg_pic = msgs.first.locator(".avatar").bounding_box()
+    f.check(w, msg_pic and pic and abs(msg_pic["width"] - pic["width"]) < 1 and abs(msg_pic["x"] - pic["x"]) < 1,
+            f"...the same size and place as a message's ({msg_pic}, {pic})")
 
     # The composer's buttons: tooltips say what they do, not their name again.
     for label in ["Post", "Regenerate", "Continue"]:
@@ -955,6 +986,9 @@ def check_chat_actions(s, ids):
     items = page.locator(".action-menu [role=menuitem]").all_inner_texts()
     f.check(w, any("Delete this swipe" in i for i in items) and any("Delete message" in i for i in items)
             and any("Swipes" in i for i in items), f"the last message's menu has the deletes and swipes ({items})")
+    item = page.locator(".action-menu [role=menuitem]").first
+    label, icon = item.locator("span.grow").bounding_box(), item.locator("svg").bounding_box()
+    f.check(w, label and icon and label["x"] - (icon["x"] + icon["width"]) < 16, f"menu labels sit right after their icons ({label}, {icon})")
     menu_box = page.locator(".action-menu").bounding_box()
     vw, vh = page.viewport_size["width"], page.viewport_size["height"]
     f.check(w, menu_box and menu_box["x"] >= 0 and menu_box["x"] + menu_box["width"] <= vw and menu_box["y"] + menu_box["height"] <= vh,
@@ -962,6 +996,17 @@ def check_chat_actions(s, ids):
     s.shot("chat-menu", whole=False)
     page.keyboard.press("Escape")
     f.check(w, page.locator(".action-menu").count() == 0, "Escape closes the menu")
+    # It follows its button as the chat scrolls, and closes once the button
+    # is out of sight.
+    last.locator("button[aria-haspopup=menu]").click()
+    top = page.locator(".action-menu").bounding_box()["y"]
+    page.locator(".messages").evaluate("e => e.scrollBy(0, -30)")
+    page.wait_for_timeout(150)
+    moved = page.locator(".action-menu").bounding_box()
+    f.check(w, moved is not None and abs(moved["y"] - top - 30) <= 2, f"the menu follows a small scroll ({top} -> {moved})")
+    page.locator(".messages").evaluate("e => e.scrollTo(0, 0)")
+    page.wait_for_timeout(150)
+    f.check(w, page.locator(".action-menu").count() == 0, "and closes when its button scrolls away")
     s.layout("chat actions")
     s.no_errors("chat actions")
 

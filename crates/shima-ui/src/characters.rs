@@ -9,7 +9,7 @@ use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::api;
-use crate::chats::{Avatar, start_chat};
+use crate::chats::{Avatar, character_avatar, start_chat};
 use crate::lorebooks::LorebookPicker;
 use crate::socket::Socket;
 use crate::ui::{Actions, Choose, Field, Hint, Ic, Icon, Lead, PageHeader, Pick};
@@ -79,7 +79,7 @@ pub fn CharactersPage() -> impl IntoView {
                                             || c.tags.iter().any(|t| t.to_lowercase().contains(&needle))
                                     })
                                     .map(|c| {
-                                        let url = c.has_avatar.then(|| api::avatar_url(c.id, c.updated_at));
+                                        let url = character_avatar(&c);
                                         view! {
                                             <a class="tile" href=format!("/characters/{}", c.id)>
                                                 <Avatar name=c.name.clone() url />
@@ -220,7 +220,7 @@ fn CharacterDetailView(
         1 => "The card's own lorebook has 1 entry.".to_owned(),
         n => format!("The card's own lorebook has {n} entries."),
     };
-    let avatar = s.has_avatar.then(|| api::avatar_url(id, s.updated_at));
+    let avatar = character_avatar(&s);
     let f = detail.fields.clone();
     let greetings = 1 + f.alternate_greetings.len();
     let extras = [

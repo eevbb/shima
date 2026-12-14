@@ -23,9 +23,24 @@ pub fn Avatar(name: String, url: Option<String>) -> impl IntoView {
     }
 }
 
-pub fn character_avatar(characters: &[CharacterSummary], id: Option<Uuid>) -> Option<String> {
-    let c = characters.iter().find(|c| Some(c.id) == id)?;
+/// A character's picture, if it has one.
+pub fn character_avatar(c: &CharacterSummary) -> Option<String> {
     c.has_avatar.then(|| api::avatar_url(c.id, c.updated_at))
+}
+
+/// A chat's picture: its character's, wherever the chat is shown.
+pub fn chat_avatar(chat: &ChatSummary) -> Option<String> {
+    Some(api::avatar_url(chat.character_id?, chat.character_avatar?))
+}
+
+/// Chat summaries, kept current: they show their character's name and
+/// picture, so they change when a character does.
+pub fn chat_list(socket: Socket) -> LocalResource<Result<Vec<ChatSummary>, String>> {
+    LocalResource::new(move || {
+        socket.version(Resource::Chats);
+        socket.version(Resource::Characters);
+        api::list_chats()
+    })
 }
 
 /// A new chat's title: "Chat with Aki - 2026/12/14 18:05:09", in local time.
@@ -61,10 +76,7 @@ pub fn start_chat(
 #[component]
 pub fn ChatsPage() -> impl IntoView {
     let socket = expect_context::<Socket>();
-    let chats = LocalResource::new(move || {
-        socket.version(Resource::Chats);
-        api::list_chats()
-    });
+    let chats = chat_list(socket);
     let characters = LocalResource::new(move || {
         socket.version(Resource::Characters);
         api::list_characters()
@@ -105,7 +117,7 @@ pub fn ChatsPage() -> impl IntoView {
                                     {list.into_iter().map(|c| {
                                         let id = c.id;
                                         let name = c.name.clone();
-                                        let url = c.has_avatar.then(|| api::avatar_url(c.id, c.updated_at));
+                                        let url = character_avatar(&c);
                                         view! {
                                             <li>
                                                 <button class="list-item" on:click=move |_| start_chat(navigate.get_value(), id, &name, error)>
@@ -173,7 +185,6 @@ pub fn ChatsPage() -> impl IntoView {
             {picker}
             <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || {
-                    let characters = characters.get().and_then(Result::ok).unwrap_or_default();
                     chats.get().map(|r| match r {
                         Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                         Ok(list) if list.is_empty() => view! {
@@ -182,7 +193,7 @@ pub fn ChatsPage() -> impl IntoView {
                         Ok(list) => view! {
                             <ul class="list card flush">
                                 {list.into_iter().map(|chat| {
-                                    let avatar = character_avatar(&characters, chat.character_id);
+                                    let avatar = chat_avatar(&chat);
                                     row(chat, avatar)
                                 }).collect_view()}
                             </ul>

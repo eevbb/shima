@@ -402,6 +402,12 @@ pub struct ChatSummary {
     pub message_count: usize,
     /// The start of the last message, for previews.
     pub preview: String,
+    /// The version of the character's picture, if it has one (see
+    /// `CharacterSummary::updated_at`). Filled in, with `character_name`,
+    /// from the character as it is now whenever a summary is sent; never
+    /// stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_avatar: Option<u64>,
 }
 
 impl ChatSummary {
@@ -417,6 +423,7 @@ impl ChatSummary {
             updated_at: chat.updated_at,
             message_count: chat.messages.len(),
             preview,
+            character_avatar: None,
         }
     }
 }

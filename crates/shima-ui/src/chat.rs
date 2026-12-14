@@ -131,16 +131,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let view = socket.watch(id);
     on_cleanup(move || socket.unwatch(id));
-    let characters = LocalResource::new(move || {
-        socket.version(Resource::Characters);
-        api::list_characters()
-    });
     let character_id = Memo::new(move |_| view.chat.with(|c| c.as_ref().and_then(|c| c.header.character_id)));
-    // A memo, so a refreshed character list doesn't re-create every avatar image.
-    let avatar = Memo::new(move |_| {
-        characters.get().and_then(Result::ok).and_then(|list| character_avatar(&list, character_id.get()))
-    });
-    let avatar = Signal::from(avatar);
     let character = LocalResource::new(move || {
         socket.version(Resource::Characters);
         let id = character_id.get();
@@ -152,6 +143,10 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         }
     });
     let character = Memo::new(move |_| character.get().flatten());
+    // A memo, so refreshing the character doesn't re-create every avatar image.
+    let avatar =
+        Memo::new(move |_| character.with(|c| c.as_ref().and_then(|c| character_avatar(&c.summary))));
+    let avatar = Signal::from(avatar);
     let creator_notes = move || character.with(|c| c.as_ref().map(|c| c.fields.creator_notes.clone()));
     let settings = LocalResource::new(move || {
         socket.version(Resource::Settings);
@@ -444,7 +439,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     };
     let menu = move || {
         let mut items = vec![
-            MenuItem::new("Swipes…", Ic::Document, move || ctx.swipe_list.set(Some(id))),
+            MenuItem::new("Swipes", Ic::Swipes, move || ctx.swipe_list.set(Some(id))).note(count.to_string()),
             MenuItem::new("Add a message above", Ic::InsertAbove, move || ctx.insert_above(id)),
             MenuItem::new("Branch from here", Ic::Branch, branch),
         ];
@@ -673,10 +668,6 @@ fn SwipeList(id: Uuid, ctx: Ctx) -> impl IntoView {
             ctx.swipe_list.set(None);
         }
     });
-    // Swipes are deleted only on the last message, as in the message menu.
-    let is_last = Memo::new(move |_| {
-        ctx.view.chat.with(|c| c.as_ref().and_then(|c| c.messages.last()).map(|m| m.id)) == Some(id)
-    });
     let close = move || ctx.swipe_list.set(None);
     let rows = move || {
         let Some(m) = message.get() else { return ().into_any() };
@@ -707,14 +698,13 @@ fn SwipeList(id: Uuid, ctx: Ctx) -> impl IntoView {
                                 on:click=move |_| ctx.run(ChatCommand::MoveSwipe { message_id: id, from: i, to: i + 1 })>
                                 <Icon icon=Ic::Down />
                             </button>
-                            {move || (is_last.get() && count > 1).then(|| view! {
-                                <button class="icon" title="Delete this swipe"
-                                    on:click=move |_| if confirm("Delete this swipe?") {
-                                        ctx.run(ChatCommand::DeleteSwipe { message_id: id, swipe: i });
-                                    }>
-                                    <Icon icon=Ic::Trash />
-                                </button>
-                            })}
+                            <button class="icon" disabled=count == 1
+                                title=if count == 1 { "The only swipe can't be deleted" } else { "Delete this swipe" }
+                                on:click=move |_| if confirm("Delete this swipe?") {
+                                    ctx.run(ChatCommand::DeleteSwipe { message_id: id, swipe: i });
+                                }>
+                                <Icon icon=Ic::Trash />
+                            </button>
                             </span>
                         </div>
                         // Roughly past the height it's cut to: fade it out.
@@ -852,6 +842,11 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         <div class="composer-wrap">
             {move || ctx.error.get().map(|e| view! { <p class="error small">{e}</p> })}
             {move || view.failure.get().map(|e| view! { <p class="error small">{format!("The reply failed: {e}")}</p> })}
+            // Laid out like a posted message: the picture at the top left, then
+            // who it's from (and the reply actions), then the text.
+            <div class="composer-main">
+            <span class="composer-avatar">{avatar}</span>
+            <div class="composer-body">
             <div class="row tools">
                 {persona_picker}
                 <span class="grow"></span>
@@ -887,7 +882,6 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                 </button>
             </div>
             <form class="composer" on:submit=on_submit>
-                <span class="composer-avatar">{avatar}</span>
                 <textarea
                     node_ref=textarea
                     bind:value=text
@@ -901,6 +895,8 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                     view! { <button type="submit">"Send"</button> }.into_any()
                 }}
             </form>
+            </div>
+            </div>
         </div>
     }
 }

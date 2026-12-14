@@ -228,11 +228,12 @@ button.info:hover { color: var(--accent); }
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
 }
 .action-menu button {
-  display: flex; align-items: center; gap: var(--sp-2); width: 100%; justify-content: flex-start;
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%; justify-content: flex-start; text-align: left;
   background: transparent; border: none; color: var(--text); padding: 8px 10px; min-height: var(--control-h); font-weight: 400;
 }
 .action-menu button:hover, .action-menu button:focus-visible { background: var(--panel-2); }
 .action-menu button.danger { color: var(--error); }
+.action-menu .note { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
 /* A secret with a show/hide button attached. */
 .secret-input { display: flex; width: 100%; }
 .secret-input > input { flex: 1; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
@@ -351,8 +352,11 @@ button.info:hover { color: var(--accent); }
 .persona-body { padding: var(--sp-3); border-top: 1px solid var(--border); background: var(--bg); }
 /* Who you write as, above the message box: a name, or a plain Choose. */
 .persona-name { font-size: 0.85rem; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; line-height: 1.35; }
-.composer-avatar { display: flex; align-self: flex-end; padding-bottom: 2px; }
-.composer-avatar .avatar { width: 40px; height: 40px; font-size: 1rem; }
+/* The message box, laid out like a message (.msg): picture, then a column. */
+/* Its sides line up with a message's: .messages padding, then .msg's. */
+.composer-main { display: flex; gap: 10px; align-items: flex-start; padding: 0 var(--sp-1); }
+.composer-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.composer-avatar { display: flex; flex-shrink: 0; }
 /* Lorebooks in use, and the search to add more. */
 .lore-picked { list-style: none; padding: 0; display: flex; flex-direction: column; }
 .lore-picked:empty { display: none; }
@@ -476,7 +480,7 @@ button.info:hover { color: var(--accent); }
   flex-shrink: 0; border-top: 1px solid var(--border); background: var(--panel);
   padding: var(--sp-2) var(--sp-3) max(10px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 6px;
 }
-.composer-wrap .tools { flex-wrap: wrap; row-gap: var(--sp-2); padding-left: calc(40px + var(--sp-2)); }
+.composer-wrap .tools { flex-wrap: wrap; row-gap: var(--sp-2); }
 /* On a phone, the reply actions are icons (their names are tooltips). */
 @media (max-width: 600px) {
   .composer-wrap .tools button .label { display: none; }
@@ -613,8 +617,9 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
   .page { padding: 0 10px var(--sp-4); }
   .page-head { padding-top: var(--sp-3); flex-wrap: wrap; }
   .card { padding: var(--sp-4); }
-  .msg .avatar { width: 36px; height: 36px; font-size: 0.95rem; }
+  .msg .avatar, .composer-avatar .avatar { width: 36px; height: 36px; font-size: 0.95rem; }
   .messages { padding: var(--sp-1) var(--sp-2) var(--sp-3); }
+  .composer-wrap { padding-left: var(--sp-2); padding-right: var(--sp-2); }
   .character-head { flex-direction: column; align-items: center; }
   .search { width: 100%; order: 5; }
 }

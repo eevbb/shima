@@ -52,6 +52,7 @@ pub enum Ic {
     InsertAbove,
     /// A new swipe.
     Regenerate,
+    Swipes,
 }
 
 impl Ic {
@@ -89,6 +90,10 @@ impl Ic {
             Ic::Post => "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM12 7v6M9 10h6",
             Ic::InsertAbove => "M12 3v7M8.5 6.5h7M4 14h16M4 19h16",
             // Two arrows chasing round a circle.
+            // A stack of cards.
+            Ic::Swipes => {
+                "M8 4h12a1 1 0 0 1 1 1v12M4 8h12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"
+            }
             Ic::Regenerate => {
                 "M3 12a9 9 0 0 1 15.36-6.36L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16M3 21v-5h5"
             }
@@ -535,12 +540,25 @@ pub struct MenuItem {
     pub label: String,
     pub icon: Ic,
     pub danger: bool,
+    /// A short note at the right, like a count.
+    pub note: Option<String>,
     pub action: Callback<()>,
 }
 
 impl MenuItem {
     pub fn new(label: impl Into<String>, icon: Ic, action: impl Fn() + Send + Sync + 'static) -> Self {
-        Self { label: label.into(), icon, danger: false, action: Callback::new(move |()| action()) }
+        Self {
+            label: label.into(),
+            icon,
+            danger: false,
+            note: None,
+            action: Callback::new(move |()| action()),
+        }
+    }
+
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
     }
 
     pub fn danger(mut self) -> Self {
@@ -550,8 +568,10 @@ impl MenuItem {
 }
 
 /// A "more actions" button that opens a list of actions under it. The list
-/// is fixed-position, so scrolling areas can't cut it off; it closes on a
-/// pick, a click elsewhere, Escape, or scrolling.
+/// is fixed-position, so scrolling areas can't cut it off. It follows the
+/// button as the page scrolls (opening it can itself scroll the button into
+/// view), and closes on a pick, a click elsewhere, Escape, or when the button
+/// scrolls out of sight.
 #[component]
 pub fn Menu(
     /// The items, worked out when the menu opens.
@@ -562,19 +582,38 @@ pub fn Menu(
     let button = NodeRef::<html::Button>::new();
     let list = NodeRef::<html::Ul>::new();
     let items = StoredValue::new(items);
-    let toggle = move |_| {
-        if open.get_untracked().is_some() {
-            open.set(None);
-            return;
-        }
-        let Some(b) = button.get_untracked() else { return };
+    // Where the list goes for the button as it is now, or `None` if the
+    // button can't be seen (scrolled away, or under something else).
+    let place = move || {
+        let b = button.get_untracked()?;
         let r = b.get_bounding_client_rect();
         let vh = window().inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(800.0);
         let vw = window().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(800.0);
+        let (cx, cy) = (r.left() + r.width() / 2.0, r.top() + r.height() / 2.0);
+        // The topmost thing at its middle, not counting the list itself
+        // (which, until it is moved, may lie over the button).
+        let own = list.get_untracked();
+        #[allow(clippy::cast_possible_truncation)] // pixel coordinates
+        let seen = document()
+            .elements_from_point(cx as f32, cy as f32)
+            .iter()
+            .filter_map(|e| e.dyn_into::<web_sys::Node>().ok())
+            .find(|e| !own.as_ref().is_some_and(|l| l.contains(Some(e))))
+            .is_some_and(|e| b.contains(Some(&e)));
+        if !seen {
+            return None;
+        }
         // Under the button, its right edge on the button's; above if there's no room.
         let below = vh - r.bottom() >= 220.0 || vh - r.bottom() >= r.top();
         let y = if below { r.bottom() + 4.0 } else { vh - r.top() + 4.0 };
-        open.set(Some(((vw - r.right()).max(4.0), y, below)));
+        Some(((vw - r.right()).max(4.0), y, below))
+    };
+    let toggle = move |_| {
+        if open.get_untracked().is_some() {
+            open.set(None);
+        } else {
+            open.set(place());
+        }
     };
     let close = move || open.set(None);
     let keydown = window_event_listener(leptos::ev::keydown, move |ev| {
@@ -605,7 +644,7 @@ pub fn Menu(
                 .zip(list.get_untracked())
                 .is_some_and(|(t, l)| l.contains(Some(&t)));
             if !in_list && open.get_untracked().is_some() {
-                open.set(None);
+                open.set(place());
             }
         });
     let options = web_sys::AddEventListenerOptions::new();
@@ -656,7 +695,8 @@ pub fn Menu(
                                         on:click=move |_| { close(); action.run(()); }
                                     >
                                         <Icon icon=item.icon />
-                                        <span>{item.label.clone()}</span>
+                                        <span class="grow">{item.label.clone()}</span>
+                                        {item.note.clone().map(|n| view! { <span class="note">{n}</span> })}
                                     </button>
                                 </li>
                             }

@@ -38,15 +38,22 @@ impl From<ChatError> for ApiErr {
     }
 }
 
+/// Fill in what a summary shows of its character as it is now: it may have
+/// been renamed or given a new picture since the chat last changed.
+async fn current(state: &AppState, mut chat: ChatSummary) -> ChatSummary {
+    if let Some(id) = chat.character_id
+        && let Some(c) = state.characters.summary(id).await
+    {
+        chat.character_name = c.name;
+        chat.character_avatar = c.has_avatar.then_some(c.updated_at);
+    }
+    chat
+}
+
 async fn list(AuthUser(user): AuthUser, State(state): State<AppState>) -> Json<Vec<ChatSummary>> {
-    let mut chats = state.chats.list(&user);
-    // Show characters' current names (they may have been renamed).
-    for chat in &mut chats {
-        if let Some(id) = chat.character_id
-            && let Some(name) = state.characters.name(id).await
-        {
-            chat.character_name = name;
-        }
+    let mut chats = Vec::new();
+    for chat in state.chats.list(&user) {
+        chats.push(current(&state, chat).await);
     }
     Json(chats)
 }
@@ -58,7 +65,7 @@ async fn create(
 ) -> ApiResult<Json<ChatSummary>> {
     let summary = state.chats.create(&state, &user, new.character_id, new.title).await?;
     state.notify(Resource::Chats);
-    Ok(Json(summary))
+    Ok(Json(current(&state, summary).await))
 }
 
 #[derive(serde::Deserialize)]
@@ -79,7 +86,7 @@ async fn import(
     let summary =
         state.chats.import(&state, &user, text, query.character_id, query.filename.as_deref()).await?;
     state.notify(Resource::Chats);
-    Ok(Json(summary))
+    Ok(Json(current(&state, summary).await))
 }
 
 async fn branch(
@@ -90,7 +97,7 @@ async fn branch(
 ) -> ApiResult<Json<ChatSummary>> {
     let summary = state.chats.branch(&state, &user, id, branch.message_id).await?;
     state.notify(Resource::Chats);
-    Ok(Json(summary))
+    Ok(Json(current(&state, summary).await))
 }
 
 /// The prompt the next reply would be written from (for the inspector).

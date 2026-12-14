@@ -19,6 +19,7 @@ use wasm_bindgen::JsCast;
 
 use crate::api;
 use crate::block_order::{self, Layout, Row, Slot, is_history};
+use crate::chats::{chat_avatar, chat_list};
 use crate::inspector::PromptInspector;
 use crate::socket::Socket;
 use crate::ui::{
@@ -669,10 +670,7 @@ fn PresetEditor(mut initial: Preset) -> impl IntoView {
     on_cleanup(move || outside.remove());
 
     // The chat to preview with: the most recent one.
-    let chats = LocalResource::new(move || {
-        socket.version(Resource::Chats);
-        api::list_chats()
-    });
+    let chats = chat_list(socket);
     let preview_chat = RwSignal::new(None::<Uuid>);
     Effect::new(move |_| {
         if preview_chat.get_untracked().is_none()
@@ -802,7 +800,7 @@ fn PresetEditor(mut initial: Preset) -> impl IntoView {
                             chats.get().and_then(Result::ok).unwrap_or_default().into_iter().map(|c| Pick {
                                 key: c.id.to_string(),
                                 detail: Some(c.character_name.clone()),
-                                lead: Some(Lead::Avatar { name: c.character_name, url: None }),
+                                lead: Some(Lead::Avatar { url: chat_avatar(&c), name: c.character_name }),
                                 title: c.title,
                             }).collect::<Vec<_>>()
                         })
