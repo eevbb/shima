@@ -165,16 +165,9 @@ fn unbraced_comparison(line: &str) -> Option<&str> {
 fn check() -> Result<(), String> {
     check_view_comparisons()?;
     run(cargo().args(["fmt", "--all", "--check"]))?;
-    run(cargo().args([
-        "clippy",
-        "--workspace",
-        "--exclude",
-        "shima-ui",
-        "--all-targets",
-        "--",
-        "-D",
-        "warnings",
-    ]))?;
+    // The UI too: it is linted natively as well as for wasm, as editors do,
+    // and size-based lints only fire with 64-bit pointers.
+    run(cargo().args(["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]))?;
     run(cargo().args([
         "clippy",
         // shima-core is shared with the browser, so it must build for wasm too.

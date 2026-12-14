@@ -92,6 +92,29 @@ impl Ctx {
         });
     }
 
+    /// Add an empty message above `before`, from the same author, and open it
+    /// for editing.
+    fn insert_above(self, before: Uuid) {
+        let (error, view, drafts) = (self.error, self.view, self.drafts);
+        error.set(None);
+        self.socket.command(view.id, ChatCommand::InsertBefore { before }, move |r| match r {
+            // The chat's events arrive before the reply: the new message is there.
+            Ok(()) => {
+                let new = view.chat.with_untracked(|c| {
+                    let c = c.as_ref()?;
+                    let i = c.index_of(before)?;
+                    c.messages.get(i.checked_sub(1)?).filter(|m| m.text().is_empty()).map(|m| m.id)
+                });
+                if let Some(new) = new {
+                    drafts.update(|d| {
+                        d.insert(new, String::new());
+                    });
+                }
+            }
+            Err(e) => error.set(Some(e)),
+        });
+    }
+
     fn run(self, command: ChatCommand) {
         let error = self.error;
         error.set(None);
@@ -422,7 +445,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let menu = move || {
         let mut items = vec![
             MenuItem::new("Swipes…", Ic::Document, move || ctx.swipe_list.set(Some(id))),
-            MenuItem::new("Add a message above", Ic::InsertAbove, move || insert_above(ctx, id)),
+            MenuItem::new("Add a message above", Ic::InsertAbove, move || ctx.insert_above(id)),
             MenuItem::new("Branch from here", Ic::Branch, branch),
         ];
         // Swipes belong to the last message (the one replies swipe).
@@ -720,29 +743,6 @@ fn SwipeList(id: Uuid, ctx: Ctx) -> impl IntoView {
             </div>
         </Modal>
     }
-}
-
-/// Add an empty message above `before`, from the same author, and open it
-/// for editing.
-fn insert_above(ctx: Ctx, before: Uuid) {
-    let (error, view, drafts) = (ctx.error, ctx.view, ctx.drafts);
-    error.set(None);
-    ctx.socket.command(view.id, ChatCommand::InsertBefore { before }, move |r| match r {
-        // The chat's events arrive before the reply: the new message is there.
-        Ok(()) => {
-            let new = view.chat.with_untracked(|c| {
-                let c = c.as_ref()?;
-                let i = c.index_of(before)?;
-                c.messages.get(i.checked_sub(1)?).filter(|m| m.text().is_empty()).map(|m| m.id)
-            });
-            if let Some(new) = new {
-                drafts.update(|d| {
-                    d.insert(new, String::new());
-                });
-            }
-        }
-        Err(e) => error.set(Some(e)),
-    });
 }
 
 #[component]
