@@ -17,8 +17,8 @@ use shima_core::lorebook::Lorebook;
 use shima_core::lorebook::activate::LoreSource;
 use shima_core::prompt::{HistoryEntry, PromptInput};
 use shima_protocol::chat::{
-    Author, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary, GenInfo, Generation, GenerationKind,
-    GenerationOutcome, Message, MessageId, Swipe,
+    Author, AuthorChoice, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary, GenInfo, Generation,
+    GenerationKind, GenerationOutcome, Message, MessageId, Swipe,
 };
 use shima_protocol::presets::{AssembledPrompt, Preset};
 use shima_protocol::settings::UserSettings;
@@ -370,12 +370,9 @@ impl Actor {
             }
             ChatCommand::Post { text } => {
                 self.check_idle()?;
-                if text.trim().is_empty() {
-                    return Err("The message is empty.".into());
-                }
                 let settings = self.state.settings.get(user.id).await;
                 let op =
-                    self.user_message(user, &playing(user, &settings, self.chat.header.persona_id), text);
+                    self.user_message(user, &playing(user, &settings, self.persona_choice().await), text);
                 self.commit(vec![op], by).await
             }
             ChatCommand::Generate => {
@@ -461,6 +458,50 @@ impl Actor {
                 }
                 self.commit(vec![ChatOp::PersonaSet { id }], by).await
             }
+            ChatCommand::InsertBefore { before } => {
+                let author = self.message(before)?.author.clone();
+                let message = Message::new(Uuid::new_v4(), author, Swipe::new("", now_ms()));
+                self.commit(vec![ChatOp::MessageInserted { message, before }], by).await
+            }
+            ChatCommand::MoveMessage { message_id, up } => {
+                self.check_idle()?;
+                let i = self.chat.index_of(message_id).ok_or("That message no longer exists.")?;
+                let to =
+                    if up { i.checked_sub(1) } else { Some(i + 1).filter(|t| *t < self.chat.messages.len()) };
+                match to {
+                    Some(to) => self.commit(vec![ChatOp::MessageMoved { message_id, to }], by).await,
+                    None => Ok(()),
+                }
+            }
+            ChatCommand::SetAuthor { message_id, author } => {
+                self.check_not_generating_into(message_id)?;
+                self.message(message_id)?;
+                let author = match author {
+                    AuthorChoice::Character => {
+                        let id = self.chat.header.character_id.ok_or("This chat has no character.")?;
+                        let name = self
+                            .state
+                            .characters
+                            .name(id)
+                            .await
+                            .ok_or("This chat's character was deleted.")?;
+                        Author::Character { character_id: Some(id), name }
+                    }
+                    AuthorChoice::Persona { id } => {
+                        let settings = self.state.settings.get(user.id).await;
+                        if !settings.personas.iter().any(|p| p.id == id) {
+                            return Err("That persona no longer exists.".into());
+                        }
+                        let p = playing(user, &settings, Some(id));
+                        Author::User { user_id: user.id, name: p.name, persona_id: p.persona_id }
+                    }
+                };
+                self.commit(vec![ChatOp::AuthorSet { message_id, author }], by).await
+            }
+            ChatCommand::MoveSwipe { message_id, from, to } => {
+                self.check_not_generating_into(message_id)?;
+                self.commit(vec![ChatOp::SwipeMoved { message_id, from, to }], by).await
+            }
             ChatCommand::Rename { title } => {
                 let title = title.trim();
                 if title.is_empty() || title.chars().count() > 200 {
@@ -468,6 +509,15 @@ impl Actor {
                 }
                 self.commit(vec![ChatOp::Renamed { title: title.to_owned() }], by).await
             }
+        }
+    }
+
+    /// The persona chosen for this chat, else the character's.
+    async fn persona_choice(&self) -> Option<Uuid> {
+        match (self.chat.header.persona_id, self.chat.header.character_id) {
+            (Some(id), _) => Some(id),
+            (None, Some(c)) => self.state.characters.defaults(c).await.persona_id,
+            (None, None) => None,
         }
     }
 
@@ -486,9 +536,13 @@ impl Actor {
             .card(character_id)
             .await
             .ok_or("This chat's character was deleted, so it can't reply.")?;
+        let defaults = state.characters.defaults(character_id).await;
         let preset = match preset {
             Some(p) => Arc::new(p),
-            None => state.presets.resolve(settings.preset_id).await,
+            None => match defaults.preset_id {
+                Some(id) if let Some(p) = state.presets.get(id).await => p,
+                _ => state.presets.resolve(settings.preset_id).await,
+            },
         };
 
         // Ties in the lorebook budget go to the earlier book.
@@ -518,7 +572,7 @@ impl Actor {
         books.extend(embedded);
         add_books(&linked, &mut books).await;
         add_books(&settings.lorebook_ids, &mut books).await;
-        let playing = playing(user, &settings, self.chat.header.persona_id);
+        let playing = playing(user, &settings, self.chat.header.persona_id.or(defaults.persona_id));
         Ok(PromptContext { card, playing, preset, books })
     }
 

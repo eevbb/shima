@@ -8,7 +8,9 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use shima_core::Role;
 use shima_protocol::UserInfo;
-use shima_protocol::connections::{ConnectionInfo, ConnectionInput, ModelInfo, ProbeModels, TestResult};
+use shima_protocol::connections::{
+    ConnectionInfo, ConnectionInput, KeyInfo, KeyInput, ModelInfo, ProbeModels, TestResult,
+};
 use shima_protocol::ws::Resource;
 use shima_providers::{ChatMessage, ChatRequest, ProviderError, Sampling};
 use uuid::Uuid;
@@ -27,11 +29,58 @@ pub fn routes() -> Router<AppState> {
         .route("/{id}/test", post(test))
 }
 
+/// `/api/keys`: the keyring connections take their keys from.
+pub fn key_routes() -> Router<AppState> {
+    Router::new().route("/", get(keys).post(add_key)).route("/{id}", put(update_key).delete(delete_key))
+}
+
+async fn keys(AuthUser(user): AuthUser, State(state): State<AppState>) -> ApiResult<Json<Vec<KeyInfo>>> {
+    require_admin(&user)?;
+    Ok(Json(state.connections.keys().await))
+}
+
+async fn add_key(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Json(input): Json<KeyInput>,
+) -> ApiResult<Json<KeyInfo>> {
+    require_admin(&user)?;
+    let key = state.connections.add_key(input).await?;
+    state.notify(Resource::Connections);
+    Ok(Json(key))
+}
+
+async fn update_key(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<KeyInput>,
+) -> ApiResult<Json<KeyInfo>> {
+    require_admin(&user)?;
+    let key = state.connections.update_key(id, input).await?;
+    state.notify(Resource::Connections);
+    Ok(Json(key))
+}
+
+async fn delete_key(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<()>> {
+    require_admin(&user)?;
+    state.connections.delete_key(id).await?;
+    state.notify(Resource::Connections);
+    Ok(Json(()))
+}
+
 impl From<StoreError> for ApiErr {
     fn from(err: StoreError) -> Self {
         match err {
             StoreError::Invalid(message) => ApiErr::bad_request(message),
             StoreError::NotFound => ApiErr::new(StatusCode::NOT_FOUND, "no such connection"),
+            StoreError::NoSuchKey => {
+                ApiErr::bad_request("that key isn't in the keyring (it may have been deleted)")
+            }
             StoreError::Io(e) => e.into(),
         }
     }
@@ -106,7 +155,7 @@ async fn probe_models(
     Json(probe): Json<ProbeModels>,
 ) -> ApiResult<Json<Vec<ModelInfo>>> {
     require_admin(&user)?;
-    let endpoint = state.connections.probe_endpoint(probe.connection_id, probe.input).await?;
+    let endpoint = state.connections.probe_endpoint(probe.input).await?;
     Ok(Json(shima_providers::list_models(&state.http, &endpoint).await?))
 }
 

@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::api;
 use crate::socket::Socket;
 use crate::ui::{Actions, Ic, Icon, PageHeader};
-use crate::util::{ago, confirm, initial};
+use crate::util::{ago, chosen_file, confirm, initial, when};
 
 #[component]
 pub fn Avatar(name: String, url: Option<String>) -> impl IntoView {
@@ -56,6 +56,15 @@ pub fn ChatsPage() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let navigate = StoredValue::new(use_navigate());
 
+    let import = move |ev: leptos::ev::Event| {
+        let Some(file) = chosen_file(&ev) else { return };
+        spawn_local(async move {
+            match api::import_chat(&file, None).await {
+                Ok(chat) => navigate.get_value()(&format!("/chat/{}", chat.id), Default::default()),
+                Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
+            }
+        });
+    };
     let picker = move || {
         picking.get().then(|| {
             view! {
@@ -120,7 +129,7 @@ pub fn ChatsPage() -> impl IntoView {
                     <span class="grow">
                         <span class="row-between">
                             <strong class="clamp">{chat.title.clone()}</strong>
-                            <span class="muted small nowrap">{ago(chat.updated_at)}</span>
+                            <span class="muted small nowrap" title=when(chat.updated_at)>{let at = chat.updated_at; move || ago(at)}</span>
                         </span>
                         <span class="muted clamp">{chat.preview.clone()}</span>
                     </span>
@@ -134,7 +143,13 @@ pub fn ChatsPage() -> impl IntoView {
         <div class="stack narrow">
             <PageHeader>
                 <h1>"Chats"</h1>
-                <Actions slot><button on:click=move |_| picking.set(true)>"New chat"</button></Actions>
+                <Actions slot>
+                    <label class="button secondary" title="Import a SillyTavern chat (.jsonl); it goes with the character it names">
+                        "Import"
+                        <input type="file" accept=".jsonl,application/jsonl,text/plain" hidden on:change=import />
+                    </label>
+                    <button on:click=move |_| picking.set(true)>"New chat"</button>
+                </Actions>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
             {picker}

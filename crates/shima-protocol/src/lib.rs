@@ -74,8 +74,9 @@ pub mod auth {
 }
 
 pub mod connections {
-    //! AI provider connections. Credentials (API keys / proxy passwords) are
-    //! write-only: the server never sends them back, only `has_credential`.
+    //! AI provider connections. Credentials (API keys / proxy passwords) live
+    //! in a keyring of named keys that connections point to. They're
+    //! write-only: the server never sends a key back, only a hint of it.
 
     use super::*;
 
@@ -240,19 +241,28 @@ pub mod connections {
         pub extra_headers: Vec<HeaderPair>,
         /// Anthropic only: the `anthropic-version` header to send.
         pub api_version: Option<String>,
-        pub has_credential: bool,
+        /// The keyring key it uses, if any (and it still exists).
+        pub key_id: Option<Uuid>,
     }
 
-    /// What to do with the stored credential when saving a connection.
-    #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-    #[serde(tag = "action", rename_all = "snake_case")]
-    pub enum CredentialUpdate {
-        #[default]
-        Keep,
-        Clear,
-        Set {
-            value: String,
-        },
+    /// A key in the keyring, as the browser sees it (`GET /api/keys`).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct KeyInfo {
+        pub id: Uuid,
+        pub name: String,
+        /// Enough of the key to tell keys apart, e.g. `sk-…3f9a`.
+        pub hint: String,
+        /// The connections using it.
+        pub used_by: Vec<Uuid>,
+    }
+
+    /// Body of `POST /api/keys` (`value` required) and `PUT /api/keys/{id}`
+    /// (`value` replaces the key if given).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct KeyInput {
+        pub name: String,
+        #[serde(default)]
+        pub value: Option<String>,
     }
 
     /// Body of `POST /api/connections` and `PUT /api/connections/{id}`.
@@ -268,16 +278,15 @@ pub mod connections {
         pub extra_headers: Vec<HeaderPair>,
         #[serde(default)]
         pub api_version: Option<String>,
+        /// A key from the keyring.
         #[serde(default)]
-        pub credential: CredentialUpdate,
+        pub key_id: Option<Uuid>,
     }
 
     /// Body of `POST /api/connections/probe-models`: list models for settings
-    /// that may not be saved yet. With `connection_id`, a `Keep` credential
-    /// means that connection's stored one.
+    /// that may not be saved yet.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ProbeModels {
-        pub connection_id: Option<Uuid>,
         pub input: ConnectionInput,
     }
 
@@ -355,6 +364,19 @@ pub mod characters {
         /// Standalone lorebooks linked to this character.
         #[serde(default)]
         pub lorebooks: Vec<Uuid>,
+        #[serde(flatten)]
+        pub defaults: CharacterDefaults,
+    }
+
+    /// What chats with a character use unless they choose otherwise
+    /// (`PUT /api/characters/{id}/defaults`).
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct CharacterDefaults {
+        /// The persona you play as (else your default one).
+        pub persona_id: Option<Uuid>,
+        /// The preset prompts are built with (else the one in Settings).
+        pub preset_id: Option<Uuid>,
     }
 
     /// Export formats for `GET /api/characters/{id}/export?format=...`.

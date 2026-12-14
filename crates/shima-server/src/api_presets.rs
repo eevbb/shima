@@ -1,11 +1,13 @@
 //! `/api/presets`: completion presets. Importing is creating from a JSON
 //! file; exporting is downloading one.
 
-use axum::extract::{Path, State};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 use shima_protocol::presets::Preset;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -18,6 +20,7 @@ use crate::state::AppState;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list).post(create))
+        .route("/import", post(import))
         .route("/{id}", get(get_one).put(update).delete(remove))
         .route("/{id}/export", get(export))
 }
@@ -49,6 +52,37 @@ async fn create(
     State(state): State<AppState>,
     Json(preset): Json<Preset>,
 ) -> ApiResult<Json<Preset>> {
+    let preset = state.presets.create(preset).await?;
+    state.notify(Resource::Presets);
+    Ok(Json(preset))
+}
+
+#[derive(Deserialize)]
+struct ImportQuery {
+    filename: Option<String>,
+}
+
+/// The body is a preset file: shima's own export, or a SillyTavern Chat
+/// Completion preset (named after the file).
+async fn import(
+    AuthUser(_): AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<ImportQuery>,
+    body: Bytes,
+) -> ApiResult<Json<Preset>> {
+    use shima_core::sillytavern;
+    let value: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|e| ApiErr::bad_request(format!("not valid JSON: {e}")))?;
+    let name = sillytavern::name_from_file(query.filename.as_deref()).unwrap_or_else(|| "Imported".into());
+    let preset = if sillytavern::is_preset(&value) {
+        sillytavern::preset(&value, &name).map_err(|e| ApiErr::bad_request(e.to_string()))?
+    } else {
+        serde_json::from_value::<Preset>(value).map_err(|_| {
+            ApiErr::bad_request(
+                "not a preset: expected a shima preset or a SillyTavern Chat Completion preset",
+            )
+        })?
+    };
     let preset = state.presets.create(preset).await?;
     state.notify(Resource::Presets);
     Ok(Json(preset))

@@ -3,7 +3,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_navigate, use_params_map};
-use shima_protocol::characters::{CharacterDetail, CharacterFields};
+use shima_protocol::characters::{CharacterDefaults, CharacterDetail, CharacterFields};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -11,7 +11,7 @@ use crate::api;
 use crate::chats::{Avatar, start_chat};
 use crate::lorebooks::LorebookPicker;
 use crate::socket::Socket;
-use crate::ui::{Actions, Field, Hint, Ic, Icon, PageHeader};
+use crate::ui::{Actions, Choose, Field, Hint, Ic, Icon, Lead, PageHeader, Pick};
 use crate::util::{ago, chosen_file, confirm, plural};
 
 #[component]
@@ -130,15 +130,21 @@ fn CharacterScreen(id: Uuid) -> impl IntoView {
         api::character(id)
     });
     // The page is rebuilt when the character changes, but not for its linked
-    // lorebooks: those update in place (rebuilding flickers, and loses state).
-    let shown =
-        Memo::new(move |_| detail.get().map(|r| r.map(|d| CharacterDetail { lorebooks: Vec::new(), ..d })));
+    // lorebooks or defaults: those update in place (rebuilding flickers, and
+    // loses state).
+    let shown = Memo::new(move |_| {
+        detail
+            .get()
+            .map(|r| r.map(|d| CharacterDetail { lorebooks: Vec::new(), defaults: Default::default(), ..d }))
+    });
     let linked =
         Signal::derive(move || detail.get().and_then(Result::ok).map(|d| d.lorebooks).unwrap_or_default());
+    let defaults =
+        Signal::derive(move || detail.get().and_then(Result::ok).map(|d| d.defaults).unwrap_or_default());
     view! {
         <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
             {move || shown.get().map(|r| match r {
-                Ok(detail) => view! { <CharacterDetailView detail linked /> }.into_any(),
+                Ok(detail) => view! { <CharacterDetailView detail linked defaults /> }.into_any(),
                 Err(e) => view! { <p class="error">{e}</p> }.into_any(),
             })}
         </Transition>
@@ -146,7 +152,11 @@ fn CharacterScreen(id: Uuid) -> impl IntoView {
 }
 
 #[component]
-fn CharacterDetailView(detail: CharacterDetail, linked: Signal<Vec<Uuid>>) -> impl IntoView {
+fn CharacterDetailView(
+    detail: CharacterDetail,
+    linked: Signal<Vec<Uuid>>,
+    defaults: Signal<CharacterDefaults>,
+) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let s = detail.summary.clone();
     let id = s.id;
@@ -190,6 +200,15 @@ fn CharacterDetailView(detail: CharacterDetail, linked: Signal<Vec<Uuid>>) -> im
             }
         });
     };
+    let import_chat = move |ev: leptos::ev::Event| {
+        let Some(file) = chosen_file(&ev) else { return };
+        spawn_local(async move {
+            match api::import_chat(&file, Some(id)).await {
+                Ok(chat) => navigate.get_value()(&format!("/chat/{}", chat.id), Default::default()),
+                Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
+            }
+        });
+    };
     let embedded = match detail.lorebook_entries {
         0 => "This card has no lorebook of its own.".to_owned(),
         1 => "The card's own lorebook has 1 entry.".to_owned(),
@@ -220,7 +239,7 @@ fn CharacterDetailView(detail: CharacterDetail, linked: Signal<Vec<Uuid>>) -> im
                 </label>
                 <div class="stack grow">
                     <span class="muted small">{extras}</span>
-                    <span class="muted small">{format!("{} · updated {}", plural(greetings, "greeting"), ago(s.updated_at))}</span>
+                    <span class="muted small">{move || format!("{} · updated {}", plural(greetings, "greeting"), ago(s.updated_at))}</span>
                     <div class="row wrap">
                         <button on:click=move |_| start_chat(navigate.get_value(), id, error)>"Start chat"</button>
                         <button class="secondary" on:click=move |_| editing.update(|e| *e = !*e)>
@@ -263,8 +282,15 @@ fn CharacterDetailView(detail: CharacterDetail, linked: Signal<Vec<Uuid>>) -> im
                 <p class="hint">"Standalone lorebooks used in every chat with this character:"</p>
                 <LorebookPicker selected=linked on_change=set_linked />
             </section>
-            <section class="card">
-                <h2>"Chats"</h2>
+            <ChatDefaults id defaults error />
+            <section class="card stack">
+                <div class="row">
+                    <h2 class="grow">"Chats"</h2>
+                    <label class="button secondary small" title="Import a SillyTavern chat (.jsonl) with this character">
+                        "Import chat"
+                        <input type="file" accept=".jsonl,application/jsonl,text/plain" hidden on:change=import_chat />
+                    </label>
+                </div>
                 <Transition fallback=|| ()>
                     {move || chats.get().and_then(Result::ok).map(|list| {
                         let list: Vec<_> = list.into_iter().filter(|c| c.character_id == Some(id)).collect();
@@ -277,7 +303,7 @@ fn CharacterDetailView(detail: CharacterDetail, linked: Signal<Vec<Uuid>>) -> im
                                         <li>
                                             <a class="list-item" href=format!("/chat/{}", c.id)>
                                                 <span class="grow clamp">{c.title}</span>
-                                                <span class="muted small nowrap">{format!("{} · {}", plural(c.message_count, "message"), ago(c.updated_at))}</span>
+                                                <span class="muted small nowrap">{let (n, at) = (c.message_count, c.updated_at); move || format!("{} · {}", plural(n, "message"), ago(at))}</span>
                                             </a>
                                         </li>
                                     }).collect_view()}
@@ -288,6 +314,113 @@ fn CharacterDetailView(detail: CharacterDetail, linked: Signal<Vec<Uuid>>) -> im
                 </Transition>
             </section>
         </div>
+    }
+}
+
+/// The persona and preset chats with a character use, unless the chat
+/// picks its own persona.
+#[component]
+fn ChatDefaults(
+    id: Uuid,
+    defaults: Signal<CharacterDefaults>,
+    error: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let socket = expect_context::<Socket>();
+    let settings = LocalResource::new(move || {
+        socket.version(Resource::Settings);
+        api::settings()
+    });
+    let presets = LocalResource::new(move || {
+        socket.version(Resource::Presets);
+        api::list_presets()
+    });
+    let personas = Signal::derive(move || {
+        settings
+            .get()
+            .and_then(Result::ok)
+            .map(|s| s.personas)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| Pick {
+                key: p.id.to_string(),
+                title: p.name.clone(),
+                detail: Some(p.description.clone()).filter(|d| !d.trim().is_empty()),
+                lead: Some(Lead::Avatar { name: p.name.clone(), url: api::persona_avatar_url(&p) }),
+            })
+            .collect::<Vec<_>>()
+    });
+    let preset_items = Signal::derive(move || {
+        presets
+            .get()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| Pick {
+                key: p.id.to_string(),
+                title: p.name,
+                detail: None,
+                lead: Some(Lead::Icon(Ic::Presets)),
+            })
+            .collect::<Vec<_>>()
+    });
+    let set = move |change: fn(&mut CharacterDefaults, Option<Uuid>), value: Option<Uuid>| {
+        let mut d = defaults.get_untracked();
+        change(&mut d, value);
+        spawn_local(async move {
+            if let Err(e) = api::set_character_defaults(id, &d).await {
+                error.set(Some(e));
+            }
+        });
+    };
+    let clear =
+        move |title: &'static str, change: fn(&mut CharacterDefaults, Option<Uuid>), is_set: Signal<bool>| {
+            move || {
+                is_set.get().then(|| {
+                    view! {
+                        <button type="button" class="icon" title=title on:click=move |_| set(change, None)>
+                            <Icon icon=Ic::Close />
+                        </button>
+                    }
+                })
+            }
+        };
+    let persona_set = Signal::derive(move || defaults.get().persona_id.is_some());
+    let preset_set = Signal::derive(move || defaults.get().preset_id.is_some());
+    view! {
+        <section class="card stack">
+            <h2>"In chats with this character"</h2>
+            <div class="fields two">
+                <Field label="Persona" hint="Who you play as, unless a chat picks someone else." group=true>
+                    <div class="row tight">
+                        <Choose
+                            class="grow"
+                            label="Persona"
+                            search="Search personas"
+                            none="Your default persona"
+                            items=personas
+                            current=Signal::derive(move || defaults.get().persona_id.map(|p| p.to_string()))
+                            on_pick=move |k: String| set(|d, v| d.persona_id = v, Uuid::parse_str(&k).ok())
+                            empty=Signal::derive(|| "No personas yet: add them in Settings.".to_owned())
+                        />
+                        {clear("Use your default persona", |d, v| d.persona_id = v, persona_set)}
+                    </div>
+                </Field>
+                <Field label="Preset" hint="How prompts are built, instead of the one in Settings." group=true>
+                    <div class="row tight">
+                        <Choose
+                            class="grow"
+                            label="Preset"
+                            search="Search presets"
+                            none="The one in Settings"
+                            items=preset_items
+                            current=Signal::derive(move || defaults.get().preset_id.map(|p| p.to_string()))
+                            on_pick=move |k: String| set(|d, v| d.preset_id = v, Uuid::parse_str(&k).ok())
+                        />
+                        {clear("Use the preset in Settings", |d, v| d.preset_id = v, preset_set)}
+                    </div>
+                </Field>
+            </div>
+        </section>
     }
 }
 

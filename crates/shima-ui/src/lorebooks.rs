@@ -53,7 +53,7 @@ pub fn LorebooksPage() -> impl IntoView {
             <PageHeader>
                 <h1>"Lorebooks"</h1>
                 <Actions slot>
-                    <label class="button secondary">
+                    <label class="button secondary" title="Import a lorebook: CCv3, a character book, or SillyTavern World Info">
                         "Import"
                         <input type="file" accept=".json,application/json" hidden on:change=import />
                     </label>

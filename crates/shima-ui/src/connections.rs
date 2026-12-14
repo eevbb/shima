@@ -3,12 +3,16 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shima_protocol::connections::{
-    AuthHeader, ConnectionInfo, ConnectionInput, CredentialUpdate, HeaderPair, ModelInfo, ProbeModels,
+    AuthHeader, ConnectionInfo, ConnectionInput, HeaderPair, KeyInfo, KeyInput, ModelInfo, ProbeModels,
     ProviderKind, TestResult,
 };
+use uuid::Uuid;
 
 use crate::api;
-use crate::ui::{Actions, ComboOption, Combobox, Field, FieldLabel, Ic, Icon, PageHeader};
+use crate::ui::{
+    Actions, Choose, ComboOption, Combobox, Field, FieldLabel, Ic, Icon, Lead, PageHeader, Pick, SecretInput,
+};
+use crate::util::confirm;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Editing {
@@ -20,10 +24,14 @@ enum Editing {
 #[component]
 pub fn ConnectionsPage() -> impl IntoView {
     let list = LocalResource::new(api::list_connections);
+    let key_list = LocalResource::new(api::list_keys);
+    let keys = Memo::new(move |_| key_list.get().and_then(Result::ok).unwrap_or_default());
+    let reload_keys = Callback::new(move |()| key_list.refetch());
     let editing = RwSignal::new(Editing::None);
     let reload = Callback::new(move |()| {
         editing.set(Editing::None);
         list.refetch();
+        key_list.refetch();
     });
     let cancel = Callback::new(move |()| editing.set(Editing::None));
 
@@ -41,13 +49,12 @@ pub fn ConnectionsPage() -> impl IntoView {
             </Actions>
         </PageHeader>
         <p class="muted small">
-            "API keys are stored on the shima server and never sent back to the browser. "
             "To use a reverse proxy, set its URL as the base URL and its password as the key."
         </p>
         {move || match editing.get() {
-            Editing::New => view! { <ConnectionForm existing=None on_saved=reload on_cancel=cancel /> }.into_any(),
+            Editing::New => view! { <ConnectionForm existing=None keys reload_keys on_saved=reload on_cancel=cancel /> }.into_any(),
             Editing::Existing(c) => {
-                view! { <ConnectionForm existing=Some(c) on_saved=reload on_cancel=cancel /> }.into_any()
+                view! { <ConnectionForm existing=Some(c) keys reload_keys on_saved=reload on_cancel=cancel /> }.into_any()
             }
             Editing::None => ().into_any(),
         }}
@@ -69,7 +76,7 @@ pub fn ConnectionsPage() -> impl IntoView {
                                     let on_edit = Callback::new(move |c: ConnectionInfo| {
                                         editing.set(Editing::Existing(c))
                                     });
-                                    view! { <ConnectionCard connection=c on_edit on_deleted=reload /> }
+                                    view! { <ConnectionCard connection=c keys on_edit on_deleted=reload /> }
                                 })
                                 .collect_view()
                                 .into_any()
@@ -77,6 +84,138 @@ pub fn ConnectionsPage() -> impl IntoView {
                     })
             }}
         </Transition>
+        <Keyring keys connections=Signal::derive(move || list.get().and_then(Result::ok).unwrap_or_default()) on_change=reload />
+        </div>
+    }
+}
+
+/// The keys connections use, to rename, replace or delete.
+#[component]
+fn Keyring(
+    keys: Memo<Vec<KeyInfo>>,
+    connections: Signal<Vec<ConnectionInfo>>,
+    on_change: Callback<()>,
+) -> impl IntoView {
+    let editing = RwSignal::new(None::<Uuid>);
+    let error = RwSignal::new(None::<String>);
+    let names = move |ids: &[Uuid]| {
+        connections.with(|list| {
+            ids.iter()
+                .filter_map(|id| list.iter().find(|c| c.id == *id).map(|c| c.name.clone()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+    };
+    let row = move |key: KeyInfo| {
+        let id = key.id;
+        let used = key.used_by.clone();
+        let delete = move |_| {
+            let question = if used.is_empty() {
+                "Delete this key from the keyring?".to_owned()
+            } else {
+                format!("Delete this key? {} will be left without one.", names(&used))
+            };
+            if confirm(&question) {
+                spawn_local(async move {
+                    match api::delete_key(id).await {
+                        Ok(()) => on_change.run(()),
+                        Err(e) => error.set(Some(e)),
+                    }
+                });
+            }
+        };
+        let used_text = if key.used_by.is_empty() {
+            "unused".to_owned()
+        } else {
+            format!("used by {}", names(&key.used_by))
+        };
+        let name = key.name.clone();
+        view! {
+            <li class="key-row">
+                <Icon icon=Ic::Key />
+                <span class="grow clamp">
+                    <strong>{key.name.clone()}</strong>
+                    <span class="muted small mono">{format!(" {}", key.hint)}</span>
+                    <span class="muted small">{format!(" · {used_text}")}</span>
+                </span>
+                <button class="icon" title="Rename or replace" on:click=move |_| editing.set(Some(id))>
+                    <Icon icon=Ic::Edit />
+                </button>
+                <button class="icon" title="Delete" on:click=delete><Icon icon=Ic::Trash /></button>
+            </li>
+            {move || (editing.get() == Some(id)).then(|| {
+                let name = name.clone();
+                view! {
+                    <KeyEditor
+                        name
+                        replacing=true
+                        on_cancel=Callback::new(move |()| editing.set(None))
+                        save=Callback::new(move |input: KeyInput| {
+                            spawn_local(async move {
+                                match api::update_key(id, &input).await {
+                                    Ok(_) => { editing.set(None); on_change.run(()); }
+                                    Err(e) => error.set(Some(e)),
+                                }
+                            });
+                        })
+                    />
+                }
+            })}
+        }
+    };
+    view! {
+        <section class="card stack">
+            <h2>"Keyring"</h2>
+            <p class="hint">"API keys and proxy passwords, by name. A connection uses one of these; several can share one. They're kept on the shima server and never sent back to the browser."</p>
+            {move || {
+                let list = keys.get();
+                if list.is_empty() {
+                    view! { <p class="muted small">"No keys yet: add one while editing a connection."</p> }.into_any()
+                } else {
+                    view! { <ul class="key-list">{list.into_iter().map(row).collect_view()}</ul> }.into_any()
+                }
+            }}
+            {move || error.get().map(|e| view! { <p class="error small">{e}</p> })}
+        </section>
+    }
+}
+
+/// A name and a secret, for a new key or to change one.
+#[component]
+fn KeyEditor(
+    #[prop(optional)] name: String,
+    /// Changing a saved key: the secret may stay empty to keep it.
+    #[prop(optional)]
+    replacing: bool,
+    save: Callback<KeyInput>,
+    on_cancel: Callback<()>,
+) -> impl IntoView {
+    let name = RwSignal::new(name);
+    let value = RwSignal::new(String::new());
+    let submit = move || {
+        let value = value.get_untracked();
+        save.run(KeyInput { name: name.get_untracked(), value: (!value.trim().is_empty()).then_some(value) });
+    };
+    view! {
+        <div class="new-key stack tight">
+            <div class="fields two">
+                <Field label="Key name">
+                    <input bind:value=name placeholder="e.g. OpenRouter, Work proxy" />
+                </Field>
+                <Field label=if replacing { "New key" } else { "Key" } group=true>
+                    <SecretInput
+                        value
+                        label=if replacing { "New key" } else { "Key" }
+                        placeholder=if replacing { "Leave empty to keep it".to_owned() } else { "Paste the key".to_owned() }
+                    />
+                </Field>
+            </div>
+            <div class="row">
+                <button type="button" class="small" on:click=move |_| submit()>
+                    {if replacing { "Save key" } else { "Add to keyring" }}
+                </button>
+                <button type="button" class="secondary small" on:click=move |_| on_cancel.run(())>"Cancel"</button>
+            </div>
         </div>
     }
 }
@@ -95,6 +234,7 @@ fn describe_test(result: &TestResult) -> String {
 #[component]
 fn ConnectionCard(
     connection: ConnectionInfo,
+    keys: Memo<Vec<KeyInfo>>,
     on_edit: Callback<ConnectionInfo>,
     on_deleted: Callback<()>,
 ) -> impl IntoView {
@@ -105,14 +245,15 @@ fn ConnectionCard(
         .base_url
         .clone()
         .unwrap_or_else(|| connection.provider.default_base_url().unwrap_or_default().to_owned());
-    let key_status = if connection.has_credential {
-        "key saved"
-    } else if connection.provider.credential_optional() {
-        "no key"
-    } else {
-        "no key set"
-    };
-    let missing_key = !connection.has_credential && !connection.provider.credential_optional();
+    let key_id = connection.key_id;
+    let optional = connection.provider.credential_optional();
+    let key_status =
+        move || match keys.with(|k| k.iter().find(|k| Some(k.id) == key_id).map(|k| k.name.clone())) {
+            Some(name) => format!("key: {name}"),
+            None if optional => "no key".to_owned(),
+            None => "no key set".to_owned(),
+        };
+    let missing_key = key_id.is_none() && !optional;
     let edit_copy = connection.clone();
 
     let run_test = move |_| {
@@ -125,8 +266,9 @@ fn ConnectionCard(
         });
     };
     let delete = move |_| {
-        let sure =
-            window().confirm_with_message("Delete this connection and its saved key?").unwrap_or(false);
+        let sure = window()
+            .confirm_with_message("Delete this connection? Its key stays in the keyring.")
+            .unwrap_or(false);
         if sure {
             spawn_local(async move {
                 match api::delete_connection(id).await {
@@ -210,11 +352,12 @@ fn provider_index(p: ProviderKind) -> usize {
 #[component]
 fn ConnectionForm(
     existing: Option<ConnectionInfo>,
+    keys: Memo<Vec<KeyInfo>>,
+    reload_keys: Callback<()>,
     on_saved: Callback<()>,
     on_cancel: Callback<()>,
 ) -> impl IntoView {
     let existing_id = existing.as_ref().map(|c| c.id);
-    let has_saved_key = existing.as_ref().is_some_and(|c| c.has_credential);
     let initial = existing.unwrap_or(ConnectionInfo {
         id: Default::default(),
         name: String::new(),
@@ -224,7 +367,7 @@ fn ConnectionForm(
         auth_header: AuthHeader::ProviderDefault,
         extra_headers: Vec::new(),
         api_version: None,
-        has_credential: false,
+        key_id: None,
     });
     let (auth_kind_init, auth_name_init) = auth_choice(&initial.auth_header);
 
@@ -232,8 +375,8 @@ fn ConnectionForm(
     let provider = RwSignal::new(initial.provider);
     let model = RwSignal::new(initial.model);
     let base_url = RwSignal::new(initial.base_url.unwrap_or_default());
-    let credential = RwSignal::new(String::new());
-    let clear_credential = RwSignal::new(false);
+    let key_id = RwSignal::new(initial.key_id);
+    let adding_key = RwSignal::new(false);
     let auth_kind = RwSignal::new(auth_kind_init.to_owned());
     let auth_name = RwSignal::new(auth_name_init);
     let extra_headers = RwSignal::new(headers_to_text(&initial.extra_headers));
@@ -257,23 +400,14 @@ fn ConnectionForm(
         },
         extra_headers: text_to_headers(&extra_headers.get_untracked()),
         api_version: Some(api_version.get_untracked()),
-        credential: {
-            let key = credential.get_untracked();
-            if !key.trim().is_empty() {
-                CredentialUpdate::Set { value: key }
-            } else if clear_credential.get_untracked() {
-                CredentialUpdate::Clear
-            } else {
-                CredentialUpdate::Keep
-            }
-        },
+        key_id: key_id.get_untracked(),
     };
 
     let fetched = RwSignal::new(false);
     let fetch_models = move || {
         fetched.set(true);
         models_status.set(Some(Ok("Fetching the model list…".into())));
-        let probe = ProbeModels { connection_id: existing_id, input: input() };
+        let probe = ProbeModels { input: input() };
         spawn_local(async move {
             match api::probe_models(&probe).await {
                 Ok(list) => {
@@ -303,18 +437,42 @@ fn ConnectionForm(
         });
     };
 
-    let key_label = move || {
-        if base_url.get().trim().is_empty() { "API key" } else { "API key or proxy password" }
-    };
-    let key_placeholder = move || {
-        if has_saved_key && !clear_credential.get() {
-            "Saved. Leave empty to keep it."
-        } else if provider.get().credential_optional() {
-            "Optional for most local servers"
+    let key_items = Signal::derive(move || {
+        keys.get()
+            .into_iter()
+            .map(|k| Pick {
+                key: k.id.to_string(),
+                title: k.name,
+                detail: Some(k.hint),
+                lead: Some(Lead::Icon(Ic::Key)),
+            })
+            .collect::<Vec<_>>()
+    });
+    let key_hint = Signal::derive(move || {
+        if provider.get().credential_optional() {
+            "Optional for most local servers.".to_owned()
+        } else if !base_url.get().trim().is_empty() {
+            "For a proxy, its password. From the keyring; one key can serve several connections.".to_owned()
         } else {
-            ""
+            "From the keyring; one key can serve several connections.".to_owned()
         }
-    };
+    });
+    let key_error = RwSignal::new(None::<String>);
+    let add_key = Callback::new(move |input: KeyInput| {
+        spawn_local(async move {
+            match api::add_key(&input).await {
+                Ok(k) => {
+                    key_id.set(Some(k.id));
+                    adding_key.set(false);
+                    key_error.set(None);
+                    reload_keys.run(());
+                    // Fetch the models again with the new key.
+                    fetched.set(false);
+                }
+                Err(e) => key_error.set(Some(e)),
+            }
+        });
+    });
     let url_placeholder = move || match provider.get().default_base_url() {
         Some(url) => url.to_owned(),
         None => "http://127.0.0.1:5000/v1".to_owned(),
@@ -358,19 +516,37 @@ fn ConnectionForm(
             })>
                 <input bind:value=base_url placeholder=url_placeholder inputmode="url" autocapitalize="none" spellcheck="false" />
             </Field>
-            <label class="field">
-                <span class="field-head"><span class="field-label">{key_label}</span></span>
-                <input type="password" bind:value=credential placeholder=key_placeholder autocomplete="off" />
-            </label>
-            {has_saved_key
-                .then(|| {
-                    view! {
-                        <label class="inline">
-                            <input type="checkbox" bind:checked=clear_credential />
-                            "Remove the saved key"
-                        </label>
-                    }
-                })}
+            <Field label="API key" hint=key_hint group=true>
+                <div class="row tight">
+                    <Choose
+                        label="Key"
+                        search="Search keys"
+                        none="No key"
+                        items=key_items
+                        current=Signal::derive(move || key_id.get().map(|id| id.to_string()))
+                        on_pick=move |k: String| { key_id.set(Uuid::parse_str(&k).ok()); fetched.set(false); }
+                        empty=Signal::derive(|| "The keyring is empty: add a key.".to_owned())
+                        class="grow"
+                    />
+                    {move || key_id.get().is_some().then(|| view! {
+                        <button type="button" class="icon" title="Don't use a key (it stays in the keyring)"
+                            on:click=move |_| { key_id.set(None); fetched.set(false); }>
+                            <Icon icon=Ic::Close />
+                        </button>
+                    })}
+                    <button type="button" class="secondary" on:click=move |_| adding_key.update(|a| *a = !*a)>
+                        <Icon icon=Ic::Plus />"New key"
+                    </button>
+                </div>
+            </Field>
+            {move || adding_key.get().then(|| view! {
+                <KeyEditor
+                    name=if name.get_untracked().trim().is_empty() { String::new() } else { format!("{} key", name.get_untracked().trim()) }
+                    save=add_key
+                    on_cancel=Callback::new(move |()| adding_key.set(false))
+                />
+            })}
+            {move || key_error.get().map(|e| view! { <p class="error small">{e}</p> })}
             <div class="field">
                 <span class="field-head"><FieldLabel text="Model" info="The model replies are written by. Type any model name, or open the list beside it to search the provider's models (fetched when you open it). Whatever is in the box is sent as is.\n\nSome servers (local ones, proxies) don't list models; type the name then." /></span>
                 <div class="row tight">

@@ -211,6 +211,7 @@ button.info:hover { color: var(--accent); }
   position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, 0.55);
   display: flex; align-items: center; justify-content: center; padding: var(--sp-4);
 }
+.modal.wide { width: min(760px, 100%); }
 .modal { width: min(520px, 100%); max-height: calc(100dvh - 2 * var(--sp-4)); overflow-y: auto; color: var(--text); font-size: 0.95rem; line-height: 1.5; }
 
 /* Combobox */
@@ -220,6 +221,31 @@ button.info:hover { color: var(--accent); }
   width: var(--control-h); height: auto; border: 1px solid var(--border); border-left: none;
   border-radius: 0 var(--radius) var(--radius) 0; background: var(--panel-2);
 }
+/* A menu of actions (Menu), fixed under its button. */
+.action-menu {
+  position: fixed; z-index: 70; list-style: none; margin: 0; padding: 4px; min-width: 200px; max-width: calc(100vw - 8px);
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+.action-menu button {
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%; justify-content: flex-start;
+  background: transparent; border: none; color: var(--text); padding: 8px 10px; min-height: var(--control-h); font-weight: 400;
+}
+.action-menu button:hover:not(:disabled), .action-menu button:focus-visible { background: var(--panel-2); }
+.action-menu button.danger { color: var(--error); }
+.action-menu button:disabled { opacity: 0.45; cursor: default; }
+/* A secret with a show/hide button attached. */
+.secret-input { display: flex; width: 100%; }
+.secret-input > input { flex: 1; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.secret-input > .icon {
+  width: var(--control-h); height: auto; border: 1px solid var(--border); border-left: none;
+  border-radius: 0 var(--radius) var(--radius) 0; background: var(--panel-2);
+}
+/* The keyring: named keys connections share. */
+.key-list { list-style: none; padding: 0; margin: 0; }
+.key-row { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) 0; }
+.key-row + .key-row { border-top: 1px solid var(--border); }
+.new-key { padding: var(--sp-3); border: 1px dashed var(--border); border-radius: var(--radius); }
 /* A dropdown with its own search box (SearchList). */
 /* Choose: picking one of the things you've made. Looks like a select. */
 .choose { position: relative; min-width: 0; }
@@ -401,10 +427,12 @@ button.info:hover { color: var(--accent); }
   border-bottom: 1px solid var(--border);
 }
 .chat-head .avatar { width: 36px; height: 36px; font-size: 0.95rem; }
-.title-button {
-  background: transparent; border: none; color: var(--text); font-weight: 600; padding: 0 var(--sp-1);
-  text-align: left; justify-content: flex-start;
-}
+.chat-title { min-width: 0; }
+.chat-title strong { min-width: 0; }
+.chat-title .icon { flex-shrink: 0; opacity: 0.6; }
+.chat-title .icon:hover { opacity: 1; }
+.chat-head .rename { min-width: 0; }
+.chat-head .rename input { min-width: 0; height: var(--control-sm); }
 .messages {
   flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-2) var(--sp-3) var(--sp-4);
   overscroll-behavior: contain; overflow-anchor: none; position: relative;
@@ -419,10 +447,30 @@ button.info:hover { color: var(--accent); }
 .msg .name { font-weight: 600; }
 .msg.user .name { color: var(--accent); }
 .msg .actions { margin-left: auto; display: flex; gap: 2px; opacity: 0.35; transition: opacity 0.15s; }
-.msg:hover .actions, .msg:focus-within .actions { opacity: 1; }
+.msg:hover .actions, .msg:focus-within .actions, .msg .actions.editing { opacity: 1; }
+.msg .actions.editing { flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.msg.editing { background: color-mix(in srgb, var(--accent) 5%, transparent); border-radius: var(--radius); }
+.msg header .choose { min-width: 0; }
 .reasoning { padding: var(--sp-1) 10px; border-left: 3px solid var(--border); font-size: 0.9rem; }
 .reasoning .text { color: var(--muted); margin-top: var(--sp-1); }
 .swipes { display: flex; align-items: center; gap: var(--sp-1); }
+.swipe-count {
+  background: transparent; border: 1px solid transparent; color: var(--muted); font-size: 0.85rem; font-weight: 400;
+  min-height: var(--control-sm); padding: 0 var(--sp-2); font-variant-numeric: tabular-nums;
+}
+.swipe-count:hover:not(:disabled) { border-color: var(--border); color: var(--text); }
+.swipe-count:disabled { opacity: 1; cursor: default; }
+/* A message's versions (Versions). */
+.versions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.version { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-2) var(--sp-3); }
+.version-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-1) var(--sp-2); }
+.version-title { display: flex; align-items: center; gap: var(--sp-2); white-space: nowrap; }
+.version-actions { display: flex; gap: 2px; margin-left: auto; }
+.version.shown { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+.version-text {
+  max-height: 9.5em; overflow: hidden; position: relative; font-size: 0.92rem;
+}
+.version-text.long { mask-image: linear-gradient(to bottom, #000 calc(100% - 2.5em), transparent); }
 .typing { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.3; } }
 .composer-wrap {

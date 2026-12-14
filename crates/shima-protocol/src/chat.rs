@@ -161,6 +161,27 @@ pub enum ChatOp {
     MessageDeleted {
         message_id: MessageId,
     },
+    /// Put a message right before another.
+    MessageInserted {
+        message: Message,
+        before: MessageId,
+    },
+    /// Move a message to position `to` (counted after taking it out).
+    MessageMoved {
+        message_id: MessageId,
+        to: usize,
+    },
+    /// Change who wrote a message.
+    AuthorSet {
+        message_id: MessageId,
+        author: Author,
+    },
+    /// Move a swipe to position `to`; the shown one stays shown.
+    SwipeMoved {
+        message_id: MessageId,
+        from: usize,
+        to: usize,
+    },
     Renamed {
         title: String,
     },
@@ -212,6 +233,8 @@ pub enum ApplyError {
     EmptyMessage,
     #[error("a message with that id already exists")]
     DuplicateMessage,
+    #[error("that position is outside the chat")]
+    OutOfRange,
 }
 
 impl Chat {
@@ -308,6 +331,52 @@ impl Chat {
                 let i = self.index_of(message_id).ok_or(ApplyError::NoSuchMessage)?;
                 self.messages.remove(i);
             }
+            ChatOp::MessageInserted { mut message, before } => {
+                if message.swipes.is_empty() {
+                    return Err(ApplyError::EmptyMessage);
+                }
+                if self.index_of(message.id).is_some() {
+                    return Err(ApplyError::DuplicateMessage);
+                }
+                let i = self.index_of(before).ok_or(ApplyError::NoSuchMessage)?;
+                message.active = message.active.min(message.swipes.len() - 1);
+                message.rev = seq;
+                self.messages.insert(i, message);
+            }
+            ChatOp::MessageMoved { message_id, to } => {
+                let i = self.index_of(message_id).ok_or(ApplyError::NoSuchMessage)?;
+                if to >= self.messages.len() {
+                    return Err(ApplyError::OutOfRange);
+                }
+                let mut m = self.messages.remove(i);
+                m.rev = seq;
+                self.messages.insert(to, m);
+            }
+            ChatOp::AuthorSet { message_id, author } => {
+                let m = self.message_mut(message_id)?;
+                m.author = author;
+                m.rev = seq;
+            }
+            ChatOp::SwipeMoved { message_id, from, to } => {
+                let m = self.message_mut(message_id)?;
+                if from >= m.swipes.len() || to >= m.swipes.len() {
+                    return Err(ApplyError::NoSuchSwipe);
+                }
+                let shown = m.active;
+                let swipe = m.swipes.remove(from);
+                m.swipes.insert(to, swipe);
+                // Follow the shown swipe to where it went.
+                m.active = if shown == from {
+                    to
+                } else if from < shown && to >= shown {
+                    shown - 1
+                } else if from > shown && to <= shown {
+                    shown + 1
+                } else {
+                    shown
+                };
+                m.rev = seq;
+            }
             ChatOp::Renamed { title } => self.header.title = title,
             ChatOp::LorebooksSet { ids } => self.header.lorebooks = ids,
             ChatOp::PersonaSet { id } => self.header.persona_id = id,
@@ -375,7 +444,7 @@ pub enum ChatCommand {
     Send {
         text: String,
     },
-    /// Add a user message without generating.
+    /// Add a message as you without generating (it may be empty).
     Post {
         text: String,
     },
@@ -411,6 +480,25 @@ pub enum ChatCommand {
     Rename {
         title: String,
     },
+    /// Add an empty message right before `before`, by the same author.
+    InsertBefore {
+        before: MessageId,
+    },
+    /// Move a message one place up (earlier) or down.
+    MoveMessage {
+        message_id: MessageId,
+        up: bool,
+    },
+    /// Change who wrote a message.
+    SetAuthor {
+        message_id: MessageId,
+        author: AuthorChoice,
+    },
+    MoveSwipe {
+        message_id: MessageId,
+        from: usize,
+        to: usize,
+    },
     /// Attach these standalone lorebooks to the chat (replacing the list).
     SetLorebooks {
         ids: Vec<Uuid>,
@@ -419,6 +507,16 @@ pub enum ChatCommand {
     SetPersona {
         id: Option<Uuid>,
     },
+}
+
+/// Who a message can be said to be from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AuthorChoice {
+    /// The chat's character.
+    Character,
+    /// You, as this persona.
+    Persona { id: Uuid },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -537,6 +635,36 @@ mod tests {
         c.apply(ev(5, ChatOp::SwipeDeleted { message_id: m, swipe: 0 })).unwrap();
         assert_eq!(c.messages[0].text(), "1");
         assert_eq!(c.messages[0].active, 0);
+    }
+
+    #[test]
+    fn insert_move_and_reorder() {
+        let mut c = chat();
+        let (a, b) = (Uuid::from_u128(10), Uuid::from_u128(11));
+        c.apply(ev(1, ChatOp::MessageAdded { message: msg(10, "a") })).unwrap();
+        c.apply(ev(2, ChatOp::MessageAdded { message: msg(11, "b") })).unwrap();
+        c.apply(ev(3, ChatOp::MessageInserted { message: msg(12, "new"), before: b })).unwrap();
+        let texts = |c: &Chat| c.messages.iter().map(|m| m.text().to_owned()).collect::<Vec<_>>();
+        assert_eq!(texts(&c), ["a", "new", "b"]);
+        c.apply(ev(4, ChatOp::MessageMoved { message_id: a, to: 2 })).unwrap();
+        assert_eq!(texts(&c), ["new", "b", "a"]);
+        assert_eq!(
+            c.apply(ev(5, ChatOp::MessageMoved { message_id: a, to: 3 })),
+            Err(ApplyError::OutOfRange)
+        );
+
+        for (seq, text) in [(5, "a1"), (6, "a2")] {
+            c.apply(ev(seq, ChatOp::SwipeAdded { message_id: a, swipe: Swipe::new(text, 0) })).unwrap();
+        }
+        c.apply(ev(7, ChatOp::SwipeSelected { message_id: a, swipe: 1 })).unwrap();
+        // Showing "a1"; moving "a2" first keeps showing "a1".
+        c.apply(ev(8, ChatOp::SwipeMoved { message_id: a, from: 2, to: 0 })).unwrap();
+        let m = c.message(a).unwrap();
+        assert_eq!(m.swipes.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["a2", "a", "a1"]);
+        assert_eq!(m.text(), "a1");
+        c.apply(ev(9, ChatOp::SwipeMoved { message_id: a, from: 2, to: 1 })).unwrap();
+        assert_eq!(c.message(a).unwrap().text(), "a1");
+        assert_eq!(c.message(a).unwrap().active, 1);
     }
 
     #[test]

@@ -152,7 +152,9 @@ def seed(api):
         "name": "Mock", "provider": "custom", "model": "mock-large",
         "base_url": f"http://127.0.0.1:{MOCK_PORT}/v1",
     })
-    api.call("POST", "/api/connections", {"name": "Claude", "provider": "anthropic", "model": "claude-opus-5-5"})
+    key = api.call("POST", "/api/keys", {"name": "Anthropic", "value": "sk-ant-api03-test-0123456789abcd"})
+    api.call("POST", "/api/connections", {"name": "Claude", "provider": "anthropic", "model": "claude-opus-5-5",
+                                         "key_id": key["id"]})
 
     aki = api.call("POST", "/api/characters", {
         "name": "Aki", "description": "{{char}} is a fox spirit who runs a tea house in the mountains.",
@@ -788,6 +790,12 @@ def check_personas(s, ids):
     f.check(w, page.locator(".search-pop li[role=option]").count() >= 1, "connections are picked from a list")
     page.keyboard.press("Escape")
     f.check(w, page.locator("h2", has_text="Global lorebooks").count() == 1, "global lorebooks are called that")
+    page.locator("button[aria-label='About Personas']").click()
+    modal = page.locator(".modal[aria-label=Personas]")
+    weight = modal.locator(".modal-body p").first.evaluate("e => getComputedStyle(e).fontWeight")
+    f.check(w, weight == "400", f"the (i) explanation isn't bold ({weight})")
+    f.check(w, modal.evaluate("e => !e.closest('h2')"), "dialogs open at the page root, not inside what opened them")
+    page.keyboard.press("Escape")
     account = page.locator("section", has=page.locator("h2", has_text="Account")).inner_text()
     f.check(w, "tester admin" in account, "a space before the admin tag")
     s.shot("personas")
@@ -812,6 +820,217 @@ def check_personas(s, ids):
         f.check(w, "A knight." in text and "Sir Reginald" in text, "the prompt uses the chosen persona")
         choose("Mo")
     s.no_errors("personas")
+
+
+def check_chat_actions(s, ids):
+    print(f"- {s.name} chat actions")
+    s.goto(f"/chat/{ids['chat']}")
+    page, f, w = s.page, s.failures, s.where("chat actions")
+    page.wait_for_selector("article.msg")
+    msgs = page.locator("article.msg")
+    # Renaming: a pencil beside the title.
+    page.locator("button[title='Rename this chat']").click()
+    box = page.locator(".chat-head input[aria-label='Chat title']")
+    f.check(w, box.count() == 1, "the pencil turns the title into a text box")
+    box.fill("Tea and rain")
+    box.press("Enter")
+    page.wait_for_timeout(300)
+    f.check(w, "Tea and rain" in page.locator(".chat-title").inner_text(), "Enter renames the chat")
+
+    # Only the last message has versions; messages have Edit and a menu.
+    f.check(w, page.locator(".swipes").count() == 1 and msgs.last.locator(".swipes").count() == 1,
+            f"only the last message has the versions bar ({page.locator('.swipes').count()})")
+    first = msgs.first
+    first.hover()
+    f.check(w, first.locator(".actions button[title=Delete]").count() == 0, "no delete button on messages")
+    f.check(w, first.locator(".actions button[title=Edit]").count() == 1 and first.locator(".actions button[aria-haspopup=menu]").count() == 1,
+            "an edit button and a menu")
+
+    # Post: your message, no reply (even an empty one).
+    before = msgs.count()
+    page.locator(".composer textarea").fill("Just setting the scene.")
+    page.locator("button[aria-label=Post]").click()
+    page.wait_for_timeout(600)
+    f.check(w, msgs.count() == before + 1 and page.locator(".msg.streaming").count() == 0, "Post adds the message without a reply")
+    page.locator("button[aria-label=Post]").click()
+    page.wait_for_timeout(500)
+    f.check(w, msgs.count() == before + 2, "an empty message can be posted")
+    f.check(w, msgs.last.locator(".swipes").count() == 0, "a message of yours has no versions bar")
+
+    # Edit mode: Save/Cancel, moving, inserting and the author in the header;
+    # the typed text survives all of them.
+    last = msgs.last
+    last.hover()
+    last.locator("button[title=Edit]").click()
+    head = msgs.last.locator("header")
+    for title in ["Add a message above, from the same author", "Move up", "Move down"]:
+        f.check(w, head.locator(f"button[title='{title}']").count() == 1, f"editing shows {title!r}")
+    f.check(w, head.locator("button", has_text="Save").count() == 1 and head.locator("button", has_text="Cancel").count() == 1,
+            "Save and Cancel are in the header")
+    page.locator("textarea.edit").fill("Draft that must survive")
+    head.locator("button[title='Move up']").click()
+    page.wait_for_timeout(400)
+    area = page.locator("textarea.edit")
+    f.check(w, area.count() == 1 and area.input_value() == "Draft that must survive", "moving keeps the edit open, text and all")
+    editing = page.locator("article.msg.editing")
+    idx = page.evaluate("[...document.querySelectorAll('article.msg')].findIndex(e => e.classList.contains('editing'))")
+    f.check(w, idx == msgs.count() - 2, f"it moved up one ({idx} of {msgs.count()})")
+    count = msgs.count()
+    editing.locator("button[title='Add a message above, from the same author']").click()
+    page.wait_for_timeout(400)
+    f.check(w, msgs.count() == count + 1, "a message can be added above")
+    editing.locator("button[aria-label=Author]").click()
+    authors = page.locator(".search-pop li[role=option]").all_inner_texts()
+    f.check(w, len(authors) == 3 and "Aki" in authors[0] and "Mo" in authors[1], f"the character, then your persona, first ({authors})")
+    page.locator(".search-pop li[role=option]").first.click()
+    page.wait_for_timeout(400)
+    editing = page.locator("article.msg.editing")
+    f.check(w, editing.evaluate("e => e.classList.contains('char')"), "the author can be changed to the character")
+    f.check(w, page.locator("textarea.edit").input_value() == "Draft that must survive", "...and the text is still there")
+    s.shot("chat-editing", whole=False)
+    editing.locator("button", has_text="Save").click()
+    page.wait_for_timeout(400)
+    f.check(w, page.locator("textarea.edit").count() == 0 and page.locator("article.msg", has_text="Draft that must survive").count() == 1,
+            "Save in the header saves")
+
+    # Versions: a button for a new one, arrows only move between them.
+    page.locator(".composer textarea").fill("Tell me about the tea.")
+    page.locator(".composer button[type=submit]").click()
+    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
+    page.wait_for_timeout(300)
+    bar = msgs.last.locator(".swipes")
+    f.check(w, bar.locator("button[title='Next version']").is_disabled(), "the right arrow doesn't write a new version")
+    bar.locator("button[title='Write another version']").click()
+    page.wait_for_function("() => document.querySelector('.swipe-count')?.textContent.trim() === '2/2'", timeout=20_000)
+    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
+    bar = msgs.last.locator(".swipes")
+    bar.locator(".swipe-count").click()
+    modal = page.locator(".modal[aria-label=Versions]")
+    f.check(w, modal.locator(".version").count() == 2, "the count opens the list of versions")
+    f.check(w, modal.locator(".version").nth(1).evaluate("e => e.classList.contains('shown')"), "the shown one is marked")
+    modal.locator(".version").nth(1).locator("button[title='Move up']").click()
+    page.wait_for_timeout(400)
+    f.check(w, modal.locator(".version").count() == 2 and modal.locator(".version").nth(0).evaluate("e => e.classList.contains('shown')"),
+            "versions can be reordered, and the list stays open")
+    s.shot("chat-versions", whole=False)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(200)
+    last = msgs.last
+    last.hover()
+    last.locator("button[aria-haspopup=menu]").click()
+    items = page.locator(".action-menu [role=menuitem]").all_inner_texts()
+    f.check(w, any("Delete this version" in i for i in items) and any("Delete message" in i for i in items)
+            and any("Versions" in i for i in items), f"the menu has the deletes and versions ({items})")
+    menu_box = page.locator(".action-menu").bounding_box()
+    vw, vh = page.viewport_size["width"], page.viewport_size["height"]
+    f.check(w, menu_box and menu_box["x"] >= 0 and menu_box["x"] + menu_box["width"] <= vw and menu_box["y"] + menu_box["height"] <= vh,
+            f"the menu fits on screen ({menu_box})")
+    s.shot("chat-menu", whole=False)
+    page.keyboard.press("Escape")
+    f.check(w, page.locator(".action-menu").count() == 0, "Escape closes the menu")
+    s.layout("chat actions")
+    s.no_errors("chat actions")
+
+
+def check_keyring(s, ids):
+    print(f"- {s.name} keyring")
+    s.goto("/connections")
+    page, f, w = s.page, s.failures, s.where("keyring")
+    ring = page.locator("section", has=page.locator("h2", has_text="Keyring"))
+    row = ring.locator(".key-row", has_text="Anthropic")
+    f.check(w, row.count() == 1, "keys are listed by name")
+    text = row.inner_text()
+    f.check(w, "sk-…abcd" in text and "used by Claude" in text and "0123456789" not in text,
+            f"with a hint, never the key, and what uses it ({text!r})")
+    f.check(w, "key: Anthropic" in page.locator("article.card", has_text="Claude").inner_text(), "a connection names its key")
+    page.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()
+    form = page.locator("form.card")
+    form.locator("button", has_text="New key").click()
+    editor = form.locator(".new-key")
+    editor.locator("input").first.fill("Local server")
+    secret = editor.locator(".secret-input input")
+    secret.fill("local-secret-value-9876")
+    f.check(w, secret.get_attribute("type") == "password", "keys are hidden while typed")
+    editor.locator(".secret-input button").click()
+    f.check(w, secret.get_attribute("type") == "text", "the eye shows the key")
+    s.shot("keyring-new-key", whole=False)
+    editor.locator("button", has_text="Add to keyring").click()
+    page.wait_for_timeout(500)
+    chooser = form.locator("button.choose-button[aria-label=Key]")
+    f.check(w, "Local server" in chooser.inner_text(), "a new key goes in the keyring and is chosen")
+    form.locator("button[title^=\"Don't use a key\"]").click()
+    f.check(w, "No key" in chooser.inner_text(), "the X unlinks the key")
+    chooser.click()
+    names = page.locator(".search-pop li[role=option]").all_inner_texts()
+    f.check(w, len(names) == 2, f"...which stays in the keyring ({names})")
+    page.keyboard.press("Escape")
+    form.locator("button", has_text="Cancel").click()
+    s.layout("keyring")
+    s.no_errors("keyring")
+
+
+ST_PRESET = {
+    "temperature": 0.8, "openai_max_context": 12000, "openai_max_tokens": 400,
+    "prompts": [
+        {"identifier": "main", "name": "Main Prompt", "role": "system", "content": "You are {{char}}. Imported."},
+        {"identifier": "chatHistory", "name": "Chat History", "marker": True},
+        {"identifier": "jailbreak", "name": "Post-History Instructions", "role": "system", "content": "Be brief."},
+    ],
+    "prompt_order": [{"character_id": 100001, "order": [
+        {"identifier": "main", "enabled": True}, {"identifier": "chatHistory", "enabled": True},
+        {"identifier": "jailbreak", "enabled": True}]}],
+}
+ST_WORLD = {"entries": {
+    "0": {"uid": 0, "key": ["harbor"], "keysecondary": [], "comment": "Harbor", "content": "Ships come and go.",
+          "constant": False, "selective": True, "order": 100, "position": 0, "disable": False},
+    "1": {"uid": 1, "key": ["bell"], "keysecondary": [], "comment": "Bell", "content": "The bell rings at dusk.",
+          "constant": False, "selective": True, "order": 100, "position": 4, "depth": 1, "role": 0, "disable": False},
+}}
+ST_CHAT = "\n".join(json.dumps(x) for x in [
+    {"user_name": "Mo", "character_name": "Aki", "create_date": "2024-03-01@10h00m00s", "chat_metadata": {}},
+    {"name": "Aki", "is_user": False, "send_date": "March 1, 2024 10:00am", "mes": "Welcome back.",
+     "swipes": ["Welcome back.", "Oh, it's you."], "swipe_id": 0},
+    {"name": "Mo", "is_user": True, "send_date": "March 1, 2024 10:01am", "mes": "Tea, please."},
+])
+
+
+def check_importers(s, ids):
+    print(f"- {s.name} SillyTavern importers")
+    s.goto("/")
+    page, f, w = s.page, s.failures, s.where("importers")
+    page.wait_for_load_state("networkidle")
+    req = s.context.request
+    preset = req.post("/api/presets/import?filename=My%20ST%20preset.json", data=json.dumps(ST_PRESET),
+                      headers={"content-type": "application/json"})
+    p = preset.json() if preset.ok else {}
+    kinds = [b["kind"] for b in p.get("blocks", [])]
+    f.check(w, p.get("name") == "My ST preset" and kinds == ["main_prompt", "chat_history", "post_history"],
+            f"a SillyTavern preset imports, named after its file ({p.get('name')}, {kinds})")
+    if p:
+        req.delete(f"/api/presets/{p['id']}")
+    book = req.post("/api/lorebooks/import?filename=Harbor.json", data=json.dumps(ST_WORLD),
+                    headers={"content-type": "application/json"})
+    b = book.json() if book.ok else {}
+    f.check(w, b.get("name") == "Harbor" and b.get("entries") == 2, f"World Info imports as a lorebook ({b})")
+    if b:
+        full = req.get(f"/api/lorebooks/{b['id']}").json()
+        f.check(w, full["entries"][1]["content"].startswith("@@depth 1"), "an at-depth entry keeps its depth")
+        req.delete(f"/api/lorebooks/{b['id']}")
+    # A chat, from the chat list: it finds Aki by name.
+    path = Path(tempfile.mkdtemp(prefix="shima-st-")) / "Aki - tea.jsonl"
+    path.write_text(ST_CHAT, encoding="utf-8")
+    page.wait_for_load_state("networkidle")
+    page.locator("label", has_text="Import").locator("input[type=file]").set_input_files(str(path))
+    page.wait_for_url("**/chat/**", timeout=5000)
+    page.wait_for_selector("article.msg")
+    msgs = page.locator("article.msg")
+    f.check(w, msgs.count() == 2 and "Welcome back." in msgs.first.inner_text(), "a SillyTavern chat imports and opens")
+    f.check(w, "Aki - tea" in page.locator(".chat-title").inner_text(), "named after its file")
+    f.check(w, msgs.first.locator(".swipe-count").count() == 0 and msgs.first.evaluate("e => e.classList.contains('char')"),
+            "its messages keep their authors")
+    f.check(w, msgs.last.evaluate("e => e.classList.contains('user')") and "Mo" in msgs.last.locator(".name").inner_text(),
+            "your messages are yours")
+    s.no_errors("importers")
 
 
 def check_lore_panel(s, ids):
@@ -870,6 +1089,20 @@ def check_character_page(s, ids):
     page.wait_for_timeout(500)
     f.check(w, page.evaluate("document.querySelector('.page h1')?.dataset.mark") == "kept", "linking a lorebook doesn't rebuild the page")
     page.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
+    # Chats with the character can default to a persona and a preset.
+    section = page.locator("section", has=page.locator("h2", has_text="In chats with this character"))
+    section.locator("button.choose-button[aria-label=Persona]").click()
+    page.locator(".search-pop li[role=option]", has_text="Sir Reginald").click()
+    page.wait_for_timeout(400)
+    detail = s.context.request.get(f"/api/characters/{ids['aki']}").json()
+    f.check(w, detail.get("persona_id") == "00000000-0000-0000-0000-0000000000b2", "a persona can be set for the character")
+    chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()
+    prompt = json.dumps(s.context.request.post(f"/api/chats/{chat['id']}/prompt", data={}).json())
+    f.check(w, "A knight." in prompt, "its chats use that persona")
+    s.context.request.delete(f"/api/chats/{chat['id']}")
+    section.locator("button[title='Use your default persona']").click()
+    page.wait_for_timeout(400)
+    f.check(w, s.context.request.get(f"/api/characters/{ids['aki']}").json().get("persona_id") is None, "and it can be cleared")
     # The first message and the alternates are one list, in order.
     page.locator("button", has_text="Edit").first.click()
     f.check(w, page.locator(".field-label", has_text="First message").count() == 0, "no separate first message field")
@@ -925,8 +1158,9 @@ def run_viewport(browser, name, opts, out, failures, ids, only):
         ("connections", "/connections", None),
         ("connection-edit", "/connections", lambda pg: pg.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()),
     ]
-    checks = [check_markdown, check_chat_scroll, check_message_editor, check_preset_editor,
-              check_lorebook, check_model_picker, check_personas, check_lore_panel, check_character_page]
+    checks = [check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
+              check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
+              check_character_page, check_importers]
     for label, path, prep in pages:
         if only and only not in label:
             continue
@@ -960,7 +1194,12 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True, exist_ok=True)
 
-    exe = ROOT / "target" / "debug" / ("shima.exe" if os.name == "nt" else "shima")
+    # CARGO_TARGET_DIR lets it build beside a shima that's running (and
+    # locking its binary) from the usual folder.
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
+    if not target.is_absolute():
+        target = ROOT / target
+    exe = target / "debug" / ("shima.exe" if os.name == "nt" else "shima")
     if not args.no_build:
         subprocess.run(["trunk", "build"], cwd=ROOT / "crates" / "shima-ui", check=True)
         subprocess.run(["cargo", "build", "-p", "shima-server"], cwd=ROOT, check=True)

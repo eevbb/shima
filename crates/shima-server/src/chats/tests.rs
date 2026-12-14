@@ -6,7 +6,7 @@ use std::time::Duration;
 use shima_protocol::UserInfo;
 use shima_protocol::characters::CharacterFields;
 use shima_protocol::chat::{ChatCommand, ChatOp, GenerationOutcome};
-use shima_protocol::connections::{ConnectionInput, CredentialUpdate, ProviderKind};
+use shima_protocol::connections::{ConnectionInput, ProviderKind};
 use shima_protocol::settings::{Persona, UserSettings};
 use shima_protocol::ws::{ChatSync, ServerMsg};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -81,7 +81,7 @@ async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
             auth_header: Default::default(),
             extra_headers: vec![],
             api_version: None,
-            credential: CredentialUpdate::Keep,
+            key_id: None,
         })
         .await
         .unwrap();

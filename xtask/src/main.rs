@@ -103,7 +103,65 @@ fn dev(release: bool, extra: &[String]) -> Result<(), String> {
     result
 }
 
+/// Leptos's `view!` ends an attribute's value at a bare `<` or `>`: in
+/// `disabled=move || i >= last` the tag closes at `>`, the rest becomes text,
+/// and it still compiles. Such values must be wrapped in braces.
+fn check_view_comparisons() -> Result<(), String> {
+    let dir = ui_dir().join("src");
+    let mut found = Vec::new();
+    let entries = std::fs::read_dir(&dir).map_err(|e| format!("reading {}: {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        for (n, line) in text.lines().enumerate() {
+            if let Some(value) = unbraced_comparison(line) {
+                found.push(format!("{}:{}: {value}", path.display(), n + 1));
+            }
+        }
+    }
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "comparisons in view attributes must be in braces, e.g. disabled={{move || a >= b}}:\n{}",
+            found.join("\n")
+        ))
+    }
+}
+
+/// The value of an `attr=value` on this line that isn't in braces or quotes
+/// and compares with `<` or `>`.
+fn unbraced_comparison(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    for (i, _) in line.match_indices('=') {
+        let before = i.checked_sub(1).map(|j| bytes[j]);
+        let after = bytes.get(i + 1).copied();
+        let attr = before.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if !attr || matches!(after, Some(b'{' | b'"' | b'=' | b'>') | None) {
+            continue;
+        }
+        // Only markup: the attribute name follows a space, inside a tag.
+        let name_start = line[..i].rfind(|c: char| !(c.is_ascii_alphanumeric() || "_-:".contains(c)))?;
+        if !line[..=name_start].ends_with(' ')
+            || !line[..name_start].contains('<')
+                && !line.trim_start().starts_with(|c: char| c.is_ascii_lowercase())
+        {
+            continue;
+        }
+        let value = line[i + 1..].trim_end().trim_end_matches("/>").trim_end_matches('>');
+        let compares = [" >= ", " <= ", " > ", " < "].iter().any(|op| value.contains(op));
+        if compares && value.starts_with("move") {
+            return Some(value);
+        }
+    }
+    None
+}
+
 fn check() -> Result<(), String> {
+    check_view_comparisons()?;
     run(cargo().args(["fmt", "--all", "--check"]))?;
     run(cargo().args([
         "clippy",
@@ -131,4 +189,19 @@ fn check() -> Result<(), String> {
     run(cargo().args(["test", "--workspace", "--exclude", "shima-ui"]))?;
     // The UI's pure logic (markdown) also runs natively.
     run(cargo().args(["test", "--package", "shima-ui"]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unbraced_comparison;
+
+    #[test]
+    fn finds_unbraced_comparisons_in_markup() {
+        assert!(unbraced_comparison(r#"<button disabled=move || i >= last() on:click=x>"#).is_some());
+        assert!(unbraced_comparison(r#"    disabled=move || a + 1 >= count || busy()"#).is_some());
+        assert!(unbraced_comparison(r#"<button disabled={move || i >= last()}>"#).is_none());
+        assert!(unbraced_comparison(r#"    let ok = move || a >= b;"#).is_none());
+        assert!(unbraced_comparison(r#"<button disabled=move || i == 0>"#).is_none());
+        assert!(unbraced_comparison(r#"if x == y && a > b {"#).is_none());
+    }
 }

@@ -8,6 +8,7 @@ mod lenient;
 pub mod lorebook;
 pub mod macros;
 pub mod prompt;
+pub mod sillytavern;
 
 /// Author role of a prompt message (defined with the wire types, so the UI
 /// can use it without this crate).

@@ -73,7 +73,7 @@ pub fn PresetsPage() -> impl IntoView {
             <PageHeader>
                 <h1>"Presets"</h1>
                 <Actions slot>
-                    <label class="button secondary">
+                    <label class="button secondary" title="Import a preset: one exported from shima, or a SillyTavern Chat Completion preset">
                         "Import"
                         <input type="file" accept=".json,application/json" hidden on:change=import />
                     </label>

@@ -183,7 +183,8 @@ impl ChatHub {
             ChatError::Invalid("that character doesn't exist (it may have been deleted)".into())
         })?;
         let settings = state.settings.get(user.id).await;
-        let playing = actor::playing(user, &settings, None);
+        let persona = state.characters.defaults(character_id).await.persona_id;
+        let playing = actor::playing(user, &settings, persona);
         let now = now_ms();
         let mut env = shima_core::prompt::macro_env(&card, &playing.name, &playing.description, now);
         let greetings: Vec<Swipe> = std::iter::once(&card.data.first_mes)
@@ -210,6 +211,92 @@ impl ChatHub {
             persona_id: None,
         };
         Ok(self.insert(header, ops, &card.data.name).await?)
+    }
+
+    /// A new chat from a SillyTavern chat file, with `character_id` or the
+    /// character the file names.
+    pub async fn import(
+        &self,
+        state: &AppState,
+        user: &UserInfo,
+        text: &str,
+        character_id: Option<CharacterId>,
+        file_name: Option<&str>,
+    ) -> Result<ChatSummary, ChatError> {
+        use shima_core::sillytavern::{self, Speaker};
+        let now = now_ms();
+        let st = sillytavern::chat(text, now).map_err(|e| ChatError::Invalid(e.to_string()))?;
+        let character_id = match character_id {
+            Some(id) => id,
+            None => {
+                let wanted = st.character_name.trim().to_lowercase();
+                let matches: Vec<_> = state
+                    .characters
+                    .list()
+                    .await
+                    .into_iter()
+                    .filter(|c| c.name.trim().to_lowercase() == wanted)
+                    .collect();
+                match &matches[..] {
+                    [one] => one.id,
+                    [] => {
+                        return Err(ChatError::Invalid(format!(
+                            "there's no character named \"{}\": import the character first, or import the chat \
+                             from the character's page",
+                            st.character_name
+                        )));
+                    }
+                    _ => {
+                        return Err(ChatError::Invalid(format!(
+                            "several characters are named \"{}\": import the chat from the right one's page",
+                            st.character_name
+                        )));
+                    }
+                }
+            }
+        };
+        let name = state.characters.name(character_id).await.ok_or_else(|| {
+            ChatError::Invalid("that character doesn't exist (it may have been deleted)".into())
+        })?;
+        let settings = state.settings.get(user.id).await;
+        let ops = st
+            .messages
+            .into_iter()
+            .map(|m| {
+                let author = match m.speaker {
+                    Speaker::User => Author::User {
+                        user_id: user.id,
+                        persona_id: settings
+                            .personas
+                            .iter()
+                            .find(|p| p.name.trim() == m.name.trim())
+                            .map(|p| p.id),
+                        name: m.name,
+                    },
+                    Speaker::Character => {
+                        Author::Character { character_id: Some(character_id), name: m.name }
+                    }
+                    Speaker::System => Author::System,
+                };
+                let mut message = Message::new(Uuid::new_v4(), author, m.swipes[0].clone());
+                message.swipes = m.swipes;
+                message.active = m.active;
+                message.created_at = m.created_at;
+                ChatOp::MessageAdded { message }
+            })
+            .collect();
+        let title = sillytavern::name_from_file(file_name).unwrap_or_else(|| format!("{name} (imported)"));
+        let header = ChatHeader {
+            id: Uuid::new_v4(),
+            owner: user.id,
+            character_id: Some(character_id),
+            title,
+            created_at: st.created_at.unwrap_or(now),
+            branched_from: None,
+            lorebooks: Vec::new(),
+            persona_id: None,
+        };
+        Ok(self.insert(header, ops, &name).await?)
     }
 
     /// A new chat with a copy of the messages up to and including `message_id`.

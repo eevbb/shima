@@ -6,9 +6,11 @@ use serde::de::DeserializeOwned;
 use shima_core::lorebook::Lorebook;
 use shima_protocol::UserInfo;
 use shima_protocol::auth::{ApiError, AuthStatus, Credentials};
-use shima_protocol::characters::{CharacterDetail, CharacterFields, CharacterSummary};
+use shima_protocol::characters::{CharacterDefaults, CharacterDetail, CharacterFields, CharacterSummary};
 use shima_protocol::chat::{BranchChat, ChatSummary, NewChat};
-use shima_protocol::connections::{ConnectionInfo, ConnectionInput, ModelInfo, ProbeModels, TestResult};
+use shima_protocol::connections::{
+    ConnectionInfo, ConnectionInput, KeyInfo, KeyInput, ModelInfo, ProbeModels, TestResult,
+};
 use shima_protocol::lorebooks::LorebookSummary;
 use shima_protocol::presets::{AssembledPrompt, Preset, PromptPreview};
 use shima_protocol::settings::{Persona, UserSettings};
@@ -110,6 +112,22 @@ pub async fn delete_connection(id: Uuid) -> Result<(), String> {
     delete(&format!("/api/connections/{id}")).await
 }
 
+pub async fn list_keys() -> Result<Vec<KeyInfo>, String> {
+    get_json("/api/keys").await
+}
+
+pub async fn add_key(input: &KeyInput) -> Result<KeyInfo, String> {
+    post_json("/api/keys", input).await
+}
+
+pub async fn update_key(id: Uuid, input: &KeyInput) -> Result<KeyInfo, String> {
+    put_json(&format!("/api/keys/{id}"), input).await
+}
+
+pub async fn delete_key(id: Uuid) -> Result<(), String> {
+    delete(&format!("/api/keys/{id}")).await
+}
+
 pub async fn probe_models(probe: &ProbeModels) -> Result<Vec<ModelInfo>, String> {
     post_json("/api/connections/probe-models", probe).await
 }
@@ -159,6 +177,22 @@ pub async fn list_chats() -> Result<Vec<ChatSummary>, String> {
     get_json("/api/chats").await
 }
 
+/// Import a SillyTavern chat, for `character` or the character it names.
+pub async fn import_chat(file: &web_sys::File, character: Option<Uuid>) -> Result<ChatSummary, String> {
+    let mut url = format!("/api/chats/import?filename={}", encode_query(&file.name()));
+    if let Some(id) = character {
+        url.push_str(&format!("&character_id={id}"));
+    }
+    post_blob(&url, file, "application/octet-stream").await
+}
+
+pub async fn set_character_defaults(
+    id: Uuid,
+    defaults: &CharacterDefaults,
+) -> Result<CharacterDetail, String> {
+    put_json(&format!("/api/characters/{id}/defaults"), defaults).await
+}
+
 pub async fn create_chat(new: &NewChat) -> Result<ChatSummary, String> {
     post_json("/api/chats", new).await
 }
@@ -204,9 +238,11 @@ pub async fn create_preset(preset: &Preset) -> Result<Preset, String> {
     post_json("/api/presets", preset).await
 }
 
-/// Import a preset file (a preset's JSON, as exported).
+/// Import a preset file: one exported from shima, or a SillyTavern Chat
+/// Completion preset.
 pub async fn import_preset(file: &web_sys::File) -> Result<Preset, String> {
-    post_blob("/api/presets", file, "application/json").await
+    let url = format!("/api/presets/import?filename={}", encode_query(&file.name()));
+    post_blob(&url, file, "application/json").await
 }
 
 pub async fn update_preset(id: Uuid, preset: &Preset) -> Result<Preset, String> {

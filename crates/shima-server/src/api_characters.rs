@@ -8,7 +8,9 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use shima_core::lorebook::Lorebook;
-use shima_protocol::characters::{CharacterDetail, CharacterFields, CharacterSummary, ExportFormat};
+use shima_protocol::characters::{
+    CharacterDefaults, CharacterDetail, CharacterFields, CharacterSummary, ExportFormat,
+};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -34,6 +36,7 @@ pub fn routes() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(crate::api_lorebooks::MAX_BOOK_BYTES)),
         )
         .route("/{id}/lorebooks", put(set_linked_lorebooks))
+        .route("/{id}/defaults", put(set_defaults))
 }
 
 /// The embedded lorebook (`null` if the card has none).
@@ -65,6 +68,27 @@ async fn set_linked_lorebooks(
     Json(ids): Json<Vec<Uuid>>,
 ) -> ApiResult<Json<CharacterDetail>> {
     state.characters.set_linked_lorebooks(id, ids).await?;
+    state.notify(Resource::Characters);
+    Ok(Json(state.characters.detail(id).await?))
+}
+
+/// Set the persona and preset the character's chats use by default.
+async fn set_defaults(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(defaults): Json<CharacterDefaults>,
+) -> ApiResult<Json<CharacterDetail>> {
+    let settings = state.settings.get(user.id).await;
+    if defaults.persona_id.is_some_and(|p| !settings.personas.iter().any(|x| x.id == p)) {
+        return Err(ApiErr::bad_request("that persona no longer exists"));
+    }
+    if let Some(p) = defaults.preset_id
+        && state.presets.get(p).await.is_none()
+    {
+        return Err(ApiErr::bad_request("that preset no longer exists"));
+    }
+    state.characters.set_defaults(id, defaults).await?;
     state.notify(Resource::Characters);
     Ok(Json(state.characters.detail(id).await?))
 }

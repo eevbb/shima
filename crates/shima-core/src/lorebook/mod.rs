@@ -115,17 +115,15 @@ impl LorebookEntry {
 pub enum LorebookFileError {
     #[error("not valid JSON: {0}")]
     Json(#[from] serde_json::Error),
-    #[error(
-        "this looks like a SillyTavern World Info file, which isn't supported yet; \
-         export it as a character book / CCv3 lorebook instead"
-    )]
-    SillyTavernWorldInfo,
+    #[error("{0}")]
+    SillyTavern(#[from] crate::sillytavern::ImportError),
     #[error("not a lorebook: expected a `lorebook_v3` file or an object with an `entries` list")]
     NotALorebook,
 }
 
 /// Read a standalone lorebook: a CCv3 `{"spec": "lorebook_v3", "data": {...}}`
-/// export, or a bare character book object (`{"entries": [...] , ...}`).
+/// export, a bare character book object (`{"entries": [...] , ...}`), or a
+/// SillyTavern World Info file (`{"entries": {"0": {...}}}`).
 pub fn parse_lorebook_file(bytes: &[u8]) -> Result<Lorebook, LorebookFileError> {
     let value: Value = serde_json::from_slice(bytes)?;
     let book = match value.get("spec").and_then(Value::as_str) {
@@ -134,7 +132,7 @@ pub fn parse_lorebook_file(bytes: &[u8]) -> Result<Lorebook, LorebookFileError> 
     };
     match book.get("entries") {
         Some(Value::Array(_)) => Ok(serde_json::from_value(book)?),
-        Some(Value::Object(_)) => Err(LorebookFileError::SillyTavernWorldInfo),
+        Some(Value::Object(_)) => Ok(crate::sillytavern::world_info(&book, None)?),
         _ => Err(LorebookFileError::NotALorebook),
     }
 }
@@ -201,7 +199,7 @@ mod tests {
         assert_eq!(parse_lorebook_file(bare).unwrap().entries.len(), 1);
 
         let st = br#"{"entries":{"0":{"uid":0,"key":["a"],"content":"b"}}}"#;
-        assert!(matches!(parse_lorebook_file(st), Err(LorebookFileError::SillyTavernWorldInfo)));
+        assert_eq!(parse_lorebook_file(st).unwrap().entries[0].keys, ["a"]);
         assert!(matches!(parse_lorebook_file(b"{}"), Err(LorebookFileError::NotALorebook)));
     }
 }

@@ -142,6 +142,7 @@ async fn serve(
     let api = Router::new()
         .nest("/auth", auth::routes())
         .nest("/connections", api_connections::routes())
+        .nest("/keys", api_connections::key_routes())
         .nest("/characters", api_characters::routes())
         .nest("/chats", api_chats::routes())
         .nest("/settings", api_settings::routes())

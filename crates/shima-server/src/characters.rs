@@ -12,7 +12,9 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use shima_core::card::{self, Asset, CardData, CharacterCard, URI_EMBEDDED};
 use shima_core::lorebook::Lorebook;
-use shima_protocol::characters::{CharacterDetail, CharacterFields, CharacterSummary, ExportFormat};
+use shima_protocol::characters::{
+    CharacterDefaults, CharacterDetail, CharacterFields, CharacterSummary, ExportFormat,
+};
 use shima_protocol::chat::CharacterId;
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -30,6 +32,8 @@ struct Meta {
     /// Standalone lorebooks linked to the character.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lorebooks: Vec<Uuid>,
+    #[serde(default, flatten)]
+    defaults: CharacterDefaults,
 }
 
 #[derive(Clone)]
@@ -199,7 +203,25 @@ impl CharacterStore {
             lorebook_entries: d.character_book.as_ref().map_or(0, |b| b.entries.len()),
             asset_count: d.assets.as_ref().map_or(0, Vec::len),
             lorebooks: entry.meta.lorebooks.clone(),
+            defaults: entry.meta.defaults,
         })
+    }
+
+    /// The persona and preset a character's chats use by default.
+    pub async fn defaults(&self, id: CharacterId) -> CharacterDefaults {
+        self.entries.read().await.get(&id).map(|e| e.meta.defaults).unwrap_or_default()
+    }
+
+    pub async fn set_defaults(
+        &self,
+        id: CharacterId,
+        defaults: CharacterDefaults,
+    ) -> Result<(), CharacterError> {
+        self.modify(id, |_, meta| {
+            meta.defaults = defaults;
+            Ok(())
+        })
+        .await
     }
 
     /// The standalone lorebooks linked to a character.
@@ -275,6 +297,7 @@ impl CharacterStore {
             updated_at: now,
             source_file: original.as_ref().map(|o| o.1.clone()),
             lorebooks: Vec::new(),
+            defaults: CharacterDefaults::default(),
         };
         storage::write_atomic(&dir.join("card.json"), card::to_json_v3(&card)).await?;
         if let Some(avatar) = avatar {

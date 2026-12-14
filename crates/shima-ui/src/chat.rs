@@ -5,7 +5,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_navigate, use_params_map};
 use shima_protocol::UserInfo;
-use shima_protocol::chat::{Author, BranchChat, ChatCommand, GenerationKind, Message};
+use std::collections::HashMap;
+
+use shima_protocol::characters::CharacterDetail;
+use shima_protocol::chat::{Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message};
 use shima_protocol::settings::{Persona, UserSettings};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -18,8 +21,8 @@ use crate::inspector::PromptInspector;
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker};
 use crate::markdown::to_html;
 use crate::socket::{ChatView, Socket};
-use crate::ui::{Choose, Ic, Icon, Lead, Pick};
-use crate::util::{ago, coarse_pointer, confirm, fit_textarea};
+use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, Pick};
+use crate::util::{ago, coarse_pointer, confirm, fit_textarea, when};
 
 #[component]
 pub fn ChatPage() -> impl IntoView {
@@ -39,10 +42,55 @@ struct Ctx {
     avatar: Signal<Option<String>>,
     /// For the user's personas.
     settings: Memo<Option<UserSettings>>,
+    character: Memo<Option<CharacterDetail>>,
     error: RwSignal<Option<String>>,
+    /// Messages being edited, with their unsaved text. Kept here, not in the
+    /// rows: a row is rebuilt when its message changes (moved, new author),
+    /// and the text must survive that.
+    drafts: RwSignal<HashMap<Uuid, String>>,
+    /// The message whose versions are listed.
+    versions: RwSignal<Option<Uuid>>,
 }
 
 impl Ctx {
+    /// The persona you write as here: the chat's choice, else the
+    /// character's, else your default.
+    fn persona(self) -> Option<Persona> {
+        let chosen = self.view.chat.with(|c| c.as_ref().and_then(|c| c.header.persona_id));
+        let chosen =
+            chosen.or_else(|| self.character.with(|c| c.as_ref().and_then(|c| c.defaults.persona_id)));
+        self.settings.with(|s| s.as_ref().and_then(|s| s.persona(chosen)).cloned())
+    }
+
+    fn character_name(self) -> String {
+        self.character
+            .with(|c| c.as_ref().map(|c| c.summary.name.clone()))
+            .unwrap_or_else(|| "Character".into())
+    }
+
+    /// Save a message's edited text.
+    fn save_edit(self, id: Uuid, swipe: usize, rev: u64) {
+        let Some(text) = self.drafts.with_untracked(|d| d.get(&id).cloned()) else { return };
+        let (error, drafts) = (self.error, self.drafts);
+        error.set(None);
+        self.socket.command(
+            self.view.id,
+            ChatCommand::Edit { message_id: id, swipe, text, expected_rev: rev },
+            move |r| match r {
+                Ok(()) => drafts.update(|d| {
+                    d.remove(&id);
+                }),
+                Err(e) => error.set(Some(e)),
+            },
+        );
+    }
+
+    fn cancel_edit(self, id: Uuid) {
+        self.drafts.update(|d| {
+            d.remove(&id);
+        });
+    }
+
     fn run(self, command: ChatCommand) {
         let error = self.error;
         error.set(None);
@@ -87,7 +135,9 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     });
     let settings = Memo::new(move |_| settings.get().and_then(Result::ok));
     let error = RwSignal::new(None::<String>);
-    let ctx = Ctx { socket, view, avatar, settings, error };
+    let drafts = RwSignal::new(HashMap::new());
+    let versions = RwSignal::new(None);
+    let ctx = Ctx { socket, view, avatar, settings, character, error, drafts, versions };
     let inspecting = RwSignal::new(false);
     let choosing_lore = RwSignal::new(false);
     let chat_lorebooks = Signal::derive(move || {
@@ -132,14 +182,49 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
 
     let scroll = ChatScroll::new(view);
     let title = move || view.chat.with(|c| c.as_ref().map(|c| c.header.title.clone()).unwrap_or_default());
-    let rename = move |_| {
-        let current = title();
-        if let Ok(Some(new)) = window().prompt_with_message_and_default("Chat title", &current)
-            && !new.trim().is_empty()
-            && new != current
-        {
+    // Renaming happens in place: the title becomes a text box.
+    let renaming = RwSignal::new(None::<String>);
+    let title_box = NodeRef::<html::Input>::new();
+    Effect::new(move |_| {
+        if let Some(el) = title_box.get() {
+            let _ = el.focus();
+            el.select();
+        }
+    });
+    let finish_rename = move |save: bool| {
+        let Some(new) = renaming.get_untracked() else { return };
+        renaming.set(None);
+        if save && !new.trim().is_empty() && new.trim() != title().trim() {
             ctx.run(ChatCommand::Rename { title: new });
         }
+    };
+    let title_view = move || {
+        match renaming.get().is_some() {
+        true => view! {
+            <form class="grow row tight rename" on:submit=move |ev| { ev.prevent_default(); finish_rename(true); }>
+                <input
+                    class="grow"
+                    aria-label="Chat title"
+                    node_ref=title_box
+                    prop:value=renaming.get_untracked().unwrap_or_default()
+                    on:input=move |ev| renaming.set(Some(event_target_value(&ev)))
+                    on:keydown=move |ev| if ev.key() == "Escape" { finish_rename(false) }
+                />
+                <button type="submit" class="icon" title="Save the title"><Icon icon=Ic::Check /></button>
+                <button type="button" class="icon" title="Cancel" on:click=move |_| finish_rename(false)><Icon icon=Ic::Close /></button>
+            </form>
+        }
+        .into_any(),
+        false => view! {
+            <span class="chat-title grow row tight">
+                <strong class="clamp">{title}</strong>
+                <button class="icon" title="Rename this chat" on:click=move |_| renaming.set(Some(title()))>
+                    <Icon icon=Ic::Edit />
+                </button>
+            </span>
+        }
+        .into_any(),
+    }
     };
 
     // Messages, re-rendered individually when their revision changes.
@@ -166,7 +251,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
             <header class="chat-head">
                 <a class="icon" href="/" title="All chats"><Icon icon=Ic::Back /></a>
                 {move || view! { <Avatar name=title() url=avatar.get() /> }}
-                <button class="title-button grow clamp" title="Rename" on:click=rename>{title}</button>
+                {title_view}
                 <button
                     class="secondary small"
                     class:active=choosing_lore
@@ -219,6 +304,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 </div>
             </div>
             <Composer ctx />
+            {move || ctx.versions.get().map(|id| view! { <Versions id ctx /> })}
             {move || inspecting.get().then(|| view! {
                 <div class="inspector-panel">
                     <button class="icon close" title="Close" on:click=move |_| inspecting.set(false)><Icon icon=Ic::Close /></button>
@@ -283,10 +369,12 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         _ => None,
     };
     let name = message.author.name().to_owned();
-    let editing = RwSignal::new(None::<String>);
+    let editing = Memo::new(move |_| ctx.drafts.with(|d| d.contains_key(&id)));
     let swipe = message.current().clone();
     let (active, count, rev) = (message.active, message.swipes.len(), message.rev);
     let navigate = StoredValue::new(use_navigate());
+    let is_first =
+        move || ctx.view.chat.with(|c| c.as_ref().and_then(|c| c.messages.first()).map(|m| m.id)) == Some(id);
 
     // While a swipe or continue is being written into this message, show it.
     let live = move || ctx.view.generation.get().filter(|g| g.target == Some(id));
@@ -299,25 +387,23 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         }
         .into_any(),
         Some(g) => markdown(&format!("{}{}", base_text, g.text)).into_any(),
-        None => match editing.get() {
-            Some(_) => view! { <Editor id swipe=active rev editing ctx /> }.into_any(),
-            None => view! {
-                {reasoning_block(swipe.reasoning.clone(), false)}
-                {markdown(&swipe.text)}
-            }
-            .into_any(),
-        },
+        None if editing.get() => view! { <Editor id swipe=active rev ctx /> }.into_any(),
+        None => view! {
+            {reasoning_block(swipe.reasoning.clone(), false)}
+            {markdown(&swipe.text)}
+        }
+        .into_any(),
     }
     };
 
     let text_for_edit = message.text().to_owned();
-    let start_edit = move |_| editing.set(Some(text_for_edit.clone()));
-    let delete = move |_| {
-        if confirm("Delete this message?") {
-            ctx.run(ChatCommand::DeleteMessage { message_id: id });
-        }
+    let start_edit = move |_| {
+        let text = text_for_edit.clone();
+        ctx.drafts.update(|d| {
+            d.insert(id, text);
+        })
     };
-    let branch = move |_| {
+    let branch = move || {
         let error = ctx.error;
         let chat_id = ctx.view.id;
         let navigate = navigate.get_value();
@@ -328,39 +414,154 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             }
         });
     };
+    let menu = move || {
+        let mut items = vec![
+            MenuItem::new("Versions…", Ic::Document, move || ctx.versions.set(Some(id)))
+                .disabled_if(count == 1, "This message has only one version"),
+            MenuItem::new("Branch from here", Ic::Branch, branch),
+        ];
+        if count > 1 {
+            items.push(
+                MenuItem::new("Delete this version", Ic::Trash, move || {
+                    if confirm("Delete the version shown? The others stay.") {
+                        ctx.run(ChatCommand::DeleteSwipe { message_id: id, swipe: active });
+                    }
+                })
+                .danger(),
+            );
+        }
+        items.push(
+            MenuItem::new("Delete message", Ic::Trash, move || {
+                let question = if count > 1 {
+                    format!("Delete this message, with all {count} of its versions?")
+                } else {
+                    "Delete this message?".to_owned()
+                };
+                if confirm(&question) {
+                    ctx.run(ChatCommand::DeleteMessage { message_id: id });
+                }
+            })
+            .danger(),
+        );
+        items
+    };
+
     let generating = move || ctx.view.generation.with(Option::is_some);
-    let prev = move |_| ctx.run(ChatCommand::SelectSwipe { message_id: id, swipe: active - 1 });
-    let next = move |_| {
-        if active + 1 < count {
-            ctx.run(ChatCommand::SelectSwipe { message_id: id, swipe: active + 1 });
-        } else {
-            ctx.run(ChatCommand::Regenerate);
-        }
-    };
+    // Versions: only on the last message, which is the one replies swipe.
     let swipes = move || {
-        (is_character && (count > 1 || is_last.get())).then(|| {
-        view! {
-            <div class="swipes">
-                <button class="icon" title="Previous version" disabled=move || active == 0 || generating() on:click=prev>
-                    <Icon icon=Ic::Back />
-                </button>
-                <span class="muted small">{format!("{}/{}", active + 1, count)}</span>
-                <button
-                    class="icon"
-                    title=if active + 1 < count { "Next version" } else { "Write another version" }
-                    disabled=move || generating() || (active + 1 >= count && !is_last.get())
-                    on:click=next
-                >
-                    <Icon icon=Ic::Forward />
-                </button>
-            </div>
-        }
-    })
+        (is_last.get() && !editing.get() && (is_character || count > 1)).then(|| {
+            view! {
+                <div class="swipes">
+                    <button class="icon" title="Previous version" disabled=move || active == 0 || generating()
+                        on:click=move |_| ctx.run(ChatCommand::SelectSwipe { message_id: id, swipe: active - 1 })>
+                        <Icon icon=Ic::Back />
+                    </button>
+                    <button class="swipe-count" title="All versions" disabled=count == 1
+                        on:click=move |_| ctx.versions.set(Some(id))>
+                        {format!("{}/{}", active + 1, count)}
+                    </button>
+                    <button class="icon" title="Next version" disabled={move || active + 1 >= count || generating()}
+                        on:click=move |_| ctx.run(ChatCommand::SelectSwipe { message_id: id, swipe: active + 1 })>
+                        <Icon icon=Ic::Forward />
+                    </button>
+                    {is_character.then(|| view! {
+                        <button class="icon" title="Write another version" disabled=generating
+                            on:click=move |_| ctx.run(ChatCommand::Regenerate)>
+                            <Icon icon=Ic::Sparkle />
+                        </button>
+                    })}
+                </div>
+            }
+        })
     };
-    let time_title = swipe.gen_info.as_ref().map(|g| format!("{} · {}", g.connection, g.model));
+    let created = swipe.created_at;
+    let time_title = match &swipe.gen_info {
+        Some(g) => format!("{} · {} · {}", when(created), g.connection, g.model),
+        None => when(created),
+    };
+
+    // Who it's from, while editing: the character, then the persona you're
+    // using, then your other personas.
+    let author_items = Signal::derive(move || {
+        let mut items = vec![Pick {
+            key: "character".into(),
+            title: ctx.character_name(),
+            detail: Some("the character".into()),
+            lead: Some(Lead::Avatar { name: ctx.character_name(), url: ctx.avatar.get() }),
+        }];
+        let current = ctx.persona().map(|p| p.id);
+        let mut personas = ctx.settings.with(|s| s.as_ref().map(|s| s.personas.clone()).unwrap_or_default());
+        personas.sort_by_key(|p| Some(p.id) != current);
+        items.extend(personas.into_iter().map(|p| Pick {
+            key: p.id.to_string(),
+            title: p.name.clone(),
+            detail: Some(if Some(p.id) == current { "you, here".to_owned() } else { "you".to_owned() }),
+            lead: Some(Lead::Avatar { name: p.name.clone(), url: api::persona_avatar_url(&p) }),
+        }));
+        items
+    });
+    let author_key =
+        if is_character { Some("character".to_owned()) } else { persona_id.map(|p| p.to_string()) };
+    let set_author = move |key: String| {
+        let author = if key == "character" {
+            AuthorChoice::Character
+        } else if let Ok(id) = Uuid::parse_str(&key) {
+            AuthorChoice::Persona { id }
+        } else {
+            return;
+        };
+        ctx.run(ChatCommand::SetAuthor { message_id: id, author });
+    };
+    let header = {
+        let name = name.clone();
+        move || {
+            if editing.get() {
+                let author_key = author_key.clone();
+                view! {
+                    <Choose
+                        class="plain"
+                        label="Author"
+                        title="Who this message is from"
+                        search="Search"
+                        none="Who is it from?"
+                        items=author_items
+                        current=Signal::derive(move || author_key.clone())
+                        on_pick=set_author
+                    />
+                    <span class="actions editing">
+                        <button class="icon" title="Add a message above, from the same author"
+                            on:click=move |_| ctx.run(ChatCommand::InsertBefore { before: id })>
+                            <Icon icon=Ic::InsertAbove />
+                        </button>
+                        <button class="icon" title="Move up" disabled=is_first
+                            on:click=move |_| ctx.run(ChatCommand::MoveMessage { message_id: id, up: true })>
+                            <Icon icon=Ic::Up />
+                        </button>
+                        <button class="icon" title="Move down" disabled=move || is_last.get()
+                            on:click=move |_| ctx.run(ChatCommand::MoveMessage { message_id: id, up: false })>
+                            <Icon icon=Ic::Down />
+                        </button>
+                        <button class="secondary small" on:click=move |_| ctx.cancel_edit(id)>"Cancel"</button>
+                        <button class="small" on:click=move |_| ctx.save_edit(id, active, rev)>"Save"</button>
+                    </span>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <span class="name">{name.clone()}</span>
+                    <span class="muted small nowrap" title=time_title.clone()>{move || ago(created)}</span>
+                    <span class="actions">
+                        <button class="icon" title="Edit" on:click=start_edit.clone()><Icon icon=Ic::Edit /></button>
+                        <Menu items=menu title="More for this message" />
+                    </span>
+                }
+                .into_any()
+            }
+        }
+    };
 
     view! {
-        <article class="msg" class:char=is_character class:user=!is_character data-msg=id.to_string()>
+        <article class="msg" class:char=is_character class:user=!is_character class:editing=editing data-msg=id.to_string()>
             {
                 let name = name.clone();
                 move || {
@@ -376,15 +577,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                 }
             }
             <div class="body">
-                <header>
-                    <span class="name">{name}</span>
-                    <span class="muted small" title=time_title>{ago(swipe.created_at)}</span>
-                    <span class="actions">
-                        <button class="icon" title="Edit" on:click=start_edit><Icon icon=Ic::Edit /></button>
-                        <button class="icon" title="Branch from here" on:click=branch><Icon icon=Ic::Branch /></button>
-                        <button class="icon" title="Delete" on:click=delete><Icon icon=Ic::Trash /></button>
-                    </span>
-                </header>
+                <header>{header}</header>
                 {body}
                 {swipes}
             </div>
@@ -392,22 +585,11 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     }
 }
 
+/// A message's text, while it's edited. Save and Cancel are in the
+/// message's header.
 #[component]
-fn Editor(id: Uuid, swipe: usize, rev: u64, editing: RwSignal<Option<String>>, ctx: Ctx) -> impl IntoView {
-    let text = RwSignal::new(editing.get_untracked().unwrap_or_default());
-    let save = move |()| {
-        let error = ctx.error;
-        ctx.socket.command(
-            ctx.view.id,
-            ChatCommand::Edit { message_id: id, swipe, text: text.get_untracked(), expected_rev: rev },
-            move |r| match r {
-                Ok(()) => {
-                    let _ = editing.try_set(None);
-                }
-                Err(e) => error.set(Some(e)),
-            },
-        );
-    };
+fn Editor(id: Uuid, swipe: usize, rev: u64, ctx: Ctx) -> impl IntoView {
+    let text = RwSignal::new(ctx.drafts.with_untracked(|d| d.get(&id).cloned()).unwrap_or_default());
     // Sized to the text (up to most of the screen, then it scrolls inside),
     // growing as you type; focused and scrolled into view when it opens.
     let area = NodeRef::<html::Textarea>::new();
@@ -425,33 +607,99 @@ fn Editor(id: Uuid, swipe: usize, rev: u64, editing: RwSignal<Option<String>>, c
         el.scroll_into_view_with_scroll_into_view_options(&options);
     });
     let on_keydown = move |ev: leptos::ev::KeyboardEvent| match ev.key().as_str() {
-        "Escape" => editing.set(None),
+        "Escape" => ctx.cancel_edit(id),
         "Enter" if ev.ctrl_key() || ev.meta_key() => {
             ev.prevent_default();
-            save(());
+            ctx.save_edit(id, swipe, rev);
         }
         _ => {}
     };
     view! {
-        <div class="stack">
+        <div class="stack tight">
             <textarea
                 class="edit"
+                aria-label="Message text"
                 node_ref=area
                 rows=3
                 bind:value=text
-                on:input=move |_| {
+                on:input=move |ev| {
+                    let value = event_target_value(&ev);
+                    ctx.drafts.update_untracked(|d| {
+                        d.insert(id, value);
+                    });
                     if let Some(el) = area.get_untracked() {
                         fit_textarea(&el);
                     }
                 }
                 on:keydown=on_keydown
             ></textarea>
-            <div class="row">
-                <button on:click=move |_| save(())>"Save"</button>
-                <button class="secondary" on:click=move |_| editing.set(None)>"Cancel"</button>
-                <span class="hint">"Ctrl+Enter saves, Esc cancels"</span>
-            </div>
+            <span class="hint">"Ctrl+Enter saves, Esc cancels"</span>
         </div>
+    }
+}
+
+/// Every version (swipe) of a message: to read, reorder, show or delete.
+#[component]
+fn Versions(id: Uuid, ctx: Ctx) -> impl IntoView {
+    let message = Memo::new(move |_| ctx.view.chat.with(|c| c.as_ref().and_then(|c| c.message(id).cloned())));
+    // Gone (deleted elsewhere): close.
+    Effect::new(move |_| {
+        if message.with(Option::is_none) {
+            ctx.versions.set(None);
+        }
+    });
+    let close = move || ctx.versions.set(None);
+    let rows = move || {
+        let Some(m) = message.get() else { return ().into_any() };
+        let count = m.swipes.len();
+        m.swipes
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let shown = i == m.active;
+                view! {
+                    <li class="version" class:shown=shown>
+                        <div class="version-head">
+                            <span class="version-title">
+                                <strong>{format!("Version {}", i + 1)}</strong>
+                                {shown.then(|| view! { <span class="tag">"shown"</span> })}
+                                <span class="muted small" title=when(s.created_at)>{move || ago(s.created_at)}</span>
+                            </span>
+                            <span class="version-actions">
+                            <button class="icon" title="Show this version" disabled=shown
+                                on:click=move |_| ctx.run(ChatCommand::SelectSwipe { message_id: id, swipe: i })>
+                                <Icon icon=Ic::Check />
+                            </button>
+                            <button class="icon" title="Move up" disabled=i == 0
+                                on:click=move |_| ctx.run(ChatCommand::MoveSwipe { message_id: id, from: i, to: i - 1 })>
+                                <Icon icon=Ic::Up />
+                            </button>
+                            <button class="icon" title="Move down" disabled=i + 1 == count
+                                on:click=move |_| ctx.run(ChatCommand::MoveSwipe { message_id: id, from: i, to: i + 1 })>
+                                <Icon icon=Ic::Down />
+                            </button>
+                            <button class="icon" title="Delete this version" disabled=count == 1
+                                on:click=move |_| if confirm("Delete this version?") {
+                                    ctx.run(ChatCommand::DeleteSwipe { message_id: id, swipe: i });
+                                }>
+                                <Icon icon=Ic::Trash />
+                            </button>
+                            </span>
+                        </div>
+                        // Roughly past the height it's cut to: fade it out.
+                        <div class="version-text" class:long={s.text.len() > 420 || s.text.lines().count() > 6}>
+                            {markdown(&s.text)}
+                        </div>
+                    </li>
+                }
+            })
+            .collect_view()
+            .into_any()
+    };
+    view! {
+        <Modal title="Versions" class="wide" on_close=close>
+            <ul class="versions">{rows}</ul>
+        </Modal>
     }
 }
 
@@ -473,18 +721,12 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         }
     });
     let personas = move || ctx.settings.with(|s| s.as_ref().map(|s| s.personas.clone()).unwrap_or_default());
-    let playing = move || {
-        let chosen = view.chat.with(|c| c.as_ref().and_then(|c| c.header.persona_id));
-        ctx.settings.with(|s| s.as_ref().and_then(|s| s.persona(chosen)).map(|p| p.id))
-    };
+    let playing = move || ctx.persona().map(|p| p.id);
     // Who you write as: the persona's picture beside the box, its name above
     // (a menu to switch, when you have more than one).
     let me = expect_context::<UserInfo>();
     let username = StoredValue::new(me.username.clone());
-    let current = move || {
-        let chosen = view.chat.with(|c| c.as_ref().and_then(|c| c.header.persona_id));
-        ctx.settings.with(|s| s.as_ref().and_then(|s| s.persona(chosen)).cloned())
-    };
+    let current = move || ctx.persona();
     let display = move |p: &Persona| {
         if p.name.trim().is_empty() { username.get_value() } else { p.name.clone() }
     };
@@ -529,7 +771,8 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         .into_any()
     };
 
-    let send = move || {
+    // Send asks for a reply; post only adds your message (even an empty one).
+    let send_as = move |reply: bool| {
         if generating() {
             return;
         }
@@ -537,7 +780,12 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         text.set(String::new());
         let error = ctx.error;
         error.set(None);
-        ctx.socket.command(view.id, ChatCommand::Send { text: message.clone() }, move |r| {
+        let command = if reply {
+            ChatCommand::Send { text: message.clone() }
+        } else {
+            ChatCommand::Post { text: message.clone() }
+        };
+        ctx.socket.command(view.id, command, move |r| {
             if let Err(e) = r {
                 // Give the text back so it isn't lost.
                 if text.get_untracked().is_empty() {
@@ -549,12 +797,12 @@ fn Composer(ctx: Ctx) -> impl IntoView {
     };
     let on_submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        send();
+        send_as(true);
     };
     let on_keydown = move |ev: leptos::ev::KeyboardEvent| {
         if ev.key() == "Enter" && !ev.shift_key() && !ev.is_composing() && !coarse_pointer() {
             ev.prevent_default();
-            send();
+            send_as(true);
         }
     };
 
@@ -565,6 +813,16 @@ fn Composer(ctx: Ctx) -> impl IntoView {
             <div class="row tools">
                 {persona_picker}
                 <span class="grow"></span>
+                <button
+                    class="secondary small"
+                    disabled=generating
+                    on:click=move |_| send_as(false)
+                    title="Post: add your message without asking for a reply (it can be empty)"
+                    aria-label="Post"
+                >
+                    <Icon icon=Ic::Post />
+                    <span class="label">"Post"</span>
+                </button>
                 <button
                     class="secondary small"
                     disabled=generating

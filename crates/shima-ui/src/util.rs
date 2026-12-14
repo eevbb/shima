@@ -3,9 +3,42 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-/// "just now", "5 min ago", "3 h ago", "2 days ago", or a date.
+thread_local! {
+    static CLOCK: std::cell::OnceCell<ArcRwSignal<f64>> = const { std::cell::OnceCell::new() };
+}
+
+/// The time now (ms), ticking every 20 seconds: read inside a reactive
+/// closure, it keeps "5 min ago" and the like up to date. Reference-counted,
+/// not owned by whichever component first asked for it (which would dispose
+/// of it when it goes).
+pub fn clock() -> ArcRwSignal<f64> {
+    CLOCK.with(|c| {
+        c.get_or_init(|| {
+            let now = ArcRwSignal::new(js_sys::Date::now());
+            let ticking = now.clone();
+            let tick =
+                wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || ticking.set(js_sys::Date::now()));
+            let _ = window().set_interval_with_callback_and_timeout_and_arguments_0(
+                tick.as_ref().unchecked_ref(),
+                20_000,
+            );
+            tick.forget();
+            now
+        })
+        .clone()
+    })
+}
+
+/// A date and time, for tooltips.
+pub fn when(ms: u64) -> String {
+    let date = js_sys::Date::new(&(ms as f64).into());
+    date.to_locale_string("default", &js_sys::Object::new()).into()
+}
+
+/// "just now", "5 min ago", "3 h ago", "2 days ago", or a date. Live (see
+/// [`clock`]) when read in a reactive closure.
 pub fn ago(ms: u64) -> String {
-    let now = js_sys::Date::now();
+    let now = clock().get();
     let secs = ((now - ms as f64) / 1000.0).max(0.0) as u64;
     match secs {
         0..60 => "just now".into(),

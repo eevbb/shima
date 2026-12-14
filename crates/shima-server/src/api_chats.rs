@@ -1,7 +1,8 @@
 //! `/api/chats`: list, create, branch and delete chats. Everything that
 //! happens inside a chat goes over the WebSocket instead.
 
-use axum::extract::{Path, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -21,6 +22,7 @@ use crate::state::AppState;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list).post(create))
+        .route("/import", post(import).layer(DefaultBodyLimit::max(64 * 1024 * 1024)))
         .route("/{id}", delete(remove))
         .route("/{id}/branch", post(branch))
         .route("/{id}/prompt", post(preview))
@@ -55,6 +57,27 @@ async fn create(
     Json(new): Json<NewChat>,
 ) -> ApiResult<Json<ChatSummary>> {
     let summary = state.chats.create(&state, &user, new.character_id, new.title).await?;
+    state.notify(Resource::Chats);
+    Ok(Json(summary))
+}
+
+#[derive(serde::Deserialize)]
+struct ImportQuery {
+    filename: Option<String>,
+    /// The chat's character; without it, the one named in the file.
+    character_id: Option<Uuid>,
+}
+
+/// The body is a SillyTavern chat (`.jsonl`).
+async fn import(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<ImportQuery>,
+    body: Bytes,
+) -> ApiResult<Json<ChatSummary>> {
+    let text = std::str::from_utf8(&body).map_err(|_| ApiErr::bad_request("the file isn't text"))?;
+    let summary =
+        state.chats.import(&state, &user, text, query.character_id, query.filename.as_deref()).await?;
     state.notify(Resource::Chats);
     Ok(Json(summary))
 }

@@ -122,6 +122,11 @@ pub async fn write_secret_json<T: Serialize>(path: &Path, value: &T) -> anyhow::
     tokio::task::spawn_blocking(move || write_atomic_impl(&path, &bytes, true)).await?
 }
 
+/// [`write_secret_json`], blocking (for startup).
+pub fn write_secret_json_sync<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
+    write_atomic_impl(path, &serde_json::to_vec_pretty(value)?, true)
+}
+
 /// Read a JSON file, returning `T::default()` if it doesn't exist yet.
 pub fn read_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> anyhow::Result<T> {
     match std::fs::read(path) {

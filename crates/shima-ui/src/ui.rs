@@ -40,6 +40,18 @@ pub enum Ic {
     UserCircle,
     /// An AI connection.
     Plug,
+    /// A key in the keyring.
+    Key,
+    Eye,
+    EyeOff,
+    /// A menu of more actions.
+    More,
+    /// Post a message without a reply.
+    Post,
+    /// Add a message above this one.
+    InsertAbove,
+    /// A new swipe.
+    Sparkle,
 }
 
 impl Ic {
@@ -68,6 +80,15 @@ impl Ic {
             Ic::Plus => "M12 5v14M5 12h14",
             Ic::Chevron => "M6 9l6 6 6-6",
             Ic::Plug => "M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z",
+            Ic::Key => "M15.5 7.5l3 3L22 7l-3-3M21 2l-9.6 9.6M7.5 21a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11z",
+            Ic::Eye => "M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+            Ic::EyeOff => {
+                "M9.9 9.9a3 3 0 1 0 4.2 4.2M10.7 5.1A10.4 10.4 0 0 1 12 5c7 0 10 7 10 7a13.2 13.2 0 0 1-1.7 2.7M6.6 6.6A13.5 13.5 0 0 0 2 12s3 7 10 7a9.7 9.7 0 0 0 5.4-1.6M2 2l20 20"
+            }
+            Ic::More => "M12 12h.01M19 12h.01M5 12h.01",
+            Ic::Post => "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM12 7v6M9 10h6",
+            Ic::InsertAbove => "M12 3v7M8.5 6.5h7M4 14h16M4 19h16",
+            Ic::Sparkle => "M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2zM19 3v4M21 5h-4",
             Ic::Document => {
                 "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8"
             }
@@ -86,7 +107,11 @@ impl Ic {
 
 #[component]
 pub fn Icon(icon: Ic) -> impl IntoView {
-    let width = if icon == Ic::Grip { "3" } else { "2" };
+    let width = match icon {
+        Ic::Grip => "3",
+        Ic::More => "3.5",
+        _ => "2",
+    };
     view! {
         <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width=width
             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -187,12 +212,20 @@ pub fn Hint(text: &'static str) -> impl IntoView {
 }
 
 /// A centered dialog over a dimmed page. Closes on the ✕, a click outside, or Escape.
+///
+/// It's put at the end of the page (a portal), whatever opens it: inside a
+/// heading or a label it would take on their font, and clicks in it would
+/// reach them.
 #[component]
 pub fn Modal(
     #[prop(into)] title: String,
     on_close: impl Fn() + Copy + Send + Sync + 'static,
-    children: Children,
+    /// Extra classes for the dialog, e.g. `wide`.
+    #[prop(optional)]
+    class: &'static str,
+    children: ChildrenFn,
 ) -> impl IntoView {
+    let title = StoredValue::new(title);
     let handle = window_event_listener(leptos::ev::keydown, move |ev| {
         if ev.key() == "Escape" {
             on_close();
@@ -200,17 +233,19 @@ pub fn Modal(
     });
     on_cleanup(move || handle.remove());
     view! {
-        <div class="modal-backdrop" on:click=move |_| on_close()>
-            <div class="modal card" role="dialog" aria-modal="true" on:click=|ev| ev.stop_propagation()>
-                <div class="row">
-                    <h2 class="grow">{title}</h2>
-                    <button type="button" class="icon" title="Close" on:click=move |_| on_close()>
-                        <Icon icon=Ic::Close />
-                    </button>
+        <leptos::portal::Portal>
+            <div class="modal-backdrop" on:click=move |_| on_close()>
+                <div class=format!("modal card {class}") role="dialog" aria-modal="true" aria-label=title.get_value() on:click=|ev| ev.stop_propagation()>
+                    <div class="row">
+                        <h2 class="grow">{title.get_value()}</h2>
+                        <button type="button" class="icon" title="Close" on:click=move |_| on_close()>
+                            <Icon icon=Ic::Close />
+                        </button>
+                    </div>
+                    <div class="modal-body stack">{children()}</div>
                 </div>
-                <div class="modal-body stack">{children()}</div>
             </div>
-        </div>
+        </leptos::portal::Portal>
     }
 }
 
@@ -486,6 +521,196 @@ fn lead_view(lead: Option<Lead>) -> Option<AnyView> {
             view! { <span class="lead"><crate::chats::Avatar name url /></span> }.into_any()
         }
     })
+}
+
+/// One action in a [`Menu`].
+#[derive(Clone)]
+pub struct MenuItem {
+    pub label: String,
+    pub icon: Ic,
+    pub danger: bool,
+    /// Shown greyed out, with this reason as its tooltip.
+    pub disabled: Option<&'static str>,
+    pub action: Callback<()>,
+}
+
+impl MenuItem {
+    pub fn new(label: impl Into<String>, icon: Ic, action: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            label: label.into(),
+            icon,
+            danger: false,
+            disabled: None,
+            action: Callback::new(move |()| action()),
+        }
+    }
+
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub fn disabled_if(mut self, cond: bool, why: &'static str) -> Self {
+        if cond {
+            self.disabled = Some(why);
+        }
+        self
+    }
+}
+
+/// A "more actions" button that opens a list of actions under it. The list
+/// is fixed-position, so scrolling areas can't cut it off; it closes on a
+/// pick, a click elsewhere, Escape, or scrolling.
+#[component]
+pub fn Menu(
+    /// The items, worked out when the menu opens.
+    items: impl Fn() -> Vec<MenuItem> + Send + Sync + 'static,
+    #[prop(default = "More")] title: &'static str,
+) -> impl IntoView {
+    let open = RwSignal::new(None::<(f64, f64, bool)>);
+    let button = NodeRef::<html::Button>::new();
+    let list = NodeRef::<html::Ul>::new();
+    let items = StoredValue::new(items);
+    let toggle = move |_| {
+        if open.get_untracked().is_some() {
+            open.set(None);
+            return;
+        }
+        let Some(b) = button.get_untracked() else { return };
+        let r = b.get_bounding_client_rect();
+        let vh = window().inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(800.0);
+        let vw = window().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(800.0);
+        // Under the button, its right edge on the button's; above if there's no room.
+        let below = vh - r.bottom() >= 220.0 || vh - r.bottom() >= r.top();
+        let y = if below { r.bottom() + 4.0 } else { vh - r.top() + 4.0 };
+        open.set(Some(((vw - r.right()).max(4.0), y, below)));
+    };
+    let close = move || open.set(None);
+    let keydown = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && open.get_untracked().is_some() {
+            open.set(None);
+            if let Some(b) = button.get_untracked() {
+                let _ = b.focus();
+            }
+        }
+    });
+    let pointer = window_event_listener(leptos::ev::pointerdown, move |ev| {
+        if open.get_untracked().is_none() {
+            return;
+        }
+        let target = ev.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+        let inside =
+            |el: Option<web_sys::Element>| el.zip(target.as_ref()).is_some_and(|(e, t)| e.contains(Some(t)));
+        if !inside(button.get_untracked().map(Into::into)) && !inside(list.get_untracked().map(Into::into)) {
+            open.set(None);
+        }
+    });
+    let scroll =
+        wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            // Scrolling the list itself is fine.
+            let in_list = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::Node>().ok())
+                .zip(list.get_untracked())
+                .is_some_and(|(t, l)| l.contains(Some(&t)));
+            if !in_list && open.get_untracked().is_some() {
+                open.set(None);
+            }
+        });
+    let options = web_sys::AddEventListenerOptions::new();
+    options.set_capture(true);
+    let _ = document().add_event_listener_with_callback_and_add_event_listener_options(
+        "scroll",
+        scroll.as_ref().unchecked_ref(),
+        &options,
+    );
+    let scroll = StoredValue::new_local(scroll);
+    on_cleanup(move || {
+        keydown.remove();
+        pointer.remove();
+        scroll.with_value(|s| {
+            let _ = document().remove_event_listener_with_callback_and_bool(
+                "scroll",
+                s.as_ref().unchecked_ref(),
+                true,
+            );
+        });
+    });
+    view! {
+        <button
+            type="button"
+            class="icon"
+            title=title
+            aria-label=title
+            aria-haspopup="menu"
+            aria-expanded=move || open.get().is_some().to_string()
+            node_ref=button
+            on:click=toggle
+        >
+            <Icon icon=Ic::More />
+        </button>
+        {move || open.get().map(|(right, y, below)| {
+            let style = if below { format!("right: {right}px; top: {y}px") } else { format!("right: {right}px; bottom: {y}px") };
+            view! {
+                <leptos::portal::Portal>
+                    <ul class="action-menu" role="menu" node_ref=list style=style.clone()>
+                        {items.with_value(|f| f()).into_iter().map(|item| {
+                            let action = item.action;
+                            view! {
+                                <li role="none">
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        class:danger=item.danger
+                                        disabled=item.disabled.is_some()
+                                        title=item.disabled
+                                        on:click=move |_| { close(); action.run(()); }
+                                    >
+                                        <Icon icon=item.icon />
+                                        <span>{item.label.clone()}</span>
+                                    </button>
+                                </li>
+                            }
+                        }).collect_view()}
+                    </ul>
+                </leptos::portal::Portal>
+            }
+        })}
+    }
+}
+
+/// A password-style box for a secret, with an eye button to show what's
+/// been typed.
+#[component]
+pub fn SecretInput(
+    value: RwSignal<String>,
+    #[prop(optional, into)] placeholder: Signal<String>,
+    #[prop(optional)] label: &'static str,
+) -> impl IntoView {
+    let shown = RwSignal::new(false);
+    view! {
+        <div class="secret-input">
+            <input
+                type=move || if shown.get() { "text" } else { "password" }
+                bind:value=value
+                placeholder=placeholder
+                aria-label=label
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                class="mono"
+            />
+            <button
+                type="button"
+                class="icon"
+                title=move || if shown.get() { "Hide" } else { "Show" }
+                aria-pressed=move || shown.get().to_string()
+                on:click=move |_| shown.update(|s| *s = !*s)
+            >
+                {move || view! { <Icon icon=if shown.get() { Ic::EyeOff } else { Ic::Eye } /> }}
+            </button>
+        </div>
+    }
 }
 
 /// A dropdown with a search box and the items matching it (fuzzy), opened
