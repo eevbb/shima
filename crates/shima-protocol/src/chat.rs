@@ -126,6 +126,28 @@ pub struct ChatHeader {
     pub persona_id: Option<Uuid>,
 }
 
+/// What a chat's next reply will be written with
+/// (`GET /api/chats/{id}/next-reply`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NextReply {
+    /// `None`: no connection is chosen (and there isn't just one).
+    pub connection_id: Option<Uuid>,
+    pub preset_id: Uuid,
+    pub preset_from: PresetSource,
+}
+
+/// Why a chat uses the preset it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresetSource {
+    /// The character's own choice (on its page).
+    Character,
+    /// The one chosen in Settings.
+    Settings,
+    /// None is chosen: the first by name.
+    First,
+}
+
 /// One change to a chat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]

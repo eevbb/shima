@@ -14,6 +14,7 @@ mod inspector;
 mod lorebooks;
 mod markdown;
 mod presets;
+mod reply_with;
 mod settings;
 mod socket;
 mod ui;

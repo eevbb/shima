@@ -6,7 +6,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use shima_protocol::chat::{BranchChat, ChatSummary, NewChat};
+use shima_protocol::chat::{BranchChat, ChatSummary, NewChat, NextReply};
 use shima_protocol::presets::{AssembledPrompt, PromptPreview};
 use shima_protocol::ws::Resource;
 use tokio::sync::oneshot;
@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
         .route("/{id}", delete(remove))
         .route("/{id}/branch", post(branch))
         .route("/{id}/prompt", post(preview))
+        .route("/{id}/next-reply", get(next_reply))
 }
 
 impl From<ChatError> for ApiErr {
@@ -113,6 +114,17 @@ async fn preview(
     state.chats.send(&state, id, msg).map_err(|_| ApiErr::new(StatusCode::NOT_FOUND, "no such chat"))?;
     let result = rx.await.map_err(|_| ApiErr::new(StatusCode::NOT_FOUND, "no such chat"))?;
     Ok(Json(result.map_err(ApiErr::bad_request)?))
+}
+
+/// What the chat's next reply will be written with.
+async fn next_reply(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<NextReply>> {
+    let chat = state.chats.summary(id).filter(|c| c.owner == user.id).ok_or(ChatError::NotFound)?;
+    let settings = state.settings.get(user.id).await;
+    Ok(Json(crate::chats::choice::next_reply(&state, &settings, chat.character_id).await))
 }
 
 async fn remove(

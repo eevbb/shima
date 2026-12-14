@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
         .route("/probe-models", post(probe_models))
         .route("/{id}", put(update).delete(remove))
         .route("/{id}/models", post(models))
+        .route("/{id}/model", put(set_model))
         .route("/{id}/test", post(test))
 }
 
@@ -124,6 +125,18 @@ async fn update(
 ) -> ApiResult<Json<ConnectionInfo>> {
     require_admin(&user)?;
     let info = state.connections.update(id, input).await?;
+    state.notify(Resource::Connections);
+    Ok(Json(info))
+}
+
+async fn set_model(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(model): Json<String>,
+) -> ApiResult<Json<ConnectionInfo>> {
+    require_admin(&user)?;
+    let info = state.connections.set_model(id, &model).await?;
     state.notify(Resource::Connections);
     Ok(Json(info))
 }

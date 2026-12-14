@@ -6,6 +6,7 @@
 //! while with nobody watching and nothing generating.
 
 pub mod actor;
+pub mod choice;
 pub mod log;
 
 use std::collections::HashMap;

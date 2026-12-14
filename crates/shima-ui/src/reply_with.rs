@@ -1,0 +1,199 @@
+//! What the chat's next reply will be written with (connection, model,
+//! preset), shown above the message box and switched there. Switching
+//! changes the setting that reply really uses: your connection, that
+//! connection's model, and the preset in Settings, or the character's own
+//! preset when it has one.
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use shima_protocol::UserInfo;
+use shima_protocol::chat::PresetSource;
+use shima_protocol::ws::Resource;
+use uuid::Uuid;
+
+use crate::api;
+use crate::socket::Socket;
+use crate::ui::{Choose, Ic, Icon, Lead, Pick};
+
+#[component]
+pub fn ReplyWith(
+    chat_id: Uuid,
+    #[prop(into)] character_id: Signal<Option<Uuid>>,
+    error: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let socket = expect_context::<Socket>();
+    let user = expect_context::<UserInfo>();
+    let next = LocalResource::new(move || {
+        socket.version(Resource::Settings);
+        socket.version(Resource::Characters);
+        socket.version(Resource::Presets);
+        socket.version(Resource::Connections);
+        api::next_reply(chat_id)
+    });
+    let next = Memo::new(move |_| next.get().and_then(Result::ok));
+    let connections = LocalResource::new(move || {
+        socket.version(Resource::Connections);
+        api::list_connections()
+    });
+    let connections = Memo::new(move |_| connections.get().and_then(Result::ok).unwrap_or_default());
+    let presets = LocalResource::new(move || {
+        socket.version(Resource::Presets);
+        api::list_presets()
+    });
+    let connection = Memo::new(move |_| {
+        let id = next.get()?.connection_id?;
+        connections.with(|list| list.iter().find(|c| c.id == id).cloned())
+    });
+
+    let fail = move |r: Result<(), String>| {
+        if let Err(e) = r {
+            error.set(Some(e));
+        }
+    };
+    let connection_items = Signal::derive(move || {
+        connections
+            .get()
+            .into_iter()
+            .map(|c| Pick {
+                key: c.id.to_string(),
+                title: c.name,
+                detail: Some(c.model).filter(|m| !m.is_empty()),
+                lead: Some(Lead::Icon(Ic::Plug)),
+            })
+            .collect::<Vec<_>>()
+    });
+    let pick_connection = move |key: String| {
+        let Ok(id) = Uuid::parse_str(&key) else { return };
+        spawn_local(
+            async move { fail(api::update_settings(|s| s.connection_id = Some(id)).await.map(drop)) },
+        );
+    };
+
+    // The provider's models, fetched when the list opens; until then, the
+    // current one.
+    let models = RwSignal::new(None::<Result<Vec<String>, String>>);
+    Effect::new(move |_| {
+        connection.track();
+        models.set(None);
+    });
+    let fetch_models = Callback::new(move |()| {
+        let Some(id) = connection.get_untracked().map(|c| c.id) else { return };
+        spawn_local(async move {
+            let list = api::connection_models(id).await.map(|l| l.into_iter().map(|m| m.id).collect());
+            models.set(Some(list));
+        });
+    });
+    let model_items = Signal::derive(move || {
+        let current = connection.get().map(|c| c.model).filter(|m| !m.is_empty());
+        let mut ids = match models.get() {
+            Some(Ok(list)) => list,
+            _ => Vec::new(),
+        };
+        if let Some(m) = &current
+            && !ids.contains(m)
+        {
+            ids.insert(0, m.clone());
+        }
+        ids.into_iter()
+            .map(|id| Pick { key: id.clone(), title: id, detail: None, lead: None })
+            .collect::<Vec<_>>()
+    });
+    let models_empty = Signal::derive(move || match models.get() {
+        None => "Loading models…".to_owned(),
+        Some(Err(e)) => format!("Couldn't list models: {e}"),
+        Some(Ok(_)) => "This server lists no models: set one on the connection.".to_owned(),
+    });
+    let pick_model = move |model: String| {
+        let Some(id) = connection.get_untracked().map(|c| c.id) else { return };
+        spawn_local(async move { fail(api::set_connection_model(id, &model).await.map(drop)) });
+    };
+
+    let preset_items = Signal::derive(move || {
+        presets
+            .get()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| Pick {
+                key: p.id.to_string(),
+                title: p.name,
+                detail: None,
+                lead: Some(Lead::Icon(Ic::Presets)),
+            })
+            .collect::<Vec<_>>()
+    });
+    let from_character =
+        move || next.with(|n| n.as_ref().is_some_and(|n| n.preset_from == PresetSource::Character));
+    // The character's preset, while it has one; otherwise the one in Settings.
+    let pick_preset = move |key: String| {
+        let Ok(id) = Uuid::parse_str(&key) else { return };
+        let character = character_id.get_untracked().filter(|_| from_character());
+        spawn_local(async move {
+            fail(match character {
+                Some(c) => set_character_preset(c, Some(id)).await,
+                None => api::update_settings(|s| s.preset_id = Some(id)).await.map(drop),
+            });
+        });
+    };
+    let use_settings_preset = move |_| {
+        let Some(c) = character_id.get_untracked() else { return };
+        spawn_local(async move { fail(set_character_preset(c, None).await) });
+    };
+
+    view! {
+        <div class="reply-with" aria-label="The next reply is written with">
+            <Choose
+                class="chip"
+                label="Connection"
+                search="Search connections"
+                none="No connection"
+                title="The connection replies are written with (your setting for every chat)"
+                items=connection_items
+                current=Signal::derive(move || connection.get().map(|c| c.id.to_string()))
+                on_pick=pick_connection
+                empty=Signal::derive(|| "No connections yet: add one in Settings.".to_owned())
+            />
+            {move || connection.get().map(|c| if user.is_admin {
+                view! {
+                    <Choose
+                        class="chip"
+                        label="Model"
+                        search="Search models"
+                        none="No model"
+                        title=format!("The model {} uses", c.name)
+                        items=model_items
+                        current=Signal::derive(move || connection.get().map(|c| c.model))
+                        on_pick=pick_model
+                        empty=models_empty
+                        on_open=fetch_models
+                    />
+                }.into_any()
+            } else {
+                view! { <span class="chip-text muted small">{c.model}</span> }.into_any()
+            })}
+            <span class="row tight">
+                <Choose
+                    class="chip"
+                    label="Preset"
+                    search="Search presets"
+                    none="Preset"
+                    title="The preset prompts are built with: the character's own if it has one, else the one in Settings"
+                    items=preset_items
+                    current=Signal::derive(move || next.get().map(|n| n.preset_id.to_string()))
+                    on_pick=pick_preset
+                />
+                {move || from_character().then(|| view! {
+                    <button class="icon small" title="Stop using this character's own preset: use the one in Settings" on:click=use_settings_preset>
+                        <Icon icon=Ic::Close />
+                    </button>
+                })}
+            </span>
+        </div>
+    }
+}
+
+async fn set_character_preset(character: Uuid, preset: Option<Uuid>) -> Result<(), String> {
+    let mut defaults = api::character(character).await?.defaults;
+    defaults.preset_id = preset;
+    api::set_character_defaults(character, &defaults).await.map(drop)
+}

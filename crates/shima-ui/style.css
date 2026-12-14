@@ -269,6 +269,15 @@ button.info:hover { color: var(--accent); }
 }
 .choose.plain .choose-button:hover, .choose.plain .choose-button[aria-expanded="true"] { border-color: var(--border); background: var(--panel-2); }
 .choose.plain .choose-button .clamp { max-width: 16em; }
+/* Chip: small and sized to its text, for a row of quick choices
+   (reply_with.rs). */
+.choose.chip { display: inline-flex; }
+.choose.chip .choose-button {
+  width: auto; min-height: var(--control-sm); padding: 0 var(--sp-2); gap: 6px;
+  font-size: 0.8rem; border-radius: 999px; background: var(--panel-2);
+}
+.choose.chip .choose-button .clamp { max-width: 14em; }
+.choose.chip .choose-button > .ico { width: 14px; height: 14px; }
 /* Fixed over the page; placed by script next to what opened it. */
 .search-pop {
   position: fixed; z-index: 60; max-height: 360px;
@@ -502,6 +511,8 @@ button.info:hover { color: var(--accent); }
   flex-shrink: 0; border-top: 1px solid var(--border); background: var(--panel);
   padding: var(--sp-2) var(--sp-3) max(10px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 6px;
 }
+.reply-with { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); min-width: 0; }
+.reply-with .chip-text { padding: 0 var(--sp-1); }
 .composer-wrap .tools { flex-wrap: wrap; row-gap: var(--sp-2); }
 /* On a phone, the reply actions are icons (their names are tooltips). */
 @media (max-width: 600px) {

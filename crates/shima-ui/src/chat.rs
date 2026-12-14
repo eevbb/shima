@@ -21,6 +21,7 @@ use crate::chats::{Avatar, character_avatar, chats_href};
 use crate::inspector::PromptInspector;
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker};
 use crate::markdown::to_html;
+use crate::reply_with::ReplyWith;
 use crate::socket::{ChatView, Socket};
 use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, Pick};
 use crate::util::{ago, coarse_pointer, confirm, fit_textarea, when};
@@ -701,6 +702,10 @@ fn SwipeList(id: Uuid, ctx: Ctx) -> impl IntoView {
                                 <strong>{format!("Swipe {}", i + 1)}</strong>
                                 {shown.then(|| view! { <span class="tag">"shown"</span> })}
                                 <span class="muted small" title=when(s.created_at)>{move || ago(s.created_at)}</span>
+                                // Which model wrote it: for comparing models across swipes.
+                                {s.gen_info.as_ref().map(|g| view! {
+                                    <span class="muted small swipe-model" title=format!("{} · {}", g.connection, g.model)>{g.model.clone()}</span>
+                                })}
                             </span>
                             <span class="swipe-actions">
                             <button class="icon" title="Show this swipe" disabled=shown
@@ -858,6 +863,11 @@ fn Composer(ctx: Ctx) -> impl IntoView {
     view! {
         <div class="composer-wrap">
             {move || ctx.error.get().map(|e| view! { <p class="error small">{e}</p> })}
+            <ReplyWith
+                chat_id=view.id
+                character_id=Signal::derive(move || view.chat.with(|c| c.as_ref().and_then(|c| c.header.character_id)))
+                error=ctx.error
+            />
             {move || view.failure.get().map(|e| view! { <p class="error small">{format!("The reply failed: {e}")}</p> })}
             // Laid out like a posted message: the picture at the top left, then
             // who it's from (and the reply actions), then the text.

@@ -9,7 +9,7 @@ use shima_core::lorebook::Lorebook;
 use shima_protocol::UserInfo;
 use shima_protocol::auth::{ApiError, AuthStatus, Credentials};
 use shima_protocol::characters::{CharacterDefaults, CharacterDetail, CharacterFields, CharacterSummary};
-use shima_protocol::chat::{BranchChat, ChatSummary, NewChat};
+use shima_protocol::chat::{BranchChat, ChatSummary, NewChat, NextReply};
 use shima_protocol::connections::{
     ConnectionInfo, ConnectionInput, KeyInfo, KeyInput, ModelInfo, ProbeModels, TestResult,
 };
@@ -195,6 +195,22 @@ pub async fn update_key(id: Uuid, input: &KeyInput) -> Result<KeyInfo, String> {
 
 pub async fn delete_key(id: Uuid) -> Result<(), String> {
     delete(&format!("/api/keys/{id}")).await
+}
+
+/// The models a saved connection's provider lists.
+pub async fn connection_models(id: Uuid) -> Result<Vec<ModelInfo>, String> {
+    let req = Request::post(&format!("/api/connections/{id}/models"));
+    decode(req.send().await.map_err(network_error)?).await
+}
+
+/// Switch a connection's model (nothing else about it changes).
+pub async fn set_connection_model(id: Uuid, model: &str) -> Result<ConnectionInfo, String> {
+    put_json(&format!("/api/connections/{id}/model"), &model).await
+}
+
+/// What a chat's next reply will be written with.
+pub async fn next_reply(chat: Uuid) -> Result<NextReply, String> {
+    get_json(&format!("/api/chats/{chat}/next-reply")).await
 }
 
 pub async fn probe_models(probe: &ProbeModels) -> Result<Vec<ModelInfo>, String> {

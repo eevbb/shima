@@ -435,6 +435,9 @@ pub fn Choose(
     #[prop(optional)]
     class: &'static str,
     #[prop(optional, into)] title: Option<String>,
+    /// Called when the list opens (e.g. to fetch the items).
+    #[prop(optional)]
+    on_open: Option<Callback<()>>,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let root = NodeRef::<html::Div>::new();
@@ -460,7 +463,12 @@ pub fn Choose(
                 title=title
                 aria-haspopup="listbox"
                 aria-expanded=move || open.get().to_string()
-                on:click=move |_| open.update(|o| *o = !*o)
+                on:click=move |_| {
+                    open.update(|o| *o = !*o);
+                    if open.get_untracked() && let Some(cb) = on_open {
+                        cb.run(());
+                    }
+                }
             >
                 {move || match chosen.get() {
                     Some(p) => view! {

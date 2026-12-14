@@ -549,10 +549,7 @@ impl Actor {
         let defaults = state.characters.defaults(character_id).await;
         let preset = match preset {
             Some(p) => Arc::new(p),
-            None => match defaults.preset_id {
-                Some(id) if let Some(p) = state.presets.get(id).await => p,
-                _ => state.presets.resolve(settings.preset_id).await,
-            },
+            None => super::choice::preset(state, &settings, Some(character_id)).await.0,
         };
 
         // Ties in the lorebook budget go to the earlier book.
@@ -590,12 +587,8 @@ impl Actor {
         let state = &self.state;
         let settings = state.settings.get(user.id).await;
         let connections = state.connections.list().await;
-        let connection = match settings.connection_id {
-            Some(id) => connections.iter().find(|c| c.id == id),
-            None if connections.len() == 1 => connections.first(),
-            None => None,
-        }
-        .ok_or("Choose a connection in Settings first.")?;
+        let connection = super::choice::connection(&settings, &connections)
+            .ok_or("Choose a connection in Settings first.")?;
         let (endpoint, model) = state.connections.endpoint(connection.id).await.map_err(|e| e.to_string())?;
         if model.is_empty() {
             return Err(format!("Choose a model for the connection \"{}\" first.", connection.name));

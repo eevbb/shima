@@ -312,7 +312,10 @@ class Session:
         self.errors = []
         self.page.on("console", lambda m: m.type == "error" and self.errors.append(f"console: {m.text}"))
         self.page.on("pageerror", lambda e: self.errors.append(f"exception: {e}"))
-        self.page.on("requestfailed", lambda r: self.errors.append(f"request failed: {r.url} {r.failure}"))
+        # Leaving a page cancels its requests in flight: that's not a failure.
+        self.leaving = False
+        self.page.on("requestfailed", lambda r: None if self.leaving and "ERR_ABORTED" in (r.failure or "")
+                     else self.errors.append(f"request failed: {r.url} {r.failure}"))
         r = self.context.request.post("/api/auth/login", data=USER)
         assert r.ok, r.text()
 
@@ -321,7 +324,11 @@ class Session:
 
     def goto(self, path, ready=".page-head, .chat-head"):
         self.errors.clear()
-        self.page.goto(path)
+        self.leaving = True
+        try:
+            self.page.goto(path)
+        finally:
+            self.leaving = False
         self.page.wait_for_selector(ready, timeout=10_000)
         self.settle()
 
@@ -1233,6 +1240,68 @@ def mock_last():
         return r.read().decode()
 
 
+def check_reply_with(s, ids):
+    print(f"- {s.name} switching connection, model and preset in a chat")
+    page, f, w = s.page, s.failures, s.where("reply with")
+    api = s.context.request
+    chat = api.post("/api/chats", data={"character_id": ids["aki"]}).json()
+    s.goto(f"/chat/{chat['id']}")
+    bar = page.locator(".reply-with")
+    chip = lambda label: bar.locator(f"button.choose-button[aria-label={label}]")
+    f.check(w, "Mock" in chip("Connection").inner_text() and "mock-large" in chip("Model").inner_text()
+            and chip("Preset").inner_text().strip() != "", f"the next reply's connection, model and preset show ({bar.inner_text()!r})")
+    s.shot("reply-with", whole=False)
+    conn = next(c for c in api.get("/api/connections").json() if c["name"] == "Mock")
+
+    # The model: picked from the provider's list, used by the next swipe.
+    chip("Model").click()
+    page.locator(".search-pop li[role=option]", has_text="mock-small").click()
+    page.wait_for_function("document.querySelector('.reply-with button[aria-label=Model]').innerText.includes('mock-small')", timeout=5000)
+    f.check(w, next(c for c in api.get("/api/connections").json() if c["id"] == conn["id"])["model"] == "mock-small",
+            "picking a model changes the connection's model")
+    page.locator(".composer-wrap button[aria-label=Regenerate]").click()
+    page.wait_for_selector(".composer button.danger", timeout=8000)
+    page.wait_for_selector(".composer button[type=submit]", timeout=20000)
+    f.check(w, '"mock-small"' in mock_last(), "the next swipe is written by it")
+    page.wait_for_timeout(300)
+    page.locator("article.msg").last.hover()
+    page.locator("article.msg").last.locator("button[aria-haspopup=menu]").click()
+    page.locator(".action-menu [role=menuitem]", has_text="Swipes").click()
+    models = page.locator(".modal[aria-label=Swipes] .swipe-model").all_inner_texts()
+    f.check(w, "mock-small" in models, f"the swipes list says which model wrote each ({models})")
+    page.keyboard.press("Escape")
+    api.put(f"/api/connections/{conn['id']}/model", data=json.dumps("mock-large"), headers={"content-type": "application/json"})
+
+    # The connection: your setting.
+    chip("Connection").click()
+    page.locator(".search-pop li[role=option]", has_text="Claude").click()
+    page.wait_for_function("document.querySelector('.reply-with button[aria-label=Connection]').innerText.includes('Claude')", timeout=5000)
+    f.check(w, api.get("/api/settings").json()["connection_id"] != conn["id"], "picking a connection changes your setting")
+    chip("Connection").click()
+    page.locator(".search-pop li[role=option]", has_text="Mock").click()
+    page.wait_for_function("document.querySelector('.reply-with button[aria-label=Connection]').innerText.includes('Mock')", timeout=5000)
+
+    # The preset: Settings' one, or the character's own while it has one.
+    other = api.post("/api/presets", data={"name": "Terse", "blocks": [], "id": "00000000-0000-0000-0000-000000000000"}).json()
+    page.wait_for_timeout(300)
+    chip("Preset").click()
+    page.locator(".search-pop li[role=option]", has_text="Terse").click()
+    page.wait_for_function("document.querySelector('.reply-with button[aria-label=Preset]').innerText.includes('Terse')", timeout=5000)
+    f.check(w, api.get("/api/settings").json()["preset_id"] == other["id"], "picking a preset changes the one in Settings")
+    api.put(f"/api/characters/{ids['aki']}/defaults", data={"preset_id": ids["preset"]})
+    clear = bar.locator("button[title^='Stop using this character']")
+    clear.wait_for(timeout=5000)
+    f.check(w, "Terse" not in chip("Preset").inner_text(), "a character's own preset shows instead, as it's what's used")
+    clear.click()
+    page.wait_for_function("document.querySelector('.reply-with button[aria-label=Preset]').innerText.includes('Terse')", timeout=5000)
+    f.check(w, api.get(f"/api/characters/{ids['aki']}").json().get("preset_id") is None,
+            "and it can be dropped from the chat")
+    api.put("/api/settings", data={**api.get("/api/settings").json(), "preset_id": ids["preset"]})
+    api.delete(f"/api/presets/{other['id']}")
+    api.delete(f"/api/chats/{chat['id']}")
+    s.no_errors("reply with")
+
+
 def check_autosave(s, ids):
     print(f"- {s.name} autosave")
     page, f, w = s.page, s.failures, s.where("autosave")
@@ -1479,7 +1548,7 @@ def run_viewport(browser, name, opts, out, failures, ids, only):
     ]
     checks = [check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
               check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
-              check_character_page, check_importers, check_library, check_autosave]
+              check_character_page, check_importers, check_library, check_autosave, check_reply_with]
     for label, path, prep in pages:
         if only and only not in label:
             continue

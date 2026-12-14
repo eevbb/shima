@@ -388,6 +388,18 @@ impl ConnectionStore {
         Ok(result)
     }
 
+    /// Change only the model (switching models from a chat).
+    pub async fn set_model(&self, id: Uuid, model: &str) -> Result<ConnectionInfo, StoreError> {
+        let mut state = self.state.write().await;
+        let State { connections, secrets } = &mut *state;
+        let stored = connections.connections.iter_mut().find(|c| c.id == id).ok_or(StoreError::NotFound)?;
+        model.trim().clone_into(&mut stored.model);
+        stored.updated_at = now_unix();
+        let result = info(stored, secrets);
+        self.save(&state, false).await?;
+        Ok(result)
+    }
+
     pub async fn delete(&self, id: Uuid) -> Result<(), StoreError> {
         let mut state = self.state.write().await;
         let before = state.connections.connections.len();
