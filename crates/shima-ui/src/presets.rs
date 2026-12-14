@@ -8,8 +8,7 @@ use std::time::Duration;
 use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::NavigateOptions;
-use leptos_router::hooks::{use_navigate, use_params_map};
+use leptos_router::hooks::use_params_map;
 use shima_protocol::Role;
 use shima_protocol::connections::{ProviderKind, SamplingParam};
 use shima_protocol::presets::{BlockKind, Preset, PromptBlock};
@@ -22,6 +21,7 @@ use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::block_order::{self, Layout, Row, Slot, is_history};
 use crate::chats::{chat_avatar, chat_list};
 use crate::inspector::PromptInspector;
+use crate::panel::links;
 use crate::socket::Socket;
 use crate::ui::{
     Actions, Choose, Field, FieldLabel, Hint, Ic, Icon, Lead, NumberField, PageHeader, Pick, Stepper, num,
@@ -42,9 +42,8 @@ pub fn PresetsPage() -> impl IntoView {
         api::settings()
     });
     let error = RwSignal::new(None::<String>);
-    let navigate = StoredValue::new(use_navigate());
-    let open =
-        move |p: Preset| navigate.get_value()(&format!("/presets/{}", p.id), NavigateOptions::default());
+    let links = links();
+    let open = move |p: Preset| links.go(&format!("/presets/{}", p.id));
 
     let create = move |_| {
         spawn_local(async move {
@@ -124,7 +123,7 @@ pub fn PresetsPage() -> impl IntoView {
                                         view! {
                                             <li>
                                                 <div class="list-item">
-                                                    <a class="grow" href=format!("/presets/{id}")>
+                                                    <a class="grow" href=links.to(&format!("/presets/{id}"))>
                                                         <strong class="clamp">
                                                             {p.name.clone()}
                                                             {is_active.then(|| view! { <span class="tag">"in use"</span> })}

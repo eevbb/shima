@@ -31,7 +31,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        body = json.dumps({"data": [{"id": "mock-large"}, {"id": "mock-small"}, {"id": "other-model"}]}).encode()
+        # A long list, the real ones in the middle, to see the picker open
+        # around the picked one.
+        models = [f"filler-{i:02}" for i in range(40)] + ["mock-large", "mock-small", "other-model"] + [f"zfill-{i:02}" for i in range(40)]
+        body = json.dumps({"data": [{"id": m} for m in models]}).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))

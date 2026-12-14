@@ -7,7 +7,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shima_protocol::UserInfo;
-use shima_protocol::chat::PresetSource;
+use shima_protocol::chat::{NextReply, PresetSource};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -15,14 +15,9 @@ use crate::api;
 use crate::socket::Socket;
 use crate::ui::{Choose, Ic, Icon, Lead, Pick};
 
-#[component]
-pub fn ReplyWith(
-    chat_id: Uuid,
-    #[prop(into)] character_id: Signal<Option<Uuid>>,
-    error: RwSignal<Option<String>>,
-) -> impl IntoView {
+/// What `chat`'s next reply will be written with, kept up to date.
+pub fn next_reply(chat_id: Uuid) -> Memo<Option<NextReply>> {
     let socket = expect_context::<Socket>();
-    let user = expect_context::<UserInfo>();
     let next = LocalResource::new(move || {
         socket.version(Resource::Settings);
         socket.version(Resource::Characters);
@@ -30,7 +25,18 @@ pub fn ReplyWith(
         socket.version(Resource::Connections);
         api::next_reply(chat_id)
     });
-    let next = Memo::new(move |_| next.get().and_then(Result::ok));
+    Memo::new(move |_| next.get().and_then(Result::ok))
+}
+
+#[component]
+pub fn ReplyWith(
+    /// From [`next_reply`].
+    next: Memo<Option<NextReply>>,
+    #[prop(into)] character_id: Signal<Option<Uuid>>,
+    error: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let socket = expect_context::<Socket>();
+    let user = expect_context::<UserInfo>();
     let connections = LocalResource::new(move || {
         socket.version(Resource::Connections);
         api::list_connections()

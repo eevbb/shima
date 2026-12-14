@@ -13,6 +13,7 @@ mod highlight;
 mod inspector;
 mod lorebooks;
 mod markdown;
+mod panel;
 mod presets;
 mod reply_with;
 mod settings;
@@ -22,8 +23,9 @@ mod util;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::components::{A, Route, Router, Routes};
-use leptos_router::path;
+use leptos_router::components::{A, ParentRoute, Route, Router, Routes};
+use leptos_router::hooks::use_location;
+use leptos_router::{MatchNestedRoutes, path};
 use shima_protocol::UserInfo;
 use shima_protocol::auth::Credentials;
 
@@ -190,33 +192,60 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
 
     view! {
         <Router>
-            <header class="topbar">
-                <a class="brand" href="/">"shima"</a>
-                <nav class="nav">
-                    <A href="/" exact=true><Icon icon=Ic::Chats /><span>"Chats"</span></A>
-                    <A href="/characters"><Icon icon=Ic::Characters /><span>"Characters"</span></A>
-                    <A href="/presets"><Icon icon=Ic::Presets /><span>"Presets"</span></A>
-                    <A href="/lorebooks"><Icon icon=Ic::Lorebooks /><span>"Lorebooks"</span></A>
-                    <A href="/settings"><Icon icon=Ic::Settings /><span>"Settings"</span></A>
-                </nav>
-                {live_dot}
-            </header>
+            <TopBar live_dot />
             <div class="page">
                 <Routes fallback=|| view! { <p class="muted center">"Nothing here."</p> }>
                     <Route path=path!("/") view=chats::ChatsPage />
-                    <Route path=path!("/chat/:id") view=chat::ChatPage />
-                    <Route path=path!("/characters") view=characters::CharactersPage />
-                    <Route path=path!("/characters/new") view=characters::NewCharacterPage />
-                    <Route path=path!("/characters/:id") view=characters::CharacterPage />
-                    <Route path=path!("/presets") view=presets::PresetsPage />
-                    <Route path=path!("/presets/:id") view=presets::PresetPage />
-                    <Route path=path!("/lorebooks") view=lorebooks::LorebooksPage />
-                    <Route path=path!("/lorebooks/:id") view=lorebooks::LorebookPage />
-                    <Route path=path!("/characters/:id/lorebook") view=lorebooks::CharacterLorebookPage />
-                    <Route path=path!("/settings") view=settings::SettingsPage />
-                    <Route path=path!("/connections") view=connections::ConnectionsPage />
+                    // A chat, and beside it a page (panel.rs).
+                    <ParentRoute path=path!("/chat/:chat") view=chat::ChatPage>
+                        <Route path=path!("") view=|| () />
+                        <Route path=path!("lore") view=chat::LorePanel />
+                        <Route path=path!("prompt") view=chat::PromptPanel />
+                        <PageRoutes />
+                    </ParentRoute>
+                    <PageRoutes />
                 </Routes>
             </div>
         </Router>
+    }
+}
+
+/// The pages, at the top level and in a chat's panel (panel.rs).
+#[component(transparent)]
+fn PageRoutes() -> impl MatchNestedRoutes + Clone {
+    view! {
+        <Route path=path!("/characters") view=characters::CharactersPage />
+        <Route path=path!("/characters/new") view=characters::NewCharacterPage />
+        <Route path=path!("/characters/:id") view=characters::CharacterPage />
+        <Route path=path!("/characters/:id/lorebook") view=lorebooks::CharacterLorebookPage />
+        <Route path=path!("/presets") view=presets::PresetsPage />
+        <Route path=path!("/presets/:id") view=presets::PresetPage />
+        <Route path=path!("/lorebooks") view=lorebooks::LorebooksPage />
+        <Route path=path!("/lorebooks/:id") view=lorebooks::LorebookPage />
+        <Route path=path!("/settings") view=settings::SettingsPage />
+        <Route path=path!("/connections") view=connections::ConnectionsPage />
+    }
+    .into_inner()
+}
+
+/// The app's tabs. While a chat is open, the pages that can be used beside
+/// it open in its panel; Chats and Characters leave it.
+#[component]
+fn TopBar(live_dot: impl IntoView + 'static) -> impl IntoView {
+    let location = use_location();
+    let base = Memo::new(move |_| location.pathname.with(|p| panel::chat_base(p).map(str::to_owned)));
+    let beside = move |page: &'static str| move || format!("{}{page}", base.get().unwrap_or_default());
+    view! {
+        <header class="topbar">
+            <a class="brand" href="/">"shima"</a>
+            <nav class="nav">
+                <A href="/" exact=true><Icon icon=Ic::Chats /><span>"Chats"</span></A>
+                <A href="/characters"><Icon icon=Ic::Characters /><span>"Characters"</span></A>
+                <A href=beside("/presets")><Icon icon=Ic::Presets /><span>"Presets"</span></A>
+                <A href=beside("/lorebooks")><Icon icon=Ic::Lorebooks /><span>"Lorebooks"</span></A>
+                <A href=beside("/settings")><Icon icon=Ic::Settings /><span>"Settings"</span></A>
+            </nav>
+            {live_dot}
+        </header>
     }
 }

@@ -454,14 +454,40 @@ button.info:hover { color: var(--accent); }
 .hl-attr { color: #89ddff; }
 
 /* Chat */
-.page:has(> .chat) { padding: 0; overflow: hidden; }
-.chat { height: 100%; display: flex; flex-direction: column; max-width: 900px; position: relative; }
+.page:has(> .chat-split) { padding: 0; overflow: hidden; }
+/* A chat, and beside it the side panel (panel.rs). */
+.page > .chat-split { height: 100%; display: flex; max-width: none; }
+.chat { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; max-width: 900px; margin: 0 auto; position: relative; }
+.side-panel { display: none; }
+.side-panel.open {
+  display: flex; flex: 0 0 var(--panel-w, 480px); max-width: calc(100% - 320px); min-width: 0; position: relative;
+  border-left: 1px solid var(--border); background: var(--bg);
+}
+.panel-resize { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; z-index: 2; cursor: col-resize; touch-action: none; }
+.panel-resize:hover, .panel-resize.dragging { background: color-mix(in srgb, var(--accent) 40%, transparent); }
+.panel-body { flex: 1; min-width: 0; overflow-y: auto; padding: 0 var(--sp-4) var(--sp-5); }
+/* In the panel: back, title and close on the first row; a page's actions below. */
+.panel-body .page-title { order: 1; }
+.panel-body .panel-close { order: 2; }
+.panel-body .page-actions { order: 3; flex-basis: 100%; justify-content: flex-start; margin-left: 0; }
+/* Narrower than a page: the preset editor's preview goes below. */
+.panel-body .preset-layout { grid-template-columns: minmax(0, 1fr); }
+.panel-body .preset-preview { position: static; max-height: none; }
+/* On a phone: a sheet over the chat, which stays as it was underneath. */
+@media (max-width: 600px) {
+  .side-panel.open { position: fixed; inset: 0; z-index: 30; max-width: none; border: 0; }
+  .panel-resize { display: none; }
+  .panel-body { padding: 0 10px var(--sp-4); }
+}
+.chat-tools { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-left: auto; }
+.chat-tools .button.active { border-color: var(--accent); color: var(--accent); }
+/* The tools go on a row of their own when the title would get too short. */
 .chat-head {
-  display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); flex-shrink: 0;
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); row-gap: var(--sp-1); padding: var(--sp-2) var(--sp-3); flex-shrink: 0;
   border-bottom: 1px solid var(--border);
 }
 .chat-head .avatar { --avatar: 26px; }
-.chat-title { min-width: 0; }
+.chat-title, .chat-head .rename { flex: 1 1 12ch; min-width: 0; }
 .chat-title strong { min-width: 0; }
 .chat-title .icon { flex-shrink: 0; opacity: 0.6; }
 .chat-title .icon:hover { opacity: 1; }
@@ -524,15 +550,6 @@ button.info:hover { color: var(--accent); }
 /* The message editor: sized to the text by fit_textarea, never taller than most of the screen. */
 textarea.edit { resize: vertical; min-height: 5.5em; max-height: calc(var(--app-h, 100dvh) * 0.6); overscroll-behavior: contain; }
 .composer button { min-height: 44px; }
-.lore-panel {
-  position: absolute; top: 56px; right: var(--sp-3); z-index: 9; width: min(360px, calc(100% - 2 * var(--sp-3)));
-  max-height: 60dvh; overflow-y: auto; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-}
-.inspector-panel {
-  position: absolute; top: 0; right: 0; bottom: 0; width: min(480px, 100%); z-index: 10;
-  background: var(--panel); border-left: 1px solid var(--border); padding: var(--sp-3) var(--sp-4); overflow-y: auto;
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
-}
 
 /* Presets */
 .preset-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 480px); gap: var(--sp-4); align-items: start; }

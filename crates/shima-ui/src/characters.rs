@@ -3,8 +3,7 @@
 use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::NavigateOptions;
-use leptos_router::hooks::{use_navigate, use_params_map};
+use leptos_router::hooks::use_params_map;
 use shima_protocol::characters::{CharacterDefaults, CharacterDetail, CharacterFields};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -13,6 +12,7 @@ use crate::api::{self, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::chats::{Avatar, by_activity, character_avatar, chat_list, start_chat};
 use crate::lorebooks::LorebookPicker;
+use crate::panel::links;
 use crate::socket::Socket;
 use crate::ui::{Actions, Choose, Field, Hint, Ic, Icon, Lead, PageHeader, Pick};
 use crate::util::{ago, chosen_file, confirm, plural};
@@ -28,7 +28,7 @@ pub fn CharactersPage() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let filter = RwSignal::new(String::new());
-    let navigate = StoredValue::new(use_navigate());
+    let links = links();
 
     let import = move |ev: leptos::ev::Event| {
         let Some(file) = chosen_file(&ev) else { return };
@@ -39,10 +39,7 @@ pub fn CharactersPage() -> impl IntoView {
             busy.set(false);
             match result {
                 Ok(c) => {
-                    navigate.get_value()(
-                        &format!("/characters/{}", c.summary.id),
-                        NavigateOptions::default(),
-                    );
+                    links.go(&format!("/characters/{}", c.summary.id));
                 }
                 Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
             }
@@ -59,7 +56,7 @@ pub fn CharactersPage() -> impl IntoView {
                         {move || if busy.get() { "Importing…" } else { "Import" }}
                         <input type="file" accept=".png,.json,.charx,image/png,application/json" hidden on:change=import />
                     </label>
-                    <a class="button" href="/characters/new">"New character"</a>
+                    <a class="button" href=links.to("/characters/new")>"New character"</a>
                 </Actions>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
@@ -84,7 +81,7 @@ pub fn CharactersPage() -> impl IntoView {
                                     .map(|c| {
                                         let url = character_avatar(&c);
                                         view! {
-                                            <a class="tile" href=format!("/characters/{}", c.id) title=c.name.clone()>
+                                            <a class="tile" href=links.to(&format!("/characters/{}", c.id)) title=c.name.clone()>
                                                 <Avatar name=c.name.clone() url />
                                                 <span class="tile-name clamp">{c.name.clone()}</span>
                                             </a>
@@ -103,7 +100,7 @@ pub fn CharactersPage() -> impl IntoView {
 
 #[component]
 pub fn NewCharacterPage() -> impl IntoView {
-    let navigate = StoredValue::new(use_navigate());
+    let links = links();
     let form = FormState::new(&CharacterFields::default());
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
@@ -115,10 +112,7 @@ pub fn NewCharacterPage() -> impl IntoView {
         spawn_local(async move {
             match api::create_character(&fields).await {
                 Ok(c) => {
-                    navigate.get_value()(
-                        &format!("/characters/{}", c.summary.id),
-                        NavigateOptions::default(),
-                    );
+                    links.go(&format!("/characters/{}", c.summary.id));
                 }
                 Err(e) => {
                     let _ = busy.try_set(false);
@@ -210,7 +204,7 @@ fn CharacterDetailView(
     let linked = Signal::derive(move || current.with(|d| d.lorebooks.clone()));
     let defaults = Signal::derive(move || current.with(|d| d.defaults));
     let error = RwSignal::new(None::<String>);
-    let navigate = StoredValue::new(use_navigate());
+    let links = links();
     let chats = LocalResource::new(move || {
         socket.version(Resource::Chats);
         api::list_chats()
@@ -230,7 +224,7 @@ fn CharacterDetailView(
         }
         spawn_local(async move {
             match api::delete_character(id).await {
-                Ok(()) => navigate.get_value()("/characters", NavigateOptions::default()),
+                Ok(()) => links.go("/characters"),
                 Err(e) => error.set(Some(e)),
             }
         });
@@ -246,7 +240,7 @@ fn CharacterDetailView(
         let Some(file) = chosen_file(&ev) else { return };
         spawn_local(async move {
             match api::import_chat(&file, Some(id)).await {
-                Ok(chat) => navigate.get_value()(&format!("/chat/{}", chat.id), NavigateOptions::default()),
+                Ok(chat) => links.go(&format!("/chat/{}", chat.id)),
                 Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
             }
         });
@@ -293,7 +287,7 @@ fn CharacterDetailView(
                     <span class="muted small">{extras}</span>
                     <span class="muted small">{move || format!("{} · updated {}", plural(greetings(), "greeting"), ago(updated()))}</span>
                     <div class="row wrap">
-                        <button on:click=move |_| start_chat(navigate.get_value(), id, &name(), error)>"Start chat"</button>
+                        <button on:click=move |_| start_chat(move |path, _| links.go(path), id, &name(), error)>"Start chat"</button>
                         <details class="menu">
                             <summary class="button secondary">"Export"</summary>
                             <div class="menu-items">
@@ -312,7 +306,7 @@ fn CharacterDetailView(
                 <h2>"Lorebooks"</h2>
                 <div class="row wrap">
                     <span class="grow">{embedded}</span>
-                    <a class="button secondary" href=format!("/characters/{id}/lorebook")>
+                    <a class="button secondary" href=links.to(&format!("/characters/{id}/lorebook"))>
                         {move || if entries() > 0 { "Edit" } else { "Create one" }}
                     </a>
                 </div>

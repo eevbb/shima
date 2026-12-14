@@ -4,12 +4,14 @@ use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::NavigateOptions;
-use leptos_router::hooks::{use_navigate, use_params_map};
+use leptos_router::hooks::{use_location, use_navigate, use_params_map};
 use shima_protocol::UserInfo;
 use std::collections::HashMap;
 
 use shima_protocol::characters::CharacterDetail;
-use shima_protocol::chat::{Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message};
+use shima_protocol::chat::{
+    Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply,
+};
 use shima_protocol::settings::{Persona, UserSettings};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -21,15 +23,16 @@ use crate::chats::{Avatar, character_avatar, chats_href};
 use crate::inspector::PromptInspector;
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker};
 use crate::markdown::to_html;
-use crate::reply_with::ReplyWith;
+use crate::panel::SidePanel;
+use crate::reply_with::{ReplyWith, next_reply};
 use crate::socket::{ChatView, Socket};
-use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, Pick};
+use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, PageHeader, Pick};
 use crate::util::{ago, coarse_pointer, confirm, fit_textarea, when};
 
 #[component]
 pub fn ChatPage() -> impl IntoView {
     let params = use_params_map();
-    let id = Memo::new(move |_| params.read().get("id").and_then(|s| Uuid::parse_str(&s).ok()));
+    let id = Memo::new(move |_| params.read().get("chat").and_then(|s| Uuid::parse_str(&s).ok()));
     move || match id.get() {
         Some(id) => view! { <ChatScreen id /> }.into_any(),
         None => view! { <p class="muted center">"No such chat."</p> }.into_any(),
@@ -53,6 +56,8 @@ struct Ctx {
     /// The message whose swipes are listed.
     swipe_list: RwSignal<Option<Uuid>>,
     scroll: ChatScroll,
+    /// What the next reply is written with.
+    next: Memo<Option<NextReply>>,
 }
 
 impl Ctx {
@@ -164,9 +169,8 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let drafts = RwSignal::new(HashMap::new());
     let swipe_list = RwSignal::new(None);
     let scroll = ChatScroll::new(view);
-    let ctx = Ctx { socket, view, avatar, settings, character, error, drafts, swipe_list, scroll };
-    let inspecting = RwSignal::new(false);
-    let choosing_lore = RwSignal::new(false);
+    let next = next_reply(id);
+    let ctx = Ctx { socket, view, avatar, settings, character, error, drafts, swipe_list, scroll, next };
     let chat_lorebooks = Signal::derive(move || {
         view.chat.with(|c| c.as_ref().map(|c| c.header.lorebooks.clone()).unwrap_or_default())
     });
@@ -276,45 +280,50 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         })
     };
 
+    provide_context(ChatTools { id, ctx, chat_lorebooks, other_lorebooks, refresh });
+    let base = format!("/chat/{id}");
+    let panel_base = StoredValue::new(base.clone());
+    // A tool opens its page in the panel, or closes the panel if the page is
+    // already open there.
+    let location = use_location();
+    let tool = move |page: Option<String>, label: String, title: &'static str| {
+        let base = panel_base.get_value();
+        let target = format!("{base}{}", page?);
+        let open = location.pathname.with(|p| p == &target || p.starts_with(&format!("{target}/")));
+        let href = if open { base } else { target };
+        Some(view! { <a class="button secondary small" class:active=open href=href title=title>{label}</a> })
+    };
     view! {
+        <div class="chat-split">
         <div class="chat">
             <header class="chat-head">
                 <a class="icon" href=move || chats_href(character_id.get()) title="Chats"><Icon icon=Ic::Back /></a>
                 {move || view! { <Avatar name=ctx.character_name() url=avatar.get() /> }}
                 {title_view}
-                <button
-                    class="secondary small"
-                    class:active=choosing_lore
-                    title="Lorebooks this chat uses"
-                    on:click=move |_| choosing_lore.update(|v| *v = !*v)
-                >
-                    {move || match lore_count() {
-                        0 => "Lore".to_owned(),
-                        n => format!("Lore · {n}"),
-                    }}
-                </button>
-                <button
-                    class="secondary small"
-                    class:active=inspecting
-                    title="See the prompt the next reply will be written from"
-                    on:click=move |_| inspecting.update(|v| *v = !*v)
-                >
-                    "Prompt"
-                </button>
+                <nav class="chat-tools" aria-label="Open beside the chat">
+                    {move || tool(
+                        character_id.get().map(|c| format!("/characters/{c}")),
+                        "Character".into(),
+                        "This chat's character",
+                    )}
+                    {move || tool(
+                        // The presets until the one in use is known: there from the
+                        // start, so the header doesn't shift when it is.
+                        Some(ctx.next.get().map_or_else(|| "/presets".to_owned(), |n| format!("/presets/{}", n.preset_id))),
+                        "Preset".into(),
+                        "The preset the next reply is written with",
+                    )}
+                    {move || tool(
+                        Some("/lore".into()),
+                        match lore_count() {
+                            0 => "Lore".to_owned(),
+                            n => format!("Lore · {n}"),
+                        },
+                        "Lorebooks this chat uses",
+                    )}
+                    {move || tool(Some("/prompt".into()), "Prompt".into(), "See the prompt the next reply will be written from")}
+                </nav>
             </header>
-            {move || choosing_lore.get().then(|| view! {
-                <div class="card lore-panel stack">
-                    <div class="row">
-                        <strong class="grow">"Lorebooks this chat uses"</strong>
-                        <button class="icon" title="Close" on:click=move |_| choosing_lore.set(false)><Icon icon=Ic::Close /></button>
-                    </div>
-                    <LorebookPicker
-                        selected=chat_lorebooks
-                        locked=other_lorebooks
-                        on_change=move |ids| ctx.run(ChatCommand::SetLorebooks { ids })
-                    />
-                </div>
-            })}
             {move || view.closed.get().map(|reason| view! { <p class="error center">{reason}</p> })}
             <div class="messages" node_ref=scroll.scroller on:scroll=move |_| scroll.on_scroll()>
                 <div node_ref=scroll.content>
@@ -335,14 +344,51 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
             </div>
             <Composer ctx />
             {move || ctx.swipe_list.get().map(|id| view! { <SwipeList id ctx /> })}
-            {move || inspecting.get().then(|| view! {
-                <div class="inspector-panel">
-                    <button class="icon close" title="Close" on:click=move |_| inspecting.set(false)><Icon icon=Ic::Close /></button>
-                    <PromptInspector chat=Signal::derive(move || Some(id)) refresh=refresh />
-                </div>
-            })}
+        </div>
+        <SidePanel base />
         </div>
     }
+}
+
+/// What the chat's own panel pages (Lore, Prompt) need from it.
+#[derive(Clone, Copy)]
+struct ChatTools {
+    id: Uuid,
+    ctx: Ctx,
+    chat_lorebooks: Signal<Vec<Uuid>>,
+    other_lorebooks: Signal<Vec<Locked>>,
+    refresh: Signal<u64>,
+}
+
+/// The lorebooks a chat uses, in its panel.
+#[component]
+pub fn LorePanel() -> impl IntoView {
+    let Some(t) = use_context::<ChatTools>() else { return ().into_any() };
+    view! {
+        <div class="stack">
+            <PageHeader><h1>"Lorebooks in this chat"</h1></PageHeader>
+            <LorebookPicker
+                selected=t.chat_lorebooks
+                locked=t.other_lorebooks
+                on_change=move |ids| t.ctx.run(ChatCommand::SetLorebooks { ids })
+            />
+        </div>
+    }
+    .into_any()
+}
+
+/// The prompt the chat's next reply is written from, in its panel.
+#[component]
+pub fn PromptPanel() -> impl IntoView {
+    let Some(t) = use_context::<ChatTools>() else { return ().into_any() };
+    let id = t.id;
+    view! {
+        <div class="stack">
+            <PageHeader><h1>"Prompt"</h1></PageHeader>
+            <PromptInspector chat=Signal::derive(move || Some(id)) refresh=t.refresh untitled=true />
+        </div>
+    }
+    .into_any()
 }
 
 fn markdown(text: &str) -> impl IntoView + use<> {
@@ -864,7 +910,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         <div class="composer-wrap">
             {move || ctx.error.get().map(|e| view! { <p class="error small">{e}</p> })}
             <ReplyWith
-                chat_id=view.id
+                next=ctx.next
                 character_id=Signal::derive(move || view.chat.with(|c| c.as_ref().and_then(|c| c.header.character_id)))
                 error=ctx.error
             />

@@ -14,12 +14,14 @@ use crate::api;
 use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::chats::Avatar;
 use crate::lorebooks::LorebookPicker;
+use crate::panel::links;
 use crate::socket::{ConnState, Socket};
 use crate::ui::{Actions, Choose, Field, Ic, Icon, Info, Lead, PageHeader, Pick};
 use crate::util::{chosen_file, confirm, new_id};
 
 #[component]
 pub fn SettingsPage() -> impl IntoView {
+    let links = links();
     let socket = expect_context::<Socket>();
     let user = expect_context::<UserInfo>();
     let Logout(logout) = expect_context::<Logout>();
@@ -39,7 +41,7 @@ pub fn SettingsPage() -> impl IntoView {
             <section class="card stack">
                 <h2>"AI connections"</h2>
                 <p class="muted">"API keys, reverse proxies and local servers."</p>
-                <div class="row"><a class="button secondary" href="/connections">"Manage connections"</a></div>
+                <div class="row"><a class="button secondary" href=links.to("/connections")>"Manage connections"</a></div>
             </section>
             <ServerStatus socket />
             <section class="card stack">
@@ -63,6 +65,7 @@ remembers it.";
 
 #[component]
 fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoView {
+    let links = links();
     let socket = expect_context::<Socket>();
     let user = expect_context::<UserInfo>();
     let connections = LocalResource::new(move || {
@@ -223,7 +226,7 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                     />
                 </Field>
             </div>
-            <div class="row"><a class="button secondary" href="/presets">"Edit presets"</a></div>
+            <div class="row"><a class="button secondary" href=links.to("/presets")>"Edit presets"</a></div>
         </section>
 
         <section class="card stack">

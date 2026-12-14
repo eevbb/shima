@@ -135,18 +135,23 @@ pub struct Actions {
 }
 
 /// The top row of a page: an optional back link, the title (or anything in
-/// its place), and `<Actions slot>` on the right.
+/// its place), and `<Actions slot>` on the right. In a chat's side panel it
+/// ends with a button closing the panel.
 #[component]
 pub fn PageHeader(
     #[prop(optional, into)] back: Option<String>,
     #[prop(optional)] actions: Option<Actions>,
     children: Children,
 ) -> impl IntoView {
+    let links = crate::panel::links();
     view! {
         <header class="page-head">
-            {back.map(|href| view! { <a class="icon" href=href title="Back"><Icon icon=Ic::Back /></a> })}
+            {back.map(|href| view! { <a class="icon" href=links.to(&href) title="Back"><Icon icon=Ic::Back /></a> })}
             <div class="page-title">{children()}</div>
             {actions.map(|a| view! { <div class="page-actions">{(a.children)()}</div> })}
+            {links.close().map(|href| view! {
+                <a class="icon panel-close" href=href title="Close the panel"><Icon icon=Ic::Close /></a>
+            })}
         </header>
     }
 }
@@ -778,10 +783,44 @@ pub fn SearchList(
         }
         list.into_iter().map(|(_, o)| o).collect::<Vec<_>>()
     });
-    let shown = Memo::new(move |_| matches.with(|m| m.iter().take(limit).cloned().collect::<Vec<_>>()));
+    // Unsearched, the window of `limit` options is the one around the
+    // ticked option, so it is there to see even in a long list.
+    let shown = Memo::new(move |_| {
+        matches.with(|m| {
+            let at = query.with(|q| q.trim().is_empty()).then(|| current.map(|c| c.get())).flatten();
+            let at = at.and_then(|key| m.iter().position(|o| o.key == key)).unwrap_or(0);
+            let start = at.saturating_sub(limit / 2).min(m.len().saturating_sub(limit));
+            m.iter().skip(start).take(limit).cloned().collect::<Vec<_>>()
+        })
+    });
     let hidden = move || matches.with(Vec::len).saturating_sub(limit);
     let search = NodeRef::<html::Input>::new();
     let pop = NodeRef::<html::Div>::new();
+    let list_ref = NodeRef::<html::Ul>::new();
+    // Opened with options, and whenever they change (the full list
+    // arriving after a placeholder) until the list is searched, scrolled or
+    // moved through: the ticked option is highlighted and scrolled to the
+    // middle of the list (or as near as the list's ends allow).
+    let touched = StoredValue::new(false);
+    Effect::new(move |_| {
+        options.track();
+        if touched.get_value() {
+            return;
+        }
+        let Some(key) = current.map(|c| c.get_untracked()) else { return };
+        let Some(i) = shown.with_untracked(|s| s.iter().position(|o| o.key == key)) else { return };
+        highlight.set(Some(i));
+        request_animation_frame(move || {
+            let Some(ul) = list_ref.get_untracked() else { return };
+            let Some(li) = ul.children().item(u32::try_from(i).unwrap_or(u32::MAX)) else { return };
+            let (l, u) = (li.get_bounding_client_rect(), ul.get_bounding_client_rect());
+            let mid = l.top() - u.top() + f64::from(ul.scroll_top())
+                - (f64::from(ul.client_height()) - l.height()) / 2.0;
+            let to = web_sys::ScrollToOptions::new();
+            to.set_top(mid.max(0.0));
+            ul.scroll_to_with_scroll_to_options(&to);
+        });
+    });
     Effect::new(move |_| {
         if let Some(el) = search.get() {
             let _ = el.focus();
@@ -858,6 +897,7 @@ pub fn SearchList(
         match ev.key().as_str() {
             "ArrowDown" | "ArrowUp" if len > 0 => {
                 ev.prevent_default();
+                touched.set_value(true);
                 let down = ev.key() == "ArrowDown";
                 highlight.update(|h| {
                     *h = Some(match *h {
@@ -896,13 +936,24 @@ pub fn SearchList(
                 spellcheck="false"
                 prop:value=query
                 on:input=move |ev| {
+                    touched.set_value(true);
                     query.set(event_target_value(&ev));
                     highlight.set(None);
                 }
                 on:keydown=on_keydown
             />
             // Keep focus in the search box while clicking the list.
-            <ul class="combobox-list" role="listbox" on:pointerdown=|ev| ev.prevent_default()>
+            <ul
+                class="combobox-list"
+                role="listbox"
+                node_ref=list_ref
+                on:pointerdown=move |ev| {
+                    touched.set_value(true);
+                    ev.prevent_default();
+                }
+                on:wheel=move |_| touched.set_value(true)
+                on:touchstart=move |_| touched.set_value(true)
+            >
                 {move || {
                     let list = shown.get();
                     if list.is_empty() {

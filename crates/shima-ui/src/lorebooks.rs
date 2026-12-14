@@ -4,8 +4,7 @@
 use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::NavigateOptions;
-use leptos_router::hooks::{use_navigate, use_params_map};
+use leptos_router::hooks::use_params_map;
 use shima_core::lorebook::{Lorebook, LorebookEntry};
 use shima_core::prompt::estimate_tokens;
 use shima_protocol::lorebooks::LorebookSummary;
@@ -14,6 +13,7 @@ use uuid::Uuid;
 
 use crate::api::{self, SaveError, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec};
+use crate::panel::links;
 use crate::socket::Socket;
 use crate::ui::{
     Actions, Field, Ic, Icon, Lead, NumberField, PageHeader, ParsedInput, Pick, SearchList, num,
@@ -28,9 +28,9 @@ pub fn LorebooksPage() -> impl IntoView {
         api::list_lorebooks()
     });
     let error = RwSignal::new(None::<String>);
-    let navigate = StoredValue::new(use_navigate());
+    let links = links();
     let open = move |s: LorebookSummary| {
-        navigate.get_value()(&format!("/lorebooks/{}", s.id), NavigateOptions::default());
+        links.go(&format!("/lorebooks/{}", s.id));
     };
 
     let create = move |_| {
@@ -93,7 +93,7 @@ pub fn LorebooksPage() -> impl IntoView {
                                 view! {
                                     <li>
                                         <div class="list-item">
-                                            <a class="grow" href=format!("/lorebooks/{id}")>
+                                            <a class="grow" href=links.to(&format!("/lorebooks/{id}"))>
                                                 <strong class="clamp">{b.name}</strong>
                                                 <span class="muted small clamp">
                                                     {if b.description.is_empty() { entries } else { format!("{entries} · {}", b.description) }}
@@ -243,7 +243,7 @@ fn LorebookEditor(
         });
     };
 
-    let navigate = StoredValue::new(use_navigate());
+    let links = links();
     let back = StoredValue::new(back);
     // The book as one value, for saving; merged changes are split back into
     // the rows, each entry keeping its row (by its id).
@@ -320,7 +320,7 @@ fn LorebookEditor(
         if confirm("Remove this character's lorebook? Its entries will be lost.") {
             spawn_local(async move {
                 match api::set_character_lorebook(id, None, None).await {
-                    Ok(_) => navigate.get_value()(&back.get_value(), NavigateOptions::default()),
+                    Ok(_) => links.go(&back.get_value()),
                     Err(SaveError::Failed(e)) => error.set(Some(e)),
                     Err(SaveError::Conflict(_)) => {}
                 }

@@ -24,6 +24,9 @@ pub fn PromptInspector(
     #[prop(into)] chat: Signal<Option<Uuid>>,
     #[prop(optional, into)] preset: Option<Signal<Preset>>,
     #[prop(optional, into)] refresh: Option<Signal<u64>>,
+    /// Leave out the "Prompt" heading (the page around it has one).
+    #[prop(optional)]
+    untitled: bool,
 ) -> impl IntoView {
     // Wait for a pause in typing before asking the server.
     let debounced = RwSignal::new(preset.map(|p| p.get_untracked()));
@@ -54,7 +57,8 @@ pub fn PromptInspector(
     view! {
         <div class="inspector stack">
             <div class="row">
-                <h2 class="grow">"Prompt"</h2>
+                {(!untitled).then(|| view! { <h2>"Prompt"</h2> })}
+                <span class="grow"></span>
                 <button class="secondary small" on:click=move |_| manual.update(|n| *n += 1)>"Refresh"</button>
             </div>
             <Transition fallback=|| view! { <p class="muted">"Building…"</p> }>

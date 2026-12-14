@@ -514,6 +514,8 @@ def check_message_editor(s, ids):
     page.locator("textarea.edit").wait_for()
     page.wait_for_timeout(300)
     cancel = last.locator("button", has_text="Cancel")
+    cancel.scroll_into_view_if_needed()  # as you'd have it before tapping it
+    page.wait_for_timeout(100)
     before = last.bounding_box()["y"]
     cancel.click()
     page.wait_for_timeout(400)
@@ -821,7 +823,7 @@ def check_model_picker(s, ids):
     page.locator(".combobox-toggle").click()
     page.wait_for_selector(".combobox-list li[role=option]", timeout=5000)
     opts = page.locator(".combobox-list li[role=option]")
-    f.check(w, opts.count() == 3, f"lists the provider's models ({opts.count()})")
+    f.check(w, opts.count() == 83, f"lists the provider's models ({opts.count()})")
     search = page.locator(".search-pop input")
     f.check(w, search.evaluate("e => e === document.activeElement"), "the list has its own search box, focused")
     search.fill("othr")
@@ -834,6 +836,8 @@ def check_model_picker(s, ids):
     f.check(w, model.input_value() == "other-model" and page.locator(".search-pop").count() == 0, "Enter picks the match and closes")
     page.locator(".combobox-toggle").click()
     f.check(w, page.locator(".combobox-list li[aria-selected=true]", has_text="other-model").count() == 1, "the current model is ticked")
+    page.wait_for_timeout(100)
+    f.check(w, picked_centred(page), "the list opens with the current model highlighted, in the middle")
     page.keyboard.press("Escape")
     f.check(w, page.locator(".search-pop").count() == 0, "Escape closes the list")
     s.no_errors("model picker")
@@ -1068,7 +1072,11 @@ def check_chat_actions(s, ids):
     page.locator(".messages").evaluate("e => e.scrollBy(0, -30)")
     page.wait_for_timeout(150)
     moved = page.locator(".action-menu").bounding_box()
-    f.check(w, moved is not None and abs(moved["y"] - top - 30) <= 2, f"the menu follows a small scroll ({top} -> {moved})")
+    btn = last.locator("button[aria-haspopup=menu]").bounding_box()
+    # Still against its button: below it, or above when there's no room below.
+    attached = moved is not None and btn is not None and (
+        abs(moved["y"] - top - 30) <= 2 or abs(moved["y"] + moved["height"] - btn["y"]) <= 8)
+    f.check(w, attached, f"the menu follows a small scroll ({top} -> {moved}, button {btn})")
     page.locator(".messages").evaluate("e => e.scrollTo(0, 0)")
     page.wait_for_timeout(150)
     f.check(w, page.locator(".action-menu").count() == 0, "and closes when its button scrolls away")
@@ -1181,10 +1189,10 @@ def check_lore_panel(s, ids):
     print(f"- {s.name} lore panel")
     s.goto(f"/chat/{ids['chat']}")
     page, f, w = s.page, s.failures, s.where("lore panel")
-    button = page.locator(".chat-head button", has_text="Lore")
+    button = page.locator(".chat-tools a", has_text="Lore")
     f.check(w, button.inner_text().strip() == "Lore · 3", f"the button counts every book in use ({button.inner_text()!r})")
     button.click()
-    panel = page.locator(".lore-panel")
+    panel = page.locator(".side-panel.open")
     panel.locator(".lore-pick", has_text="Willowmere").wait_for()
     texts = [t.replace("\n", " ") for t in panel.locator(".lore-pick").all_inner_texts()]
     def row(name):
@@ -1220,6 +1228,97 @@ def check_lore_panel(s, ids):
     s.no_errors("lore panel")
 
 
+def check_side_panel(s, ids):
+    print(f"- {s.name} pages beside a chat")
+    page, f, w = s.page, s.failures, s.where("side panel")
+    phone = page.viewport_size["width"] <= 600
+    chat = f"/chat/{ids['chat']}"
+    s.goto(chat)
+    panel = page.locator(".side-panel.open")
+    f.check(w, panel.count() == 0, "no panel while just chatting")
+    # A mark on the chat, to see it's the same one (not rebuilt) later.
+    page.evaluate("""() => { const m = document.querySelector('.messages'); m.dataset.mark = 'kept';
+        m.scrollTop = Math.max(0, m.scrollHeight - m.clientHeight - 120); window.__top = m.scrollTop; }""")
+    kept = lambda: page.evaluate("() => document.querySelector('.messages')?.dataset.mark === 'kept'")
+    same_scroll = lambda: page.evaluate("() => Math.abs(document.querySelector('.messages').scrollTop - window.__top) <= 2")
+
+    # The preset in use, from the chat's tools.
+    page.locator(".chat-tools a", has_text="Preset").click()
+    page.wait_for_url(f"**{chat}/presets/*", timeout=5000)
+    panel.locator(".preset-layout").wait_for()
+    f.check(w, kept(), "opening a page keeps the chat as it was")
+    if phone:
+        box = panel.bounding_box()
+        f.check(w, box and box["x"] == 0 and box["width"] == page.viewport_size["width"], f"on a phone it's a sheet over the chat ({box})")
+    else:
+        chat_box, box = page.locator(".chat").bounding_box(), panel.bounding_box()
+        f.check(w, chat_box and box and chat_box["x"] + chat_box["width"] <= box["x"] + 1, "the panel is beside the chat")
+    s.shot("panel-preset", whole=False)
+    panel.locator(".page-head a[title=Back]").click()
+    page.wait_for_url(f"**{chat}/presets", timeout=5000)
+    f.check(w, True, "back in the panel goes to the presets list, still in the panel")
+    panel.locator("a.grow").first.click()
+    page.wait_for_url(f"**{chat}/presets/*", timeout=5000)
+    f.check(w, kept(), "links inside the panel stay in it")
+    page.go_back()
+    page.wait_for_url(f"**{chat}/presets", timeout=5000)
+    page.go_back()
+    page.wait_for_url(f"**{chat}/presets/*", timeout=5000)
+    page.go_back()
+    page.wait_for_url(f"**{chat}", timeout=5000)
+    page.wait_for_timeout(200)
+    f.check(w, panel.count() == 0 and kept(), "browser back steps back through the panel, then closes it")
+    f.check(w, same_scroll(), "and the chat is where it was")
+
+    # The top bar's Settings opens beside the chat; its links stay there.
+    page.locator(".topbar a", has_text="Settings").click()
+    page.wait_for_url(f"**{chat}/settings", timeout=5000)
+    panel.locator("a", has_text="Manage connections").click()
+    page.wait_for_url(f"**{chat}/connections", timeout=5000)
+    f.check(w, kept(), "Settings and its links open in the panel")
+    panel.locator("a.panel-close").click()
+    page.wait_for_url(f"**{chat}", timeout=5000)
+    page.wait_for_timeout(200)
+    f.check(w, panel.count() == 0 and kept() and same_scroll(), "the close button closes it, the chat unchanged")
+
+    # The character, and the prompt; a tool that's open closes it.
+    page.locator(".chat-tools a", has_text="Character").click()
+    page.wait_for_url(f"**{chat}/characters/{ids['aki']}", timeout=5000)
+    panel.locator(".page-head").wait_for()
+    f.check(w, page.locator(".chat-tools a.active", has_text="Character").count() == 1, "the open page's tool is marked")
+    if phone:  # the sheet covers the chat
+        panel.locator("a.panel-close").click()
+        page.wait_for_url(f"**{chat}", timeout=5000)
+    page.locator(".chat-tools a", has_text="Prompt").click()
+    page.wait_for_url(f"**{chat}/prompt", timeout=5000)
+    panel.locator(".inspector").wait_for()
+    f.check(w, panel.locator(".inspector").count() == 1, "the prompt shows in the panel")
+    if not phone:
+        page.locator(".chat-tools a", has_text="Prompt").click()
+        page.wait_for_url(f"**{chat}", timeout=5000)
+        f.check(w, panel.count() == 0, "its tool again closes the panel")
+
+    # Reloading a panel's address opens the same.
+    s.goto(f"{chat}/lorebooks/{ids['world']}")
+    f.check(w, panel.locator(".lorebook-editor").count() == 1 and page.locator(".chat .messages").count() == 1,
+            "a panel's address opens the chat with it")
+
+    if not phone:
+        handle = page.locator(".panel-resize").bounding_box()
+        before = panel.bounding_box()["width"]
+        page.mouse.move(handle["x"] + 4, handle["y"] + 200)
+        page.mouse.down()
+        page.mouse.move(handle["x"] - 116, handle["y"] + 200, steps=5)
+        page.mouse.up()
+        after = panel.bounding_box()["width"]
+        f.check(w, abs(after - before - 120) <= 4, f"the panel's width is dragged from its edge ({before} → {after})")
+        s.goto(f"{chat}/settings")
+        f.check(w, abs(panel.bounding_box()["width"] - after) <= 2, "and remembered")
+        page.evaluate("() => localStorage.removeItem('shima.panel-width')")
+    s.layout("side panel")
+    s.no_errors("side panel")
+
+
 def wait_saved(page):
     """Wait for every open editor to have saved (autosave.rs)."""
     page.wait_for_timeout(100)  # the editor notices a change on the next tick
@@ -1240,6 +1339,18 @@ def mock_last():
         return r.read().decode()
 
 
+def picked_centred(page):
+    """Whether the open picker's highlighted option is its ticked one, in
+    the middle of the list (within a row)."""
+    return page.evaluate("""() => {
+        const ul = document.querySelector('.search-pop .combobox-list');
+        const li = ul && ul.querySelector('li.highlight');
+        if (!li || li.getAttribute('aria-selected') !== 'true') return false;
+        const u = ul.getBoundingClientRect(), l = li.getBoundingClientRect();
+        return ul.scrollTop > 0 && Math.abs((l.top + l.bottom) / 2 - (u.top + u.bottom) / 2) <= l.height;
+    }""")
+
+
 def check_reply_with(s, ids):
     print(f"- {s.name} switching connection, model and preset in a chat")
     page, f, w = s.page, s.failures, s.where("reply with")
@@ -1255,6 +1366,9 @@ def check_reply_with(s, ids):
 
     # The model: picked from the provider's list, used by the next swipe.
     chip("Model").click()
+    page.wait_for_selector(".search-pop li[aria-selected=true]", timeout=5000)
+    page.wait_for_timeout(100)
+    f.check(w, picked_centred(page), "the model list, once it arrives, shows the current model in the middle")
     page.locator(".search-pop li[role=option]", has_text="mock-small").click()
     page.wait_for_function("document.querySelector('.reply-with button[aria-label=Model]').innerText.includes('mock-small')", timeout=5000)
     f.check(w, next(c for c in api.get("/api/connections").json() if c["id"] == conn["id"])["model"] == "mock-small",
@@ -1544,11 +1658,15 @@ def run_viewport(browser, name, opts, out, failures, ids, only):
         ("character-lorebook", f"/characters/{ids['aki']}/lorebook", None),
         ("settings", "/settings", None),
         ("connections", "/connections", None),
+        ("chat-preset", f"/chat/{ids['chat']}/presets/{ids['preset']}", None),
+        ("chat-character", f"/chat/{ids['chat']}/characters/{ids['aki']}", None),
+        ("chat-settings", f"/chat/{ids['chat']}/settings", None),
+        ("chat-prompt", f"/chat/{ids['chat']}/prompt", None),
         ("connection-edit", "/connections", lambda pg: pg.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()),
     ]
     checks = [check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
               check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
-              check_character_page, check_importers, check_library, check_autosave, check_reply_with]
+              check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel]
     for label, path, prep in pages:
         if only and only not in label:
             continue
@@ -1557,7 +1675,7 @@ def run_viewport(browser, name, opts, out, failures, ids, only):
         except Exception as e:
             failures.add(s.where(label), f"{label}: crashed: {e}")
     for check in checks:
-        if only and only not in check.__name__:
+        if only and not any(o in check.__name__ for o in only.split(",")):
             continue
         try:
             check(s, ids)
@@ -1575,7 +1693,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--out", default=str(ROOT / "target" / "browser-check"))
-    ap.add_argument("--only", help="run only checks whose name contains this")
+    ap.add_argument("--only", help="run only checks whose name contains this (or one of these, comma-separated)")
     ap.add_argument("--headed", action="store_true")
     args = ap.parse_args()
     out = Path(args.out)
