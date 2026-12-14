@@ -263,6 +263,13 @@ LAYOUT_JS = r"""
     if (['svg', 'path', 'select', 'input', 'textarea'].includes(el.tagName.toLowerCase())) continue;
     if (el.scrollWidth > el.clientWidth + 2) issues.add(`${desc(el)} overflows its box by ${el.scrollWidth - el.clientWidth}px`);
   }
+  // Text cut to an ellipsis is fine; cut to a letter or two, it's unreadable.
+  for (const el of document.querySelectorAll('.app *')) {
+    if (hidden(el) || el.clientWidth === 0) continue;
+    const cs = getComputedStyle(el);
+    if (cs.textOverflow !== 'ellipsis' || el.scrollWidth <= el.clientWidth + 1) continue;
+    if (el.clientWidth < parseFloat(cs.fontSize) * 3) issues.add(`${desc(el)} is squeezed to ${el.clientWidth}px`);
+  }
   for (const b of document.querySelectorAll('button.icon, a.icon')) {
     if (hidden(b)) continue;
     const r = b.getBoundingClientRect();
@@ -384,6 +391,16 @@ def check_markdown(s, ids):
     f.check(w, look["nextTag"] == "TABLE" and look["gap"] >= 6, f"space between a code block and a table ({look['gap']}px)")
     f.check(w, msg.locator(".codeblock .hl-kw").count() > 0, "code block highlighted")
     f.check(w, msg.locator("input[type=checkbox][disabled]").count() == 2, "task list checkboxes")
+    off = msg.evaluate("""m => [...m.querySelectorAll('li > input[type=checkbox]')].map(c => {
+        const li = c.parentElement, range = document.createRange();
+        range.selectNodeContents(li);
+        const line = [...range.getClientRects()].find(r => r.width > 2 && r.left > c.getBoundingClientRect().right);
+        const cb = c.getBoundingClientRect();
+        return line ? Math.abs((cb.top + cb.bottom) / 2 - (line.top + line.bottom) / 2) : 99;
+    })""")
+    f.check(w, off and max(off) <= 3, f"task checkboxes are centered on their line ({off})")
+    f.check(w, msg.evaluate("m => getComputedStyle(m.querySelector('li:has(> input[type=checkbox])')).listStyleType") == "none",
+            "task items have no bullet")
     f.check(w, not s.page.evaluate("window.__pwned === true"), "scripts and event handlers don't run")
     f.check(w, msg.locator("script, img[onerror], [onclick], [style]").count() == 0, "unsafe tags and attributes removed")
     notes = s.page.locator(".creator-notes")
@@ -539,30 +556,46 @@ def check_preset_editor(s, ids):
     # Macros in help text look like code.
     f.check(w, page.locator(".preset-main .hint code.macro", has_text="{{user}}").count() >= 1, "macros in hints are shown as code")
 
-    # Drag the main prompt down two places, by its title bar.
+    # Drag the main prompt down two places, by its title bar. It's open: it
+    # closes for the drag, and opens again after.
+    std_row.locator(".block-name").first.click()
     page.locator(".preset-main > section > .blocks > li.block").first.scroll_into_view_if_needed()
     scroll0 = page.evaluate("document.querySelector('.page').scrollTop")
     first = page.locator(".preset-main > section > .blocks > li.block").first
     first_box = first.bounding_box()
     handle = first.locator(".block-name").first
-    third = page.locator(".preset-main > section > .blocks > li.block").nth(2).bounding_box()
-    drag(page, handle, third["y"] + third["height"] * 0.75)
+    # Start the drag, then aim at the third block where it is once the
+    # dragged one has closed.
+    hb = handle.bounding_box()
+    drag(page, handle, hb["y"] + hb["height"] / 2 + 8, steps=2)
+    page.wait_for_timeout(100)
+    f.check(w, abs(page.evaluate("document.querySelector('.page').scrollTop") - scroll0) < 2, "the list doesn't jump when the drag starts")
+    third = page.locator(".preset-main > section > .blocks > li.block:not(.drag-source)").nth(2).bounding_box()
+    target = third["y"] + third["height"] * 0.75
+    for i in range(1, 9):
+        page.mouse.move(hb["x"] + 20, hb["y"] + 8 + (target - hb["y"] - 8) * i / 8)
+        page.wait_for_timeout(16)
     f.check(w, page.locator(".block-placeholder").count() == 1, "a placeholder marks the drop place")
     f.check(w, page.locator(".drag-ghost").count() == 1, "the dragged block follows the pointer")
     f.check(w, page.evaluate("document.body.classList.contains('dragging')"), "grabbing cursor while dragging")
     ph = page.locator(".block-placeholder").bounding_box()
-    f.check(w, abs(ph["height"] - first_box["height"]) < 2, "the placeholder has the block's height")
-    f.check(w, abs(page.evaluate("document.querySelector('.page').scrollTop") - scroll0) < 2, "the list doesn't jump when the drag starts")
+    f.check(w, ph["height"] < 70, f"an open block closes while dragged ({ph['height']:.0f}px)")
+    ghost = page.locator(".drag-ghost").bounding_box()
+    f.check(w, ghost and ghost["height"] < 70 and page.locator(".drag-ghost .block-body").count() == 0,
+            "...and so does the copy that follows the pointer")
     s.shot("preset-dragging", whole=False)
+    slot = page.evaluate("""() => [...document.querySelectorAll('.preset-main > section > .blocks > li')]
+        .filter(li => !li.classList.contains('drag-source')).findIndex(li => li.classList.contains('block-placeholder'))""")
     page.mouse.up()
     page.wait_for_timeout(200)
     names = block_names(page)
-    f.check(w, names[:3] == ["Style guide 2", "Character description", "Main prompt"] or names.index("Main prompt") == 2,
-            f"dropped where the placeholder was ({names[:4]})")
+    f.check(w, slot >= 2 and "Main prompt" in names and names.index("Main prompt") == slot,
+            f"dropped where the placeholder was (slot {slot}: {names[:4]})")
     f.check(w, page.locator(".block-placeholder, .drag-ghost").count() == 0 and not page.evaluate("document.body.classList.contains('dragging')"),
             "drag state cleaned up")
-    f.check(w, page.locator("li.block", has_text="Main prompt").first.locator(".block-body").count() == 0,
-            "dragging by the title doesn't open the block")
+    f.check(w, page.locator("li.block", has_text="Main prompt").first.locator(".block-body").count() == 1,
+            "it opens again when dropped (and the drag didn't toggle it)")
+    page.locator("li.block", has_text="Main prompt").first.locator(".block-name").first.click()
 
     # Drag a custom block into the chat history, under the first bar.
     # It's off screen: hold the block at the bottom edge until the list
@@ -594,6 +627,20 @@ def check_preset_editor(s, ids):
     row.locator("button[title='Move up']").click()
     page.wait_for_timeout(100)
     f.check(w, block_names(page, nested=True).index("Last reminder") < 2, "move up crosses into the group above")
+
+    # Dragging the chat history closes the blocks inside it; cancelling (Escape) opens them again.
+    inner = page.locator(".blocks.nested > li.block", has_text="Last reminder").first
+    inner.locator(".block-name").first.click()
+    hist_handle = page.locator("li.block", has=page.locator(".blocks.nested")).first.locator(":scope > .block-head .handle")
+    hy = hist_handle.bounding_box()
+    drag(page, hist_handle, hy["y"] - 40, steps=4)
+    page.wait_for_timeout(100)
+    f.check(w, page.locator(".blocks.nested .block-body").count() == 0, "dragging the history closes the blocks in it")
+    page.keyboard.press("Escape")
+    page.mouse.up()
+    page.wait_for_timeout(100)
+    f.check(w, inner.locator(".block-body").count() == 1, "...and they open again after")
+    inner.locator(".block-name").first.click()
 
     # Sampling per provider.
     sel = page.locator("select[aria-label=Provider]")
@@ -640,6 +687,8 @@ def check_lorebook(s, ids):
     print(f"- {s.name} lorebook entries")
     s.goto(f"/lorebooks/{ids['world']}")
     page, f, w = s.page, s.failures, s.where("lorebook")
+    f.check(w, page.locator("label", has=page.locator(".field-label", has_text="Description")).locator("textarea").count() == 1,
+            "the book's description is a text area")
     entry = page.locator("li.entry").first
     box, parent = entry.bounding_box(), page.locator("ul.entries").bounding_box()
     f.check(w, box["x"] + box["width"] <= parent["x"] + parent["width"] + 1, "an entry with many keywords stays inside the list")
@@ -656,6 +705,11 @@ def check_lorebook(s, ids):
             "reopened entry shows the edit")
     s.shot("lorebook-entry-open")
     s.layout("lorebook entry open")
+    # The list of books: rows don't underline on hover.
+    s.goto("/lorebooks")
+    link = page.locator(".list-item a.grow").first
+    link.hover()
+    f.check(w, link.evaluate("e => getComputedStyle(e).textDecorationLine") == "none", "list rows don't underline on hover")
     s.no_errors("lorebook")
 
 
@@ -664,20 +718,28 @@ def check_model_picker(s, ids):
     s.goto("/connections")
     page, f, w = s.page, s.failures, s.where("model picker")
     page.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()
-    model = page.locator(".combobox input").first
-    model.click()
+    model = page.locator(".combobox > input").first
+    model.fill("my-own-model")
+    f.check(w, page.locator(".search-pop").count() == 0, "typing a model doesn't open the list")
+    f.check(w, model.input_value() == "my-own-model", "any text can be typed")
+    page.locator(".combobox-toggle").click()
     page.wait_for_selector(".combobox-list li[role=option]", timeout=5000)
     opts = page.locator(".combobox-list li[role=option]")
     f.check(w, opts.count() == 3, f"lists the provider's models ({opts.count()})")
-    f.check(w, page.locator(".combobox-list li[aria-selected=true]").count() == 1, "the current model is ticked")
-    model.fill("othr")
+    search = page.locator(".search-pop input")
+    f.check(w, search.evaluate("e => e === document.activeElement"), "the list has its own search box, focused")
+    search.fill("othr")
     page.wait_for_timeout(100)
-    items = page.locator(".combobox-list li[role=option]").all_inner_texts()
+    items = opts.all_inner_texts()
     f.check(w, items and "other-model" in items[0], f"fuzzy search ({items})")
-    model.fill("my-own-model")
-    f.check(w, model.input_value() == "my-own-model", "any text can be typed")
+    f.check(w, model.input_value() == "my-own-model", "searching doesn't change the value")
     s.shot("model-picker", whole=False)
+    search.press("Enter")
+    f.check(w, model.input_value() == "other-model" and page.locator(".search-pop").count() == 0, "Enter picks the match and closes")
+    page.locator(".combobox-toggle").click()
+    f.check(w, page.locator(".combobox-list li[aria-selected=true]", has_text="other-model").count() == 1, "the current model is ticked")
     page.keyboard.press("Escape")
+    f.check(w, page.locator(".search-pop").count() == 0, "Escape closes the list")
     s.no_errors("model picker")
 
 
@@ -709,6 +771,10 @@ def check_personas(s, ids):
     s.layout("personas")
     # Switch persona from the chat.
     s.goto(f"/chat/{ids['chat']}")
+    f.check(w, page.locator(".composer .composer-avatar .avatar").count() == 1, "your persona's picture is beside the message box")
+    tools = page.locator(".composer-wrap .tools")
+    order = tools.evaluate("t => [...t.children].map(c => c.className || c.tagName)")
+    f.check(w, "persona" in order[0] and any("secondary" in c for c in order[-1:]), f"name on the left, actions on the right ({order})")
     picker = page.locator("select[aria-label=Persona]")
     f.check(w, picker.count() == 1, "the chat has a persona picker")
     if picker.count():
@@ -730,26 +796,58 @@ def check_lore_panel(s, ids):
     f.check(w, button.inner_text().strip() == "Lore · 3", f"the button counts every book in use ({button.inner_text()!r})")
     button.click()
     panel = page.locator(".lore-panel")
-    rows = panel.locator("label.lore-pick")
-    panel.locator("label.lore-pick", has_text="Old magic").wait_for()
-    texts = [t.replace("\n", " ") for t in rows.all_inner_texts()]
+    panel.locator(".lore-pick", has_text="Willowmere").wait_for()
+    texts = [t.replace("\n", " ") for t in panel.locator(".lore-pick").all_inner_texts()]
     def row(name):
         return next((t for t in texts if name in t), "")
     f.check(w, "character" in row("card lorebook"), f"the card's own book, from the character ({texts})")
     f.check(w, "character" in row("World"), "a book linked to the character")
     f.check(w, "global" in row("Willowmere"), "a global book")
-    f.check(w, row("Old magic") and "global" not in row("Old magic") and "character" not in row("Old magic"),
-            "an unused book, without a label")
-    f.check(w, rows.first.locator("input").is_disabled(), "books from elsewhere can't be unticked here")
-    magic = panel.locator("label.lore-pick", has_text="Old magic").locator("input")
-    magic.check()
+    f.check(w, not row("Old magic"), "books not in use aren't listed")
+    f.check(w, panel.locator(".lore-pick button[title=Remove]").count() == 0, "books from elsewhere can't be removed here")
+    f.check(w, panel.locator("p.hint").count() == 0, "no explanation paragraph")
+    panel.locator("button", has_text="Add lorebook").click()
+    found = panel.locator(".search-pop li[role=option]").all_inner_texts()
+    f.check(w, len(found) == 1 and "Old magic" in found[0], f"the search offers only books not in use ({found})")
+    panel.locator(".search-pop input").fill("magic")
+    panel.locator(".search-pop input").press("Enter")
     page.wait_for_timeout(300)
-    f.check(w, button.inner_text().strip() == "Lore · 4", "ticking one adds it to the chat")
-    magic.uncheck()
-    page.wait_for_timeout(300)
+    f.check(w, button.inner_text().strip() == "Lore · 4", "adding one adds it to the chat")
     s.shot("lore-panel", whole=False)
+    panel.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
+    page.wait_for_timeout(300)
+    f.check(w, button.inner_text().strip() == "Lore · 3", "and it can be removed")
     s.layout("lore panel")
     s.no_errors("lore panel")
+
+
+def check_character_page(s, ids):
+    print(f"- {s.name} character page")
+    s.goto(f"/characters/{ids['aki']}")
+    page, f, w = s.page, s.failures, s.where("character page")
+    # Linking a lorebook updates in place: the page isn't rebuilt.
+    page.evaluate("document.querySelector('.page h1').dataset.mark = 'kept'")
+    page.locator("button", has_text="Add lorebook").click()
+    page.locator(".search-pop input").fill("magic")
+    page.locator(".search-pop input").press("Enter")
+    page.wait_for_selector(".lore-pick:has-text('Old magic')", timeout=5000)
+    page.wait_for_timeout(500)
+    f.check(w, page.evaluate("document.querySelector('.page h1')?.dataset.mark") == "kept", "linking a lorebook doesn't rebuild the page")
+    page.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
+    # Greetings can be reordered.
+    page.locator("button", has_text="Edit").first.click()
+    add = page.locator("button", has_text="Add a greeting")
+    add.click()
+    add.click()
+    rows = page.locator(".field", has=page.locator(".field-label", has_text="Alternate greetings")).locator(".row.top")
+    rows.nth(0).locator("textarea").fill("First")
+    rows.nth(1).locator("textarea").fill("Second")
+    f.check(w, rows.nth(0).locator("button[title='Move up']").is_disabled(), "the first greeting can't move up")
+    rows.nth(0).locator("button[title='Move down']").click()
+    order = [rows.nth(i).locator("textarea").input_value() for i in range(2)]
+    f.check(w, order == ["Second", "First"], f"greetings move down ({order})")
+    s.shot("character-greetings", whole=False)
+    s.no_errors("character page")
 
 
 # ---------------------------------------------------------------- main
@@ -787,7 +885,7 @@ def run_viewport(browser, name, opts, out, failures, ids, only):
         ("connection-edit", "/connections", lambda pg: pg.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()),
     ]
     checks = [check_markdown, check_chat_scroll, check_message_editor, check_preset_editor,
-              check_lorebook, check_model_picker, check_personas, check_lore_panel]
+              check_lorebook, check_model_picker, check_personas, check_lore_panel, check_character_page]
     for label, path, prep in pages:
         if only and only not in label:
             continue

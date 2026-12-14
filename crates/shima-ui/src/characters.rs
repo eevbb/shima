@@ -129,10 +129,16 @@ fn CharacterScreen(id: Uuid) -> impl IntoView {
         socket.version(Resource::Characters);
         api::character(id)
     });
+    // The page is rebuilt when the character changes, but not for its linked
+    // lorebooks: those update in place (rebuilding flickers, and loses state).
+    let shown =
+        Memo::new(move |_| detail.get().map(|r| r.map(|d| CharacterDetail { lorebooks: Vec::new(), ..d })));
+    let linked =
+        Signal::derive(move || detail.get().and_then(Result::ok).map(|d| d.lorebooks).unwrap_or_default());
     view! {
         <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
-            {move || detail.get().map(|r| match r {
-                Ok(detail) => view! { <CharacterDetailView detail /> }.into_any(),
+            {move || shown.get().map(|r| match r {
+                Ok(detail) => view! { <CharacterDetailView detail linked /> }.into_any(),
                 Err(e) => view! { <p class="error">{e}</p> }.into_any(),
             })}
         </Transition>
@@ -140,7 +146,7 @@ fn CharacterScreen(id: Uuid) -> impl IntoView {
 }
 
 #[component]
-fn CharacterDetailView(detail: CharacterDetail) -> impl IntoView {
+fn CharacterDetailView(detail: CharacterDetail, linked: Signal<Vec<Uuid>>) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let s = detail.summary.clone();
     let id = s.id;
@@ -177,9 +183,7 @@ fn CharacterDetailView(detail: CharacterDetail) -> impl IntoView {
         Ok(())
     });
     let title = s.name.clone();
-    let linked = RwSignal::new(detail.lorebooks.clone());
     let set_linked = move |ids: Vec<Uuid>| {
-        linked.set(ids.clone());
         spawn_local(async move {
             if let Err(e) = api::set_character_lorebooks(id, &ids).await {
                 error.set(Some(e));
@@ -375,10 +379,27 @@ where
                 }
             })
         };
+        // Rows are keyed by position: moving one swaps the texts.
+        let swap = move |with: usize| {
+            alternates.update(|a| {
+                if i < a.len() && with < a.len() {
+                    a.swap(i, with);
+                }
+            })
+        };
+        let last = move || alternates.with(Vec::len).saturating_sub(1);
         view! {
             <div class="row top">
                 <textarea class="grow" rows=3 prop:value=value on:input=on_input></textarea>
-                <button type="button" class="icon" title="Remove" on:click=remove><Icon icon=Ic::Close /></button>
+                <div class="icon-column">
+                    <button type="button" class="icon" title="Remove" on:click=remove><Icon icon=Ic::Close /></button>
+                    <button type="button" class="icon" title="Move up" disabled=i == 0 on:click=move |_| swap(i.wrapping_sub(1))>
+                        <Icon icon=Ic::Up />
+                    </button>
+                    <button type="button" class="icon" title="Move down" disabled={move || i >= last()} on:click=move |_| swap(i + 1)>
+                        <Icon icon=Ic::Down />
+                    </button>
+                </div>
             </div>
         }
     };

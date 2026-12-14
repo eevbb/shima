@@ -306,7 +306,7 @@ fn PersonaEditor(
                     }}</span>
                 </span>
                 {move || is_default.get().then(|| view! { <span class="tag accent">"default"</span> })}
-                <span class="chevron"><Icon icon=Ic::Down /></span>
+                <span class="chevron"><Icon icon=Ic::Chevron /></span>
             </button>
             {move || is_open().then(|| view! {
                 <div class="persona-body stack">

@@ -372,20 +372,21 @@ fn ConnectionForm(
                     }
                 })}
             <div class="field">
-                <span class="field-head"><FieldLabel text="Model" info="The model replies are written by. Pick one from the list (it's fetched from the provider when you open it) or type any model name: whatever you type is sent as is.\n\nSome servers (local ones, proxies) don't list models; type the name then." /></span>
+                <span class="field-head"><FieldLabel text="Model" info="The model replies are written by. Type any model name, or open the list beside it to search the provider's models (fetched when you open it). Whatever is in the box is sent as is.\n\nSome servers (local ones, proxies) don't list models; type the name then." /></span>
                 <div class="row tight">
                     <Combobox
                         value=model
                         options=Signal::derive(move || models.get().into_iter().map(|m| ComboOption { value: m.id, label: m.name }).collect::<Vec<_>>())
                         on_open=Callback::new(move |()| if !fetched.get_untracked() { fetch_models() })
                         empty=Signal::derive(move || {
-                            if models.with(Vec::is_empty) && fetched.get() {
-                                "No models listed; your text is used as is.".to_owned()
+                            if fetched.get() {
+                                "This server lists no models: type the name in the box.".to_owned()
                             } else {
-                                "No matches; your text is used as is.".to_owned()
+                                "Loading models…".to_owned()
                             }
                         })
                         placeholder="e.g. gpt-4o, claude-sonnet-5-5"
+                        search="Search models"
                     />
                     <button type="button" class="icon" title="Fetch the model list again" on:click=move |_| fetch_models()>
                         <Icon icon=Ic::Refresh />

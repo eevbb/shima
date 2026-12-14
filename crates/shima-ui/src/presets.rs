@@ -201,6 +201,8 @@ struct DragCtx {
     grab_y: f64,
     last_y: f64,
     scroll: Option<IntervalHandle>,
+    /// Blocks closed for the drag, to open again after it.
+    reopen: Vec<Uuid>,
 }
 
 /// Everything the block rows share. Rows edit the preset through it.
@@ -263,7 +265,7 @@ impl Editor {
 
     /// A press on the grip: the drag starts at once (and on touch too).
     fn grab(self, id: Uuid, ev: &web_sys::PointerEvent, row: &web_sys::HtmlElement) {
-        if ev.button() != 0 || self.dragging.get_untracked().is_some() {
+        if ev.button() != 0 || self.ctx.with_value(Option::is_some) {
             return;
         }
         ev.prevent_default();
@@ -274,7 +276,7 @@ impl Editor {
     /// Not on touch, where moving a finger there scrolls the page.
     fn press(self, id: Uuid, ev: &web_sys::PointerEvent, row: &web_sys::HtmlElement) {
         self.dragged.set_value(false);
-        if ev.button() != 0 || ev.pointer_type() == "touch" || self.dragging.get_untracked().is_some() {
+        if ev.button() != 0 || ev.pointer_type() == "touch" || self.ctx.with_value(Option::is_some) {
             return;
         }
         // Checkboxes, inputs and the icon buttons keep their own behavior.
@@ -290,7 +292,45 @@ impl Editor {
         self.pressed.set_value(Some(Pressed { id, x, y, row: row.clone() }));
     }
 
+    /// Open blocks close for the drag (the chat history closes the blocks
+    /// in it), so what's dragged is the title; they reopen when dropped.
     fn start_drag(self, id: Uuid, y: f64, row: &web_sys::HtmlElement) {
+        let history = self.preset.with_untracked(|p| p.blocks.iter().any(|b| b.id == id && is_history(b)));
+        let lay = self.layout.get_untracked();
+        let closing: Vec<Uuid> = self.expanded.with_untracked(|open| {
+            let inside = lay.chat.iter().filter(|_| history).filter_map(|r| match r {
+                Row::Block(b) => Some(*b),
+                _ => None,
+            });
+            std::iter::once(id).chain(inside).filter(|b| open.contains(b)).collect()
+        });
+        self.ctx.set_value(Some(DragCtx {
+            ghost: None,
+            grab_y: 0.0,
+            last_y: y,
+            scroll: None,
+            reopen: closing.clone(),
+        }));
+        if closing.is_empty() {
+            self.begin_drag(id, y, row);
+            return;
+        }
+        self.expanded.update(|open| {
+            for b in &closing {
+                open.remove(b);
+            }
+        });
+        // Measure once the page shows them closed (unless let go by then).
+        let row = row.clone();
+        request_animation_frame(move || {
+            let Some(last_y) = self.ctx.with_value(|c| c.as_ref().map(|c| c.last_y)) else { return };
+            self.begin_drag(id, y, &row);
+            self.drag_move(last_y);
+        });
+    }
+
+    /// `y` is where the block was pressed.
+    fn begin_drag(self, id: Uuid, y: f64, row: &web_sys::HtmlElement) {
         let rect = row.get_bounding_client_rect();
         let ghost =
             row.clone_node_with_deep(true).ok().and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok());
@@ -308,7 +348,14 @@ impl Editor {
         }
         // Scroll the page while the pointer is near its top or bottom edge.
         let scroll = set_interval_with_handle(move || self.auto_scroll(), Duration::from_millis(16)).ok();
-        self.ctx.set_value(Some(DragCtx { ghost, grab_y: y - rect.top(), last_y: y, scroll }));
+        let grab_y = (y - rect.top()).clamp(0.0, rect.height());
+        self.ctx.update_value(|c| {
+            if let Some(c) = c {
+                c.ghost = ghost;
+                c.grab_y = grab_y;
+                c.scroll = scroll;
+            }
+        });
         // The placeholder takes the block's exact place, so nothing moves yet.
         self.height.set(rect.height());
         self.slot.set(block_order::current_slot(&self.layout.get_untracked(), id));
@@ -329,9 +376,6 @@ impl Editor {
     }
 
     fn drag_move(self, y: f64) {
-        if self.dragging.get_untracked().is_none() {
-            return;
-        }
         self.ctx.update_value(|c| {
             if let Some(c) = c {
                 c.last_y = y;
@@ -341,6 +385,9 @@ impl Editor {
                 }
             }
         });
+        if self.dragging.get_untracked().is_none() {
+            return;
+        }
         let slot = self.slot_at(y);
         if slot != self.slot.get_untracked() {
             self.slot.set(slot);
@@ -398,19 +445,22 @@ impl Editor {
 
     fn end_drag(self, commit: bool) {
         self.pressed.set_value(None);
-        let Some(id) = self.dragging.get_untracked() else { return };
-        self.dragged.set_value(true);
-        if let Some(c) = self.ctx.try_update_value(Option::take).flatten() {
-            if let Some(g) = c.ghost {
-                g.remove();
-            }
-            if let Some(s) = c.scroll {
-                s.clear();
-            }
+        let Some(c) = self.ctx.try_update_value(Option::take).flatten() else { return };
+        if let Some(g) = c.ghost {
+            g.remove();
+        }
+        if let Some(s) = c.scroll {
+            s.clear();
         }
         if let Some(body) = document().body() {
             let _ = body.class_list().remove_1("dragging");
         }
+        // What closed for the drag opens again.
+        if !c.reopen.is_empty() {
+            self.expanded.update(|open| open.extend(c.reopen));
+        }
+        let Some(id) = self.dragging.get_untracked() else { return };
+        self.dragged.set_value(true);
         let slot = self.slot.get_untracked();
         if commit
             && let Some(slot) = slot
@@ -423,19 +473,20 @@ impl Editor {
     }
 }
 
-/// The icon of a standard block, matching the pages its text comes from.
+/// The icon of a standard block: where its text comes from.
 fn kind_icon(kind: BlockKind) -> Ic {
     match kind {
-        BlockKind::Custom => Ic::Edit,
-        BlockKind::MainPrompt => Ic::Compass,
-        BlockKind::Description => Ic::Characters,
-        BlockKind::Personality => Ic::Smile,
-        BlockKind::Scenario => Ic::Map,
+        // The preset's own instructions, which a card can replace.
+        BlockKind::MainPrompt | BlockKind::PostHistory => Ic::Compass,
+        // The character's fields.
+        BlockKind::Description
+        | BlockKind::Personality
+        | BlockKind::Scenario
+        | BlockKind::ExampleDialogue => Ic::Characters,
         BlockKind::Persona => Ic::UserCircle,
-        BlockKind::ExampleDialogue => Ic::Dialogue,
         BlockKind::ChatHistory => Ic::Chats,
-        BlockKind::PostHistory => Ic::Flag,
         BlockKind::LoreBefore | BlockKind::LoreAfter => Ic::Lorebooks,
+        BlockKind::Custom => Ic::Edit,
     }
 }
 
@@ -681,7 +732,7 @@ fn PresetEditor(mut initial: Preset) -> impl IntoView {
                             >
                                 <Icon icon=Ic::Plus />
                                 "Standard block"
-                                <Icon icon=Ic::Down />
+                                <Icon icon=Ic::Chevron />
                             </button>
                             {move || adding.get().then(|| {
                                 let missing = missing_markers();
@@ -873,6 +924,7 @@ fn BlockRow(id: Uuid) -> impl IntoView {
                 // The chat history is always sent, and always open: it holds blocks.
                 {if history {
                     view! {
+                        <span class="check-spacer" aria-hidden="true"></span>
                         <span class="block-name static">{name}</span>
                     }.into_any()
                 } else {

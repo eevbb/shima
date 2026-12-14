@@ -12,7 +12,9 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::socket::Socket;
-use crate::ui::{Actions, Field, Ic, Icon, NumberField, PageHeader, ParsedInput, SaveStatus, num};
+use crate::ui::{
+    Actions, Field, Ic, Icon, NumberField, PageHeader, ParsedInput, Pick, SaveStatus, SearchList, num,
+};
 use crate::util::{chosen_file, confirm, plural};
 
 #[component]
@@ -358,13 +360,14 @@ fn LorebookEditor(initial: Lorebook, target: Target, back: String, title: Option
 
             <section class="card stack">
                 <Field label="Description">
-                    <input
+                    <textarea
+                        rows=3
                         prop:value=move || meta.with(|m| m.description.clone().unwrap_or_default())
                         on:input=move |ev| {
                             let v = event_target_value(&ev);
                             edit_meta(&|m| m.description = Some(v.clone()).filter(|v| !v.is_empty()));
                         }
-                    />
+                    ></textarea>
                 </Field>
                 <div class="fields">
                     <Field label="Scan depth" hint="Recent messages searched. Empty: the preset's.">
@@ -612,12 +615,14 @@ fn EntryDetails(
     }
 }
 
-/// Checkboxes for choosing standalone lorebooks.
+/// The standalone lorebooks in use somewhere (a chat, a character, all
+/// your chats): a list of them, and a search to add more. Libraries can be
+/// large, so books not in use aren't listed until searched for.
 ///
 /// `locked` books are used anyway, from elsewhere (the character, your
-/// global ones): they're shown first, ticked and labeled with where they
-/// come from, and can't be changed here. `card_book` is the character's
-/// own embedded book (name, entries), shown the same way.
+/// global ones): they're listed with where they come from, and can't be
+/// removed here. `card_book` is the character's own embedded book (name,
+/// entries), shown the same way.
 #[component]
 pub fn LorebookPicker(
     #[prop(into)] selected: Signal<Vec<Uuid>>,
@@ -630,66 +635,104 @@ pub fn LorebookPicker(
         socket.version(Resource::Lorebooks);
         api::list_lorebooks()
     });
+    let books = Memo::new(move |_| books.get().and_then(Result::ok));
+    let adding = RwSignal::new(false);
+    let root = NodeRef::<leptos::html::Div>::new();
     let source = move |id: Uuid| locked.with(|l| l.iter().find(|(b, _)| *b == id).map(|(_, s)| *s));
-    let card_row = move || {
-        card_book.get().map(|(name, entries)| {
-            view! {
-                <label class="inline lore-pick locked">
-                    <input type="checkbox" checked disabled />
-                    <span class="grow">
-                        {name}
-                        <span class="muted small">{format!(" · {}", plural(entries, "entry"))}</span>
-                    </span>
-                    <span class="tag">"character"</span>
-                </label>
+    // The books in use, in order: from elsewhere first, then the chosen ones.
+    let rows = move || {
+        let all = books.get().unwrap_or_default();
+        let find = |id: Uuid| all.iter().find(|b| b.id == id).cloned();
+        let mut rows: Vec<(LorebookSummary, Option<&'static str>)> =
+            locked.get().into_iter().filter_map(|(id, from)| find(id).map(|b| (b, Some(from)))).collect();
+        for id in selected.get() {
+            if source(id).is_none()
+                && let Some(b) = find(id)
+            {
+                rows.push((b, None));
             }
-        })
+        }
+        rows
+    };
+    let options = Signal::derive(move || {
+        books
+            .get()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|b| source(b.id).is_none() && !selected.with(|s| s.contains(&b.id)))
+            .map(|b| Pick { key: b.id.to_string(), title: b.name, detail: Some(plural(b.entries, "entry")) })
+            .collect::<Vec<_>>()
+    });
+    let add = move |key: String| {
+        if let Ok(id) = Uuid::parse_str(&key) {
+            let mut ids = selected.get_untracked();
+            ids.retain(|x| *x != id);
+            ids.push(id);
+            on_change(ids);
+        }
+        adding.set(false);
+    };
+    let remove_book = move |id: Uuid| {
+        let mut ids = selected.get_untracked();
+        ids.retain(|x| *x != id);
+        on_change(ids);
+    };
+    let row = move |name: String, entries: usize, from: Option<&'static str>, remove: Option<Uuid>| {
+        view! {
+            <li class="lore-pick">
+                <Icon icon=Ic::Lorebooks />
+                <span class="grow clamp">
+                    {name}
+                    <span class="muted small">{format!(" · {}", plural(entries, "entry"))}</span>
+                </span>
+                {from.map(|s| view! { <span class="tag">{s}</span> })}
+                {remove.map(|id| view! {
+                    <button class="icon" title="Remove" on:click=move |_| remove_book(id)><Icon icon=Ic::Close /></button>
+                })}
+            </li>
+        }
     };
     view! {
-        <Transition fallback=|| view! { <p class="muted small">"Loading…"</p> }>
-            {move || books.get().map(|r| match r {
-                Err(e) => view! { <p class="error">{e}</p> }.into_any(),
-                Ok(list) if list.is_empty() && card_book.with(Option::is_none) => view! {
-                    <p class="muted small">"No lorebooks yet. " <a href="/lorebooks">"Make or import one"</a></p>
-                }.into_any(),
-                Ok(mut list) => {
-                    // The ones used anyway first; the rest keep their order.
-                    list.sort_by_key(|b| source(b.id).is_none());
-                    view! {
-                        <div class="stack tight">
-                            {card_row}
-                            {list.into_iter().map(|b| {
-                                let id = b.id;
-                                let from = move || source(id);
-                                let checked = move || from().is_some() || selected.with(|s| s.contains(&id));
-                                view! {
-                                    <label class="inline lore-pick" class:locked=move || from().is_some()>
-                                        <input
-                                            type="checkbox"
-                                            prop:checked=checked
-                                            disabled=move || from().is_some()
-                                            on:change=move |ev| {
-                                                let mut ids = selected.get_untracked();
-                                                ids.retain(|x| *x != id);
-                                                if event_target_checked(&ev) {
-                                                    ids.push(id);
-                                                }
-                                                on_change(ids);
-                                            }
-                                        />
-                                        <span class="grow">
-                                            {b.name}
-                                            <span class="muted small">{format!(" · {}", plural(b.entries, "entry"))}</span>
-                                        </span>
-                                        {move || from().map(|s| view! { <span class="tag">{s}</span> })}
-                                    </label>
-                                }
-                            }).collect_view()}
-                        </div>
-                    }.into_any()
+        <div class="stack tight lore-picker">
+            {move || {
+                let card = card_book.get().map(|(name, entries)| row(name, entries, Some("character"), None));
+                let list = rows();
+                let empty = card.is_none() && list.is_empty();
+                view! {
+                    {empty.then(|| view! { <p class="muted small">"None yet."</p> })}
+                    <ul class="lore-picked">
+                        {card}
+                        {list.into_iter().map(|(b, from)| {
+                            let id = b.id;
+                            row(b.name, b.entries, from, from.is_none().then_some(id))
+                        }).collect_view()}
+                    </ul>
                 }
-            })}
-        </Transition>
+            }}
+            <div class="lore-add" node_ref=root>
+                <button class="secondary small" class:active=adding on:click=move |_| adding.update(|v| *v = !*v)>
+                    <Icon icon=Ic::Plus />
+                    "Add lorebook"
+                </button>
+                {move || adding.get().then(|| view! {
+                    <SearchList
+                        options
+                        placeholder="Search lorebooks"
+                        limit=8
+                        within=root
+                        empty=Signal::derive(move || {
+                            if books.with(|b| b.as_ref().is_some_and(Vec::is_empty)) {
+                                "No lorebooks yet: make or import one on the Lorebooks page.".to_owned()
+                            } else {
+                                "Every lorebook is in use already.".to_owned()
+                            }
+                        })
+                        on_pick=add
+                        on_close=move || adding.set(false)
+                    />
+                })}
+            </div>
+        </div>
     }
 }
 

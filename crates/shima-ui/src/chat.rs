@@ -4,8 +4,9 @@ use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_navigate, use_params_map};
+use shima_protocol::UserInfo;
 use shima_protocol::chat::{Author, BranchChat, ChatCommand, GenerationKind, Message};
-use shima_protocol::settings::UserSettings;
+use shima_protocol::settings::{Persona, UserSettings};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
@@ -188,10 +189,6 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                         <strong class="grow">"Lorebooks this chat uses"</strong>
                         <button class="icon" title="Close" on:click=move |_| choosing_lore.set(false)><Icon icon=Ic::Close /></button>
                     </div>
-                    <p class="hint">
-                        "Tick a book to add it to this chat. Labeled ones come from the character (its page) or "
-                        "are your global ones (Settings)."
-                    </p>
                     <LorebookPicker
                         selected=chat_lorebooks
                         locked=other_lorebooks
@@ -475,15 +472,33 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         let chosen = view.chat.with(|c| c.as_ref().and_then(|c| c.header.persona_id));
         ctx.settings.with(|s| s.as_ref().and_then(|s| s.persona(chosen)).map(|p| p.id))
     };
+    // Who you write as: the persona's picture beside the box, its name above
+    // (a menu to switch, when you have more than one).
+    let me = expect_context::<UserInfo>();
+    let username = StoredValue::new(me.username.clone());
+    let current = move || {
+        let chosen = view.chat.with(|c| c.as_ref().and_then(|c| c.header.persona_id));
+        ctx.settings.with(|s| s.as_ref().and_then(|s| s.persona(chosen)).cloned())
+    };
+    let display = move |p: &Persona| {
+        if p.name.trim().is_empty() { username.get_value() } else { p.name.clone() }
+    };
+    let avatar = move || {
+        let p = current();
+        let name = p.as_ref().map_or_else(|| username.get_value(), display);
+        let url = p.as_ref().and_then(api::persona_avatar_url);
+        view! { <Avatar name url /> }
+    };
     let persona_picker = move || {
         let list = personas();
-        (list.len() > 1).then(|| {
-            view! {
-                <label class="persona-pick">
-                    <span class="muted small">"as"</span>
+        if list.len() <= 1 {
+            let name = current().map_or_else(|| username.get_value(), |p| display(&p));
+            return view! { <span class="persona-name">{name}</span> }.into_any();
+        }
+        view! {
+                <label class="persona-pick" title="Who you write as in this chat">
                     <select
                         aria-label="Persona"
-                        title="Who you write as in this chat"
                         on:change=move |ev| {
                             let id = Uuid::parse_str(&event_target_value(&ev)).ok();
                             ctx.run(ChatCommand::SetPersona { id });
@@ -491,13 +506,13 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                     >
                         {list.into_iter().map(|p| {
                             let id = p.id;
-                            let name = if p.name.trim().is_empty() { "(unnamed)".to_owned() } else { p.name };
+                            let name = display(&p);
                             view! { <option value=id.to_string() selected=move || playing() == Some(id)>{name}</option> }
                         }).collect_view()}
                     </select>
                 </label>
-            }
-        })
+        }
+        .into_any()
     };
 
     let send = move || {
@@ -534,28 +549,31 @@ fn Composer(ctx: Ctx) -> impl IntoView {
             {move || ctx.error.get().map(|e| view! { <p class="error small">{e}</p> })}
             {move || view.failure.get().map(|e| view! { <p class="error small">{format!("The reply failed: {e}")}</p> })}
             <div class="row tools">
+                {persona_picker}
+                <span class="grow"></span>
                 <button
                     class="secondary small"
                     disabled=generating
                     on:click=move |_| ctx.run(ChatCommand::Regenerate)
-                    title="Write another version of the last reply"
+                    title="Regenerate: write another version of the last reply"
+                    aria-label="Regenerate"
                 >
                     <Icon icon=Ic::Refresh />
-                    "Regenerate"
+                    <span class="label">"Regenerate"</span>
                 </button>
                 <button
                     class="secondary small"
                     disabled=move || generating() || !last_is_character()
                     on:click=move |_| ctx.run(ChatCommand::Continue)
-                    title="Make the last reply longer"
+                    title="Continue: make the last reply longer"
+                    aria-label="Continue"
                 >
                     <Icon icon=Ic::Continue />
-                    "Continue"
+                    <span class="label">"Continue"</span>
                 </button>
-                <span class="grow"></span>
-                {persona_picker}
             </div>
             <form class="composer" on:submit=on_submit>
+                <span class="composer-avatar">{avatar}</span>
                 <textarea
                     node_ref=textarea
                     bind:value=text

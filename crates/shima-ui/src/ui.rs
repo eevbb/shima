@@ -4,9 +4,12 @@
 //! - [`PageHeader`]: the title row at the top of a page (back link, title, actions).
 //! - [`Icon`]: SVG icons, centered in their button whatever the font.
 //! - [`Info`]: an (i) button that explains a setting in a dialog.
-//! - [`Combobox`]: a text input with a searchable list of suggestions.
+//! - [`Combobox`]: a text input with a list of suggestions beside it.
+//! - [`SearchList`]: a dropdown with its own search box, for picking from long lists.
 
+use leptos::html;
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 
 /// The icon set (24×24, stroked).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,12 +35,9 @@ pub enum Ic {
     Lorebooks,
     Settings,
     Plus,
+    Chevron,
     Compass,
-    Smile,
-    Map,
     UserCircle,
-    Dialogue,
-    Flag,
 }
 
 impl Ic {
@@ -64,16 +64,13 @@ impl Ic {
             Ic::Characters => "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
             Ic::Presets => "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
             Ic::Plus => "M12 5v14M5 12h14",
+            Ic::Chevron => "M6 9l6 6 6-6",
             Ic::Compass => {
                 "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM16.24 7.76l-2.12 6.36-6.36 2.12 2.12-6.36z"
             }
-            Ic::Smile => "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01",
-            Ic::Map => "M1 6v16l7-4 8 4 7-4V2l-7 4-8-4-7 4zM8 2v16M16 6v16",
             Ic::UserCircle => {
                 "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6.2 18.8a7 7 0 0 1 11.6 0"
             }
-            Ic::Dialogue => "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 8h8M8 12h5",
-            Ic::Flag => "M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1zM4 22v-7",
             Ic::Lorebooks => {
                 "M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"
             }
@@ -287,8 +284,9 @@ pub struct ComboOption {
     pub label: Option<String>,
 }
 
-/// A text input with a dropdown of suggestions, searched as you type. Any
-/// text is allowed; the option equal to it is shown ticked.
+/// A text input with a list of suggestions beside it. The input holds the
+/// value (any text is allowed); the list, opened with the arrow button (or
+/// ArrowDown), has its own search box, so searching never changes the value.
 #[component]
 pub fn Combobox(
     value: RwSignal<String>,
@@ -300,18 +298,116 @@ pub fn Combobox(
     #[prop(optional, into)]
     empty: Option<Signal<String>>,
     #[prop(optional, into)] placeholder: String,
+    /// The list's search box placeholder.
+    #[prop(default = "Search")]
+    search: &'static str,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
-    // What's typed since the list opened (the list isn't filtered by the old value).
+    let root = NodeRef::<html::Div>::new();
+    let input = NodeRef::<html::Input>::new();
+    let show = move || {
+        if !open.get_untracked() {
+            open.set(true);
+            if let Some(cb) = on_open {
+                cb.run(());
+            }
+        }
+    };
+    let close = move || {
+        open.set(false);
+        if let Some(el) = input.get_untracked() {
+            let _ = el.focus();
+        }
+    };
+    let items = Signal::derive(move || {
+        options
+            .get()
+            .into_iter()
+            .map(|o| Pick { key: o.value.clone(), title: o.value, detail: o.label })
+            .collect()
+    });
+    view! {
+        <div class="combobox" node_ref=root>
+            <input
+                class="mono"
+                node_ref=input
+                prop:value=value
+                placeholder=placeholder
+                autocapitalize="none"
+                autocomplete="off"
+                spellcheck="false"
+                on:input=move |ev| value.set(event_target_value(&ev))
+                on:keydown=move |ev| {
+                    if ev.key() == "ArrowDown" {
+                        ev.prevent_default();
+                        show();
+                    }
+                }
+            />
+            <button
+                type="button"
+                class="icon combobox-toggle"
+                title="Choose from the list"
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| if open.get_untracked() { open.set(false) } else { show() }
+            >
+                <Icon icon=Ic::Chevron />
+            </button>
+            {move || open.get().then(|| view! {
+                <SearchList
+                    options=items
+                    current=Signal::derive(move || value.get())
+                    mono=true
+                    placeholder=search
+                    empty=empty.unwrap_or_else(|| Signal::derive(|| "Nothing to choose from.".to_owned()))
+                    within=root
+                    on_pick=move |v| {
+                        value.set(v);
+                        close();
+                    }
+                    on_close=close
+                />
+            })}
+        </div>
+    }
+}
+
+/// One item in a [`SearchList`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pick {
+    /// What picking it gives back.
+    pub key: String,
+    pub title: String,
+    pub detail: Option<String>,
+}
+
+/// A dropdown with a search box and the items matching it (fuzzy), opened
+/// under whatever holds it (`within`, which must be `position: relative`).
+/// It closes on Escape and on a click outside `within`. Only `limit` items
+/// show at once: past that, the search narrows them down.
+#[component]
+pub fn SearchList(
+    #[prop(into)] options: Signal<Vec<Pick>>,
+    on_pick: impl Fn(String) + Copy + Send + Sync + 'static,
+    on_close: impl Fn() + Copy + Send + Sync + 'static,
+    within: NodeRef<html::Div>,
+    /// The key shown ticked.
+    #[prop(optional, into)]
+    current: Option<Signal<String>>,
+    #[prop(optional, into)] empty: Option<Signal<String>>,
+    placeholder: &'static str,
+    #[prop(default = 200)] limit: usize,
+    #[prop(optional)] mono: bool,
+) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let highlight = RwSignal::new(None::<usize>);
-    let shown = Memo::new(move |_| {
+    let matches = Memo::new(move |_| {
         let q = query.get();
-        let mut list: Vec<(i32, ComboOption)> = options
+        let mut list: Vec<(i32, Pick)> = options
             .get()
             .into_iter()
             .filter_map(|o| {
-                let best = [Some(o.value.as_str()), o.label.as_deref()]
+                let best = [Some(o.title.as_str()), o.detail.as_deref()]
                     .into_iter()
                     .flatten()
                     .filter_map(|t| fuzzy_score(&q, t))
@@ -322,34 +418,30 @@ pub fn Combobox(
         if !q.trim().is_empty() {
             list.sort_by_key(|(score, _)| -score);
         }
-        list.into_iter().map(|(_, o)| o).take(200).collect::<Vec<_>>()
+        list.into_iter().map(|(_, o)| o).collect::<Vec<_>>()
     });
-    let show = move || {
-        if !open.get_untracked() {
-            query.set(String::new());
-            highlight.set(None);
-            open.set(true);
-            if let Some(cb) = on_open {
-                cb.run(());
-            }
+    let shown = Memo::new(move |_| matches.with(|m| m.iter().take(limit).cloned().collect::<Vec<_>>()));
+    let hidden = move || matches.with(Vec::len).saturating_sub(limit);
+    let search = NodeRef::<html::Input>::new();
+    Effect::new(move |_| {
+        if let Some(el) = search.get() {
+            let _ = el.focus();
         }
-    };
-    let choose = move |v: String| {
-        value.set(v);
-        open.set(false);
-    };
+    });
+    let outside = window_event_listener(leptos::ev::pointerdown, move |ev| {
+        let inside = within.get_untracked().zip(ev.target()).is_some_and(|(root, target)| {
+            target.dyn_into::<web_sys::Node>().is_ok_and(|node| root.contains(Some(&node)))
+        });
+        if !inside {
+            on_close();
+        }
+    });
+    on_cleanup(move || outside.remove());
     let on_keydown = move |ev: leptos::ev::KeyboardEvent| {
         let len = shown.with_untracked(Vec::len);
         match ev.key().as_str() {
-            "ArrowDown" | "ArrowUp" => {
+            "ArrowDown" | "ArrowUp" if len > 0 => {
                 ev.prevent_default();
-                if !open.get_untracked() {
-                    show();
-                    return;
-                }
-                if len == 0 {
-                    return;
-                }
                 let down = ev.key() == "ArrowDown";
                 highlight.update(|h| {
                     *h = Some(match *h {
@@ -360,77 +452,74 @@ pub fn Combobox(
                     })
                 });
             }
-            "Enter" if open.get_untracked() => {
-                if let Some(i) = highlight.get_untracked() {
-                    ev.prevent_default();
-                    if let Some(o) = shown.with_untracked(|s| s.get(i).cloned()) {
-                        choose(o.value);
-                    }
-                } else {
-                    open.set(false);
+            "Enter" => {
+                ev.prevent_default();
+                // The highlighted one, or the best match.
+                let i = highlight.get_untracked().unwrap_or(0);
+                if let Some(o) = shown.with_untracked(|s| s.get(i).cloned()) {
+                    on_pick(o.key);
                 }
             }
-            "Escape" if open.get_untracked() => {
+            "Escape" => {
                 ev.prevent_default();
-                open.set(false);
+                ev.stop_propagation();
+                on_close();
             }
-            "Tab" => open.set(false),
             _ => {}
         }
     };
-
     view! {
-        <div class="combobox">
+        <div class="search-pop">
             <input
-                class="mono"
-                prop:value=value
+                type="search"
+                node_ref=search
                 placeholder=placeholder
+                aria-label=placeholder
                 autocapitalize="none"
                 autocomplete="off"
                 spellcheck="false"
-                role="combobox"
-                aria-expanded=move || open.get().to_string()
-                on:focus=move |_| show()
-                on:click=move |_| show()
-                on:blur=move |_| open.set(false)
-                on:keydown=on_keydown
+                prop:value=query
                 on:input=move |ev| {
-                    let v = event_target_value(&ev);
-                    value.set(v.clone());
-                    query.set(v);
+                    query.set(event_target_value(&ev));
                     highlight.set(None);
-                    open.set(true);
                 }
+                on:keydown=on_keydown
             />
-            <span class="combobox-chevron" aria-hidden="true"><Icon icon=Ic::Down /></span>
-            {move || open.get().then(|| view! {
-                // Keep focus in the input while clicking the list.
-                <ul class="combobox-list" role="listbox" on:pointerdown=|ev| ev.prevent_default()>
-                    {move || {
-                        let list = shown.get();
-                        if list.is_empty() {
-                            let text = empty.map(|e| e.get()).unwrap_or_else(|| "No matches; your text is used as is.".into());
-                            return view! { <li class="combobox-empty">{text}</li> }.into_any();
-                        }
-                        let current = value.get();
-                        list.into_iter().enumerate().map(|(i, o)| {
-                            let checked = o.value == current;
-                            let v = o.value.clone();
-                            view! {
-                                <li
-                                    role="option"
-                                    aria-selected=checked.to_string()
-                                    class:highlight=move || highlight.get() == Some(i)
-                                    on:click=move |_| choose(v.clone())
-                                >
+            // Keep focus in the search box while clicking the list.
+            <ul class="combobox-list" role="listbox" on:pointerdown=|ev| ev.prevent_default()>
+                {move || {
+                    let list = shown.get();
+                    if list.is_empty() {
+                        let text = if query.with(|q| q.trim().is_empty()) {
+                            empty.map(|e| e.get()).unwrap_or_else(|| "Nothing to choose from.".into())
+                        } else {
+                            "No matches.".to_owned()
+                        };
+                        return view! { <li class="combobox-empty">{text}</li> }.into_any();
+                    }
+                    let now = current.map(|c| c.get());
+                    list.into_iter().enumerate().map(|(i, o)| {
+                        let checked = now.as_deref() == Some(o.key.as_str());
+                        let key = o.key.clone();
+                        view! {
+                            <li
+                                role="option"
+                                aria-selected=checked.to_string()
+                                class:highlight=move || highlight.get() == Some(i)
+                                on:click=move |_| on_pick(key.clone())
+                            >
+                                {current.is_some().then(|| view! {
                                     <span class="check" class:on=checked>{checked.then(|| view! { <Icon icon=Ic::Check /> })}</span>
-                                    <span class="grow clamp mono">{o.value.clone()}</span>
-                                    {o.label.filter(|l| *l != o.value).map(|l| view! { <span class="muted small clamp">{l}</span> })}
-                                </li>
-                            }
-                        }).collect_view().into_any()
-                    }}
-                </ul>
+                                })}
+                                <span class="grow clamp" class:mono=mono>{o.title.clone()}</span>
+                                {o.detail.filter(|d| *d != o.title).map(|d| view! { <span class="muted small clamp">{d}</span> })}
+                            </li>
+                        }
+                    }).collect_view().into_any()
+                }}
+            </ul>
+            {move || (hidden() > 0).then(|| view! {
+                <p class="hint search-more">{format!("{} more: search to find them", hidden())}</p>
             })}
         </div>
     }

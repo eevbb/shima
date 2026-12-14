@@ -50,7 +50,10 @@ h1 { font-size: 1.4rem; line-height: 1.25; }
 h2 { font-size: 1.1rem; line-height: 1.3; }
 h3 { font-size: 1rem; }
 a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
+/* Only plain text links underline; a link around a block (a list row, a
+   tile) shows hover with its background instead. */
+a:not(:has(*)):hover { text-decoration: underline; }
+.list-item a.grow { color: var(--text); display: flex; flex-direction: column; gap: 2px; }
 
 /* Layout: a fixed top bar, and a page area that scrolls (chats scroll inside). */
 /* Pinned to the visible viewport (main.rs sets --app-h/--app-top), so a
@@ -82,7 +85,11 @@ a:hover { text-decoration: underline; }
 
 /* Page header (rule 4): the space under the top bar lives here. */
 .page-head { display: flex; align-items: center; gap: var(--sp-3); min-height: var(--control-h); padding-top: var(--sp-4); }
-.page-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); }
+/* A title keeps room for a word or so: the actions wrap below before it
+   shrinks to a letter. */
+.page-head { flex-wrap: wrap; row-gap: var(--sp-2); }
+.page-title { flex: 1 1 12ch; min-width: min(12ch, 100%); display: flex; align-items: center; gap: var(--sp-2); }
+.page-actions { margin-left: auto; }
 .page-title h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; justify-content: flex-end; }
 
@@ -207,14 +214,22 @@ button.info:hover { color: var(--accent); }
 .modal { width: min(520px, 100%); max-height: calc(100dvh - 2 * var(--sp-4)); overflow-y: auto; color: var(--text); font-size: 0.95rem; line-height: 1.5; }
 
 /* Combobox */
-.combobox { position: relative; width: 100%; }
-.combobox input { padding-right: calc(var(--sp-3) + var(--icon) + var(--sp-2)); }
-.combobox-chevron { position: absolute; right: var(--sp-3); top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
-.combobox-list {
-  position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + var(--sp-1)); max-height: 320px; overflow-y: auto;
-  list-style: none; padding: var(--sp-1); background: var(--panel-2); border: 1px solid var(--border);
-  border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); color: var(--text);
+.combobox { position: relative; width: 100%; display: flex; }
+.combobox > input { flex: 1; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.combobox-toggle.icon {
+  width: var(--control-h); height: auto; border: 1px solid var(--border); border-left: none;
+  border-radius: 0 var(--radius) var(--radius) 0; background: var(--panel-2);
 }
+/* A dropdown with its own search box (SearchList). */
+.search-pop {
+  position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + var(--sp-1)); min-width: min(280px, calc(100vw - 2 * var(--sp-4)));
+  display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-1);
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); color: var(--text); font-size: 0.95rem;
+}
+.search-pop > input { min-height: var(--control-sm); }
+.search-more { padding: 2px var(--sp-2) var(--sp-1); }
+.combobox-list { max-height: 300px; overflow-y: auto; list-style: none; padding: 0; margin: 0; }
 .combobox-list li { display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2); min-height: var(--control-sm); border-radius: 6px; cursor: pointer; }
 .combobox-list li:hover, .combobox-list li.highlight { background: var(--panel); }
 .combobox-list .combobox-empty { color: var(--muted); cursor: default; }
@@ -288,10 +303,26 @@ button.info:hover { color: var(--accent); }
 .persona.open .persona-row { background: var(--panel-2); }
 .persona.active .persona-row strong { color: var(--text); }
 .persona-body { padding: var(--sp-3); border-top: 1px solid var(--border); background: var(--bg); }
-.persona-pick { display: inline-flex; flex-direction: row; align-items: center; gap: var(--sp-2); color: var(--muted); font-size: 0.85rem; min-width: 0; }
-.persona-pick select { width: auto; max-width: 14em; min-height: 32px; padding: 2px 28px 2px 8px; font-size: 0.85rem; }
-.lore-pick.locked { color: var(--text); }
-.lore-pick.locked input { opacity: 0.6; }
+/* Who you write as, above the message box: a name, or a menu of personas
+   that looks like one. */
+.persona-name, .persona-pick select { font-size: 0.85rem; font-weight: 600; color: var(--text); }
+.persona-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; line-height: 1.35; }
+.persona-pick { display: inline-flex; flex-direction: row; min-width: 0; }
+.persona-pick select {
+  width: auto; field-sizing: content; max-width: 16em; min-height: 28px; padding: 0 26px 0 6px; margin-left: -6px;
+  background-color: transparent; border-color: transparent; background-position: right 6px center;
+}
+.persona-pick select:hover, .persona-pick select:focus { border-color: var(--border); background-color: var(--panel-2); }
+.composer-avatar { display: flex; align-self: flex-end; padding-bottom: 2px; }
+.composer-avatar .avatar { width: 40px; height: 40px; font-size: 1rem; }
+/* Lorebooks in use, and the search to add more. */
+.lore-picked { list-style: none; padding: 0; display: flex; flex-direction: column; }
+.lore-picked:empty { display: none; }
+.lore-pick { display: flex; align-items: center; gap: var(--sp-2); min-height: 40px; padding: 2px 0 2px var(--sp-1); color: var(--text); }
+.lore-pick + .lore-pick { border-top: 1px solid var(--border); }
+.lore-pick > .ico { color: var(--muted); width: 16px; height: 16px; }
+.lore-add { position: relative; align-self: flex-start; }
+.lore-add .search-pop { right: auto; width: min(360px, calc(100vw - 2 * var(--sp-4))); }
 .menu { position: relative; }
 .menu summary { list-style: none; }
 .menu summary::-webkit-details-marker { display: none; }
@@ -324,6 +355,11 @@ button.info:hover { color: var(--accent); }
 /* Translucent, so nested quotes get darker; the text keeps its colour. */
 .text blockquote { padding: 6px 10px; border-left: 3px solid var(--border); border-radius: 0 var(--radius) var(--radius) 0; background: color-mix(in srgb, var(--text) 6%, transparent); }
 .text ul, .text ol { padding-left: 1.4em; }
+/* Task lists: the checkbox is the bullet, centered on the first line. */
+.text li:has(> input[type="checkbox"]:first-child) { list-style: none; margin-left: -1.4em; }
+.text li > input[type="checkbox"]:first-child {
+  display: inline-block; width: 1em; height: 1em; margin: 0 0.45em 0 0; vertical-align: -0.15em;
+}
 .text code { font-family: var(--mono); font-size: 0.9em; background: var(--bg); padding: 1px 5px; border: 1px solid var(--border); border-radius: 5px; }
 .text img { max-width: 100%; border-radius: var(--radius); }
 .text table { border-collapse: collapse; }
@@ -381,7 +417,12 @@ button.info:hover { color: var(--accent); }
   flex-shrink: 0; border-top: 1px solid var(--border); background: var(--panel);
   padding: var(--sp-2) var(--sp-3) max(10px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 6px;
 }
-.composer-wrap .tools { flex-wrap: wrap; row-gap: var(--sp-2); }
+.composer-wrap .tools { flex-wrap: wrap; row-gap: var(--sp-2); padding-left: calc(40px + var(--sp-2)); }
+/* On a phone, the reply actions are icons (their names are tooltips). */
+@media (max-width: 600px) {
+  .composer-wrap .tools button .label { display: none; }
+  .composer-wrap .tools button { width: var(--control-sm); padding: 0; }
+}
 .composer { display: flex; gap: var(--sp-2); align-items: flex-end; }
 .composer textarea { flex: 1; resize: none; max-height: calc(var(--app-h, 100dvh) * 0.3); min-height: 44px; overscroll-behavior: contain; }
 /* The message editor: sized to the text by fit_textarea, never taller than most of the screen. */
@@ -448,6 +489,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none;
 .block-name > .kind-pill { flex: 0 1 auto; }
 .block-name.static { display: flex; align-items: center; cursor: inherit; }
 .icon-spacer { width: var(--control-sm); flex-shrink: 0; }
+/* Where a checkbox would be, so the history block's title lines up. */
+.icon-column { display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
+.check-spacer { width: 18px; flex-shrink: 0; }
 /* With a mouse, the title bar drags the block (a click still opens it). */
 @media (pointer: fine) {
   .block-head { cursor: grab; }
