@@ -31,6 +31,13 @@ pub enum Ic {
     Presets,
     Lorebooks,
     Settings,
+    Plus,
+    Compass,
+    Smile,
+    Map,
+    UserCircle,
+    Dialogue,
+    Flag,
 }
 
 impl Ic {
@@ -56,6 +63,17 @@ impl Ic {
             Ic::Chats => "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
             Ic::Characters => "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
             Ic::Presets => "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
+            Ic::Plus => "M12 5v14M5 12h14",
+            Ic::Compass => {
+                "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM16.24 7.76l-2.12 6.36-6.36 2.12 2.12-6.36z"
+            }
+            Ic::Smile => "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01",
+            Ic::Map => "M1 6v16l7-4 8 4 7-4V2l-7 4-8-4-7 4zM8 2v16M16 6v16",
+            Ic::UserCircle => {
+                "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6.2 18.8a7 7 0 0 1 11.6 0"
+            }
+            Ic::Dialogue => "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 8h8M8 12h5",
+            Ic::Flag => "M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1zM4 22v-7",
             Ic::Lorebooks => {
                 "M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"
             }
@@ -136,10 +154,36 @@ pub fn Info(#[prop(into)] title: String, text: &'static str) -> impl IntoView {
         </button>
         {move || open.get().then(|| view! {
             <Modal title=title.get_value() on_close=move || open.set(false)>
-                {text.split("\n\n").map(|p| view! { <p>{p.trim().to_owned()}</p> }).collect_view()}
+                {text.split("\n\n").map(|p| view! { <p>{rich(p.trim())}</p> }).collect_view()}
             </Modal>
         })}
     }
+}
+
+/// UI text, with macros (`{{user}}`) shown as code. Hints, (i) explanations
+/// and [`Hint`] go through this, so any text that names a macro gets it.
+pub fn rich(text: &str) -> Vec<AnyView> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let Some(len) = rest[start..].find("}}") else { break };
+        let end = start + len + 2;
+        if start > 0 {
+            parts.push(rest[..start].to_owned().into_any());
+        }
+        parts.push(view! { <code class="macro">{rest[start..end].to_owned()}</code> }.into_any());
+        rest = &rest[end..];
+    }
+    if !rest.is_empty() {
+        parts.push(rest.to_owned().into_any());
+    }
+    parts
+}
+
+/// A paragraph of help text (see [`rich`]).
+#[component]
+pub fn Hint(text: &'static str) -> impl IntoView {
+    view! { <p class="hint">{rich(text)}</p> }
 }
 
 /// A centered dialog over a dimmed page. Closes on the ✕, a click outside, or Escape.
@@ -190,9 +234,8 @@ pub fn Field(
     children: Children,
 ) -> impl IntoView {
     let explain = info.map(|text| view! { <Info title=label.clone() text /> });
-    let hint = hint.map(|h| {
-        move || h.with(|t| (!t.is_empty()).then(|| view! { <span class="hint">{t.clone()}</span> }))
-    });
+    let hint = hint
+        .map(|h| move || h.with(|t| (!t.is_empty()).then(|| view! { <span class="hint">{rich(t)}</span> })));
     view! {
         <label class=format!("field {class}")>
             <span class="field-head">
@@ -413,6 +456,7 @@ pub fn ParsedInput<T>(
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional)] class: &'static str,
     #[prop(optional)] inputmode: Option<&'static str>,
+    #[prop(default = None)] aria_label: Option<String>,
 ) -> impl IntoView
 where
     T: PartialEq + Clone + Send + Sync + 'static,
@@ -431,6 +475,7 @@ where
         <input
             class=class
             inputmode=inputmode
+            aria-label=aria_label
             placeholder=placeholder
             prop:value=text
             class:invalid=invalid
@@ -465,6 +510,54 @@ where
     T: PartialEq + Clone + Send + Sync + 'static,
 {
     view! { <ParsedInput value format parse on_change placeholder disabled class inputmode="decimal" /> }
+}
+
+/// A whole number with up/down arrows (and the arrow keys) beside it.
+#[component]
+pub fn Stepper(
+    #[prop(into)] value: Signal<u32>,
+    on_change: impl Fn(u32) + Copy + Send + Sync + 'static,
+    #[prop(default = 0)] min: u32,
+    #[prop(default = u32::MAX)] max: u32,
+    #[prop(optional, into)] disabled: Signal<bool>,
+    #[prop(default = None)] label: Option<String>,
+) -> impl IntoView {
+    let step = move |by: i64| {
+        let next = (i64::from(value.get_untracked()) + by).clamp(i64::from(min), i64::from(max));
+        if let Ok(next) = u32::try_from(next) {
+            on_change(next);
+        }
+    };
+    let on_keydown = move |ev: leptos::ev::KeyboardEvent| match ev.key().as_str() {
+        "ArrowUp" => {
+            ev.prevent_default();
+            step(1);
+        }
+        "ArrowDown" => {
+            ev.prevent_default();
+            step(-1);
+        }
+        _ => {}
+    };
+    view! {
+        <span class="stepper" class:disabled=disabled on:keydown=on_keydown>
+            <ParsedInput
+                value
+                format=num::show
+                parse={num::req::<u32>}
+                on_change=move |v: u32| on_change(v.clamp(min, max))
+                disabled
+                inputmode="numeric"
+                aria_label=label
+            />
+            <span class="stepper-arrows">
+                <button type="button" tabindex="-1" title="More" disabled={move || disabled.get() || value.get() >= max}
+                    on:click=move |_| step(1)><Icon icon=Ic::Up /></button>
+                <button type="button" tabindex="-1" title="Less" disabled={move || disabled.get() || value.get() <= min}
+                    on:click=move |_| step(-1)><Icon icon=Ic::Down /></button>
+            </span>
+        </span>
+    }
 }
 
 /// Parsers and formatters for [`NumberField`].

@@ -20,8 +20,11 @@ use crate::api;
 use crate::block_order::{self, Layout, Row, Slot, is_history};
 use crate::inspector::PromptInspector;
 use crate::socket::Socket;
-use crate::ui::{Actions, Field, FieldLabel, Ic, Icon, NumberField, PageHeader, SaveStatus, num};
-use crate::util::{chosen_file, confirm, new_id};
+use crate::ui::{
+    Actions, Field, FieldLabel, Hint, Ic, Icon, NumberField, PageHeader, SaveStatus, Stepper, num, rich,
+};
+use crate::util::{chosen_file, confirm, new_id, plural};
+use shima_core::prompt::estimate_tokens;
 
 #[component]
 pub fn PresetsPage() -> impl IntoView {
@@ -214,8 +217,22 @@ struct Editor {
     slot: RwSignal<Option<Slot>>,
     height: RwSignal<f64>,
     ctx: StoredValue<Option<DragCtx>, LocalStorage>,
+    /// A press on a title bar that becomes a drag once the pointer moves.
+    pressed: StoredValue<Option<Pressed>, LocalStorage>,
+    /// A drag just ended: the click that follows isn't a click on the title.
+    dragged: StoredValue<bool>,
     list: NodeRef<leptos::html::Ul>,
 }
+
+struct Pressed {
+    id: Uuid,
+    x: f64,
+    y: f64,
+    row: web_sys::HtmlElement,
+}
+
+/// How far a pressed title bar moves before it's a drag rather than a click.
+const DRAG_THRESHOLD: f64 = 5.0;
 
 impl Editor {
     fn edit(self, f: impl FnOnce(&mut Preset)) {
@@ -244,11 +261,36 @@ impl Editor {
         }
     }
 
-    fn start_drag(self, id: Uuid, ev: &web_sys::PointerEvent, row: &web_sys::HtmlElement) {
+    /// A press on the grip: the drag starts at once (and on touch too).
+    fn grab(self, id: Uuid, ev: &web_sys::PointerEvent, row: &web_sys::HtmlElement) {
         if ev.button() != 0 || self.dragging.get_untracked().is_some() {
             return;
         }
         ev.prevent_default();
+        self.start_drag(id, f64::from(ev.client_y()), row);
+    }
+
+    /// A press on the title bar: a drag once the pointer moves, else a click.
+    /// Not on touch, where moving a finger there scrolls the page.
+    fn press(self, id: Uuid, ev: &web_sys::PointerEvent, row: &web_sys::HtmlElement) {
+        self.dragged.set_value(false);
+        if ev.button() != 0 || ev.pointer_type() == "touch" || self.dragging.get_untracked().is_some() {
+            return;
+        }
+        // Checkboxes, inputs and the icon buttons keep their own behavior.
+        let on_control = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|t| t.closest("input, select, textarea, button.icon, .handle").ok().flatten())
+            .is_some();
+        if on_control {
+            return;
+        }
+        let (x, y) = (f64::from(ev.client_x()), f64::from(ev.client_y()));
+        self.pressed.set_value(Some(Pressed { id, x, y, row: row.clone() }));
+    }
+
+    fn start_drag(self, id: Uuid, y: f64, row: &web_sys::HtmlElement) {
         let rect = row.get_bounding_client_rect();
         let ghost =
             row.clone_node_with_deep(true).ok().and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok());
@@ -264,7 +306,6 @@ impl Editor {
         if let Some(body) = &body {
             let _ = body.class_list().add_1("dragging");
         }
-        let y = f64::from(ev.client_y());
         // Scroll the page while the pointer is near its top or bottom edge.
         let scroll = set_interval_with_handle(move || self.auto_scroll(), Duration::from_millis(16)).ok();
         self.ctx.set_value(Some(DragCtx { ghost, grab_y: y - rect.top(), last_y: y, scroll }));
@@ -272,6 +313,19 @@ impl Editor {
         self.height.set(rect.height());
         self.slot.set(block_order::current_slot(&self.layout.get_untracked(), id));
         self.dragging.set(Some(id));
+    }
+
+    fn pointer_move(self, x: f64, y: f64) {
+        let start = self.pressed.with_value(|p| {
+            p.as_ref()
+                .filter(|p| (p.x - x).hypot(p.y - y) > DRAG_THRESHOLD)
+                .map(|p| (p.id, p.y, p.row.clone()))
+        });
+        if let Some((id, press_y, row)) = start {
+            self.pressed.set_value(None);
+            self.start_drag(id, press_y, &row);
+        }
+        self.drag_move(y);
     }
 
     fn drag_move(self, y: f64) {
@@ -343,7 +397,9 @@ impl Editor {
     }
 
     fn end_drag(self, commit: bool) {
+        self.pressed.set_value(None);
         let Some(id) = self.dragging.get_untracked() else { return };
+        self.dragged.set_value(true);
         if let Some(c) = self.ctx.try_update_value(Option::take).flatten() {
             if let Some(g) = c.ghost {
                 g.remove();
@@ -364,6 +420,22 @@ impl Editor {
         }
         self.slot.set(None);
         self.dragging.set(None);
+    }
+}
+
+/// The icon of a standard block, matching the pages its text comes from.
+fn kind_icon(kind: BlockKind) -> Ic {
+    match kind {
+        BlockKind::Custom => Ic::Edit,
+        BlockKind::MainPrompt => Ic::Compass,
+        BlockKind::Description => Ic::Characters,
+        BlockKind::Personality => Ic::Smile,
+        BlockKind::Scenario => Ic::Map,
+        BlockKind::Persona => Ic::UserCircle,
+        BlockKind::ExampleDialogue => Ic::Dialogue,
+        BlockKind::ChatHistory => Ic::Chats,
+        BlockKind::PostHistory => Ic::Flag,
+        BlockKind::LoreBefore | BlockKind::LoreAfter => Ic::Lorebooks,
     }
 }
 
@@ -413,9 +485,13 @@ settings marked \"shared\" are sent to every provider.\n\nIt starts on the provi
 with. The settings are saved in the preset either way: switching connections later keeps them.";
 
 #[component]
-fn PresetEditor(initial: Preset) -> impl IntoView {
+fn PresetEditor(mut initial: Preset) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let id = initial.id;
+    // The chat history has no switch: it's always sent.
+    for b in initial.blocks.iter_mut().filter(|b| is_history(b)) {
+        b.enabled = true;
+    }
     let preset = RwSignal::new(initial);
     let layout = Memo::new(move |_| preset.with(|p| block_order::layout(&p.blocks)));
     let dragging = RwSignal::new(None::<Uuid>);
@@ -467,12 +543,16 @@ fn PresetEditor(initial: Preset) -> impl IntoView {
         slot,
         height: RwSignal::new(0.0),
         ctx: StoredValue::new_local(None),
+        pressed: StoredValue::new_local(None),
+        dragged: StoredValue::new(false),
         list: NodeRef::new(),
     };
     provide_context(ed);
 
     let handles = [
-        window_event_listener(leptos::ev::pointermove, move |ev| ed.drag_move(f64::from(ev.client_y()))),
+        window_event_listener(leptos::ev::pointermove, move |ev| {
+            ed.pointer_move(f64::from(ev.client_x()), f64::from(ev.client_y()))
+        }),
         window_event_listener(leptos::ev::pointerup, move |_| ed.end_drag(true)),
         window_event_listener(leptos::ev::pointercancel, move |_| ed.end_drag(false)),
         window_event_listener(leptos::ev::keydown, move |ev| {
@@ -511,21 +591,28 @@ fn PresetEditor(initial: Preset) -> impl IntoView {
                 .collect::<Vec<_>>()
         })
     };
-    let add_kind = RwSignal::new(String::new());
-    let add = move |_| {
-        let kind = BlockKind::MARKERS
-            .iter()
-            .copied()
-            .find(|k| format!("{k:?}") == add_kind.get_untracked())
-            .unwrap_or(BlockKind::Custom);
+    let adding = RwSignal::new(false);
+    let add = move |kind: BlockKind| {
         let block = PromptBlock { id: new_id(), ..PromptBlock::new(kind) };
         let new_id = block.id;
         ed.edit(|p| p.blocks.push(block));
         ed.expanded.update(|s| {
             s.insert(new_id);
         });
-        add_kind.set(String::new());
+        adding.set(false);
     };
+    // The standard block menu closes on a click anywhere else.
+    let outside = window_event_listener(leptos::ev::pointerdown, move |ev| {
+        let inside = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|t| t.closest(".add-standard").ok().flatten())
+            .is_some();
+        if !inside {
+            adding.set(false);
+        }
+    });
+    on_cleanup(move || outside.remove());
 
     // The chat to preview with: the most recent one.
     let chats = LocalResource::new(move || {
@@ -573,22 +660,51 @@ fn PresetEditor(initial: Preset) -> impl IntoView {
 
                 <section class="card stack">
                     <h2>"Prompt blocks"</h2>
-                    <p class="hint">
-                        "Blocks are sent top to bottom. Drag them by the handle to reorder (or use the arrows), and "
-                        "untick to leave one out. Blocks inside the chat history are inserted between messages. "
-                        "Templates can use {{char}}, {{user}}, {{description}}, {{personality}}, {{scenario}}, {{persona}}…"
-                    </p>
+                    <Hint text="Blocks are sent top to bottom. Drag one by its title bar or grip to reorder it (or use \
+                        the arrows), and untick it to leave it out. Blocks inside the chat history are inserted between \
+                        messages. Templates can use {{char}}, {{user}}, {{description}}, {{personality}}, {{scenario}}, \
+                        {{persona}}…" />
                     <ul class="blocks" node_ref=ed.list>
                         <For each=move || top_items.get() key=Item::key children=item_view />
                     </ul>
                     <div class="row wrap">
-                        <select bind:value=add_kind aria-label="Block to add">
-                            <option value="">"Custom block"</option>
-                            {move || missing_markers().into_iter().map(|k| view! {
-                                <option value=format!("{k:?}")>{k.label()}</option>
-                            }).collect_view()}
-                        </select>
-                        <button class="secondary" on:click=add>"Add"</button>
+                        <button class="secondary" on:click=move |_| add(BlockKind::Custom)>
+                            <Icon icon=Ic::Plus />
+                            "Custom block"
+                        </button>
+                        <div class="menu add-standard">
+                            <button
+                                class="secondary"
+                                class:active=adding
+                                aria-expanded=move || adding.get().to_string()
+                                on:click=move |_| adding.update(|v| *v = !*v)
+                            >
+                                <Icon icon=Ic::Plus />
+                                "Standard block"
+                                <Icon icon=Ic::Down />
+                            </button>
+                            {move || adding.get().then(|| {
+                                let missing = missing_markers();
+                                view! {
+                                    <div class="menu-items left" role="menu">
+                                        {if missing.is_empty() {
+                                            view! {
+                                                <p class="hint menu-note">
+                                                    "Every standard block is in this preset already. Each can be used once."
+                                                </p>
+                                            }.into_any()
+                                        } else {
+                                            missing.into_iter().map(|k| view! {
+                                                <button class="menu-item" role="menuitem" on:click=move |_| add(k)>
+                                                    <Icon icon=kind_icon(k) />
+                                                    {k.label()}
+                                                </button>
+                                            }).collect_view().into_any()
+                                        }}
+                                    </div>
+                                }
+                            })}
+                        </div>
                     </div>
                 </section>
 
@@ -684,6 +800,11 @@ fn BlockRow(id: Uuid) -> impl IntoView {
     let row = NodeRef::<leptos::html::Li>::new();
     let expanded = move || ed.expanded.with(|s| s.contains(&id));
     let toggle = move |_| {
+        // The click that ends a drag from the title isn't a click on it.
+        if ed.dragged.get_value() {
+            ed.dragged.set_value(false);
+            return;
+        }
         ed.expanded.update(|s| {
             if !s.remove(&id) {
                 s.insert(id);
@@ -691,20 +812,32 @@ fn BlockRow(id: Uuid) -> impl IntoView {
         })
     };
     let enabled = move || block.with(|b| b.as_ref().is_some_and(|b| b.enabled));
+    // Standard blocks show what they are (an icon and their kind, in a
+    // pill); custom ones their own name.
     let name = move || {
-        block.with(|b| {
-            b.as_ref()
-                .map(|b| if b.kind == BlockKind::Custom { b.name.clone() } else { b.kind.label().to_owned() })
-                .unwrap_or_default()
-        })
+        if kind == BlockKind::Custom {
+            let name = block.with(|b| b.as_ref().map(|b| b.name.clone()).unwrap_or_default());
+            let name = if name.trim().is_empty() { "(unnamed)".to_owned() } else { name };
+            view! { <span class="clamp">{name}</span> }.into_any()
+        } else {
+            view! {
+                <span class="kind-pill">
+                    <Icon icon=kind_icon(kind) />
+                    <span class="clamp">{kind.label()}</span>
+                </span>
+            }
+            .into_any()
+        }
     };
     let badges = move || {
         block.with(|b| {
-            let b = b.as_ref()?;
-            // Most blocks are system messages: only say so when they aren't.
-            let role = (!history && b.role != Role::System).then(|| format!("{:?}", b.role).to_lowercase());
-            let depth = b.depth.filter(|_| !history).map(|d| format!("depth {d}"));
-            Some(role.into_iter().chain(depth).map(|t| view! { <span class="tag">{t}</span> }).collect_view())
+            let b = b.as_ref().filter(|_| !history)?;
+            let role = format!("{:?}", b.role).to_lowercase();
+            let depth = b.depth.map(|d| view! { <span class="tag">{format!("depth {d}")}</span> });
+            Some(view! {
+                <span class=format!("tag role-{role}")>{role.clone()}</span>
+                {depth}
+            })
         })
     };
     let remove = move |_| {
@@ -714,7 +847,12 @@ fn BlockRow(id: Uuid) -> impl IntoView {
     };
     let grab = move |ev: web_sys::PointerEvent| {
         if let Some(el) = row.get_untracked() {
-            ed.start_drag(id, &ev, &el);
+            ed.grab(id, &ev, &el);
+        }
+    };
+    let press = move |ev: web_sys::PointerEvent| {
+        if let Some(el) = row.get_untracked() {
+            ed.press(id, &ev, &el);
         }
     };
     // Where the drop logic finds this row: the history block by its head,
@@ -730,32 +868,39 @@ fn BlockRow(id: Uuid) -> impl IntoView {
             class:disabled=move || !enabled()
             class:drag-source=move || ed.dragging.get() == Some(id)
         >
-            <div class="block-head" data-row=head_row>
+            <div class="block-head" data-row=head_row on:pointerdown=press>
                 <span class="handle" title="Drag to reorder" on:pointerdown=grab><Icon icon=Ic::Grip /></span>
-                <input
-                    type="checkbox"
-                    title="Include this block"
-                    prop:checked=enabled
-                    on:change=move |ev| {
-                        let on = event_target_checked(&ev);
-                        ed.edit_block(id, |b| b.enabled = on);
-                    }
-                />
-                <button class="block-name" on:click=toggle aria-expanded=move || expanded().to_string()>
-                    <span class="clamp">{name}</span>
-                    {badges}
-                </button>
+                // The chat history is always sent, and always open: it holds blocks.
+                {if history {
+                    view! {
+                        <span class="block-name static">{name}</span>
+                    }.into_any()
+                } else {
+                    view! {
+                        <input
+                            type="checkbox"
+                            title="Include this block"
+                            prop:checked=enabled
+                            on:change=move |ev| {
+                                let on = event_target_checked(&ev);
+                                ed.edit_block(id, |b| b.enabled = on);
+                            }
+                        />
+                        <button class="block-name" on:click=toggle aria-expanded=move || expanded().to_string()>
+                            {name}
+                            {badges}
+                        </button>
+                    }.into_any()
+                }}
                 <button class="icon" title="Move up" on:click=move |_| ed.step(id, -1)><Icon icon=Ic::Up /></button>
                 <button class="icon" title="Move down" on:click=move |_| ed.step(id, 1)><Icon icon=Ic::Down /></button>
                 {if history {
-                    view! {
-                        <button class="icon" title="The chat history can't be removed" disabled><Icon icon=Ic::Close /></button>
-                    }.into_any()
+                    view! { <span class="icon-spacer" aria-hidden="true"></span> }.into_any()
                 } else {
                     view! { <button class="icon" title="Remove" on:click=remove><Icon icon=Ic::Close /></button> }.into_any()
                 }}
             </div>
-            {move || expanded().then(|| view! { <BlockDetails id block /> })}
+            {move || (!history && expanded()).then(|| view! { <BlockDetails id block /> })}
             {history.then(|| view! { <ChatRows /> })}
         </li>
     }
@@ -768,17 +913,6 @@ fn BlockRow(id: Uuid) -> impl IntoView {
 fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
     let ed = expect_context::<Editor>();
     let kind = block.with_untracked(|b| b.as_ref().map(|b| b.kind)).unwrap_or(BlockKind::Custom);
-    if kind == BlockKind::ChatHistory {
-        return view! {
-            <div class="block-body">
-                <p class="hint">
-                    "The chat's messages go here: as many recent ones as fit the context size. Blocks inside it "
-                    "are inserted between the messages, at their depth."
-                </p>
-            </div>
-        }
-        .into_any();
-    }
     let get =
         move |f: fn(&PromptBlock) -> String| move || block.with(|b| b.as_ref().map(f).unwrap_or_default());
     let depth = move || block.with(|b| b.as_ref().and_then(|b| b.depth));
@@ -823,12 +957,11 @@ fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
                     } />
                     <FieldLabel text="Insert inside the chat, at depth" info=INFO_DEPTH />
                 </label>
-                <NumberField
-                    class="depth"
+                <Stepper
+                    label=Some("Depth".to_owned())
                     value=Signal::derive(move || depth().unwrap_or_else(|| last_depth.get()))
-                    format=num::show
-                    parse=num::req
                     disabled=Signal::derive(move || depth().is_none())
+                    max=999
                     on_change=move |v| {
                         last_depth.set(v);
                         ed.edit_block(id, |b| if b.depth.is_some() { b.depth = Some(v) });
@@ -848,11 +981,20 @@ fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
                     <FieldLabel text="Let a character card replace this" info=INFO_CARD_OVERRIDE />
                 </label>
             })}
-            <Field label="Content" hint=hint>
+            <Field label="Content">
                 <textarea rows=5 prop:value=get(|b| b.content.clone()) on:input=move |ev| {
                     let v = event_target_value(&ev);
                     ed.edit_block(id, |b| b.content = v);
                 }></textarea>
+                <span class="field-foot">
+                    <span class="hint grow">{rich(hint)}</span>
+                    <span class="hint nowrap" title="Estimated, before macros are filled in">
+                        {move || block.with(|b| {
+                            let n = b.as_ref().map_or(0, |b| estimate_tokens(&b.content));
+                            format!("≈{}", plural(n, "token"))
+                        })}
+                    </span>
+                </span>
             </Field>
         </div>
     }

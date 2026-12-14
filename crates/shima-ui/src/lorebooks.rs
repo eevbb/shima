@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::api;
 use crate::socket::Socket;
 use crate::ui::{Actions, Field, Ic, Icon, NumberField, PageHeader, ParsedInput, SaveStatus, num};
-use crate::util::{chosen_file, confirm};
+use crate::util::{chosen_file, confirm, plural};
 
 #[component]
 pub fn LorebooksPage() -> impl IntoView {
@@ -613,45 +613,81 @@ fn EntryDetails(
 }
 
 /// Checkboxes for choosing standalone lorebooks.
+///
+/// `locked` books are used anyway, from elsewhere (the character, your
+/// global ones): they're shown first, ticked and labeled with where they
+/// come from, and can't be changed here. `card_book` is the character's
+/// own embedded book (name, entries), shown the same way.
 #[component]
 pub fn LorebookPicker(
     #[prop(into)] selected: Signal<Vec<Uuid>>,
     on_change: impl Fn(Vec<Uuid>) + Copy + Send + Sync + 'static,
+    #[prop(optional, into)] locked: Signal<Vec<(Uuid, &'static str)>>,
+    #[prop(optional, into)] card_book: Signal<Option<(String, usize)>>,
 ) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let books = LocalResource::new(move || {
         socket.version(Resource::Lorebooks);
         api::list_lorebooks()
     });
+    let source = move |id: Uuid| locked.with(|l| l.iter().find(|(b, _)| *b == id).map(|(_, s)| *s));
+    let card_row = move || {
+        card_book.get().map(|(name, entries)| {
+            view! {
+                <label class="inline lore-pick locked">
+                    <input type="checkbox" checked disabled />
+                    <span class="grow">
+                        {name}
+                        <span class="muted small">{format!(" · {}", plural(entries, "entry"))}</span>
+                    </span>
+                    <span class="tag">"character"</span>
+                </label>
+            }
+        })
+    };
     view! {
         <Transition fallback=|| view! { <p class="muted small">"Loading…"</p> }>
             {move || books.get().map(|r| match r {
                 Err(e) => view! { <p class="error">{e}</p> }.into_any(),
-                Ok(list) if list.is_empty() => view! {
+                Ok(list) if list.is_empty() && card_book.with(Option::is_none) => view! {
                     <p class="muted small">"No lorebooks yet. " <a href="/lorebooks">"Make or import one"</a></p>
                 }.into_any(),
-                Ok(list) => view! {
-                    <div class="stack tight">
-                        {list.into_iter().map(|b| {
-                            let id = b.id;
-                            let checked = move || selected.with(|s| s.contains(&id));
-                            view! {
-                                <label class="inline">
-                                    <input type="checkbox" prop:checked=checked on:change=move |ev| {
-                                        let mut ids = selected.get_untracked();
-                                        ids.retain(|x| *x != id);
-                                        if event_target_checked(&ev) {
-                                            ids.push(id);
-                                        }
-                                        on_change(ids);
-                                    } />
-                                    {b.name}
-                                    <span class="muted small">{format!(" · {}", b.entries)}</span>
-                                </label>
-                            }
-                        }).collect_view()}
-                    </div>
-                }.into_any(),
+                Ok(mut list) => {
+                    // The ones used anyway first; the rest keep their order.
+                    list.sort_by_key(|b| source(b.id).is_none());
+                    view! {
+                        <div class="stack tight">
+                            {card_row}
+                            {list.into_iter().map(|b| {
+                                let id = b.id;
+                                let from = move || source(id);
+                                let checked = move || from().is_some() || selected.with(|s| s.contains(&id));
+                                view! {
+                                    <label class="inline lore-pick" class:locked=move || from().is_some()>
+                                        <input
+                                            type="checkbox"
+                                            prop:checked=checked
+                                            disabled=move || from().is_some()
+                                            on:change=move |ev| {
+                                                let mut ids = selected.get_untracked();
+                                                ids.retain(|x| *x != id);
+                                                if event_target_checked(&ev) {
+                                                    ids.push(id);
+                                                }
+                                                on_change(ids);
+                                            }
+                                        />
+                                        <span class="grow">
+                                            {b.name}
+                                            <span class="muted small">{format!(" · {}", plural(b.entries, "entry"))}</span>
+                                        </span>
+                                        {move || from().map(|s| view! { <span class="tag">{s}</span> })}
+                                    </label>
+                                }
+                            }).collect_view()}
+                        </div>
+                    }.into_any()
+                }
             })}
         </Transition>
     }

@@ -58,6 +58,8 @@ Some **bold**, *italic*, ~~struck~~, `code`, <mark>marked</mark>, H<sub>2</sub>O
 <kbd>Ctrl</kbd>+<kbd>C</kbd>, <u>underlined</u>, <small>small print</small> and <ins>inserted</ins>.
 
 > A quote block with "quoted speech" inside.
+>
+> > And a quote inside it. :fire: at 10:30:00
 
 | Road | Length |
 |------|--------|
@@ -73,6 +75,9 @@ fn main() {
     println!("{road}");
 }
 ```
+| Right after | the code |
+|---|---|
+| a | table |
 
 <details><summary>A secret</summary>Hidden text.</details>
 
@@ -169,6 +174,14 @@ def seed(api):
         {"keys": ["tea"], "content": "Aki's tea is famous.", "position": "after_char"},
     ]})
     api.call("PUT", f"/api/characters/{aid}/lorebook", {"entries": [{"keys": ["tail"], "content": "{{char}} has nine tails."}]})
+    examples = ROOT / "examples"
+    willow = api.call("POST", "/api/lorebooks/import?filename=willowmere.lorebook.json",
+                      raw=(examples / "lorebooks" / "willowmere.lorebook.json").read_bytes())
+    api.call("POST", "/api/lorebooks/import?filename=old-magic.lorebook.json",
+             raw=(examples / "lorebooks" / "old-magic.lorebook.json").read_bytes())
+    world = next(b["id"] for b in api.call("GET", "/api/lorebooks") if b["name"] == "World")
+    # Aki uses World; Willowmere is global (below); Old magic is unused.
+    api.call("PUT", f"/api/characters/{aid}/lorebooks", [world])
 
     preset = api.call("GET", "/api/presets")[0]
     preset["blocks"].insert(1, {"id": "00000000-0000-0000-0000-0000000000a1", "name": "Style guide", "kind": "custom",
@@ -186,12 +199,12 @@ def seed(api):
             {"id": "00000000-0000-0000-0000-0000000000b2", "name": "Sir Reginald", "description": "A knight."},
         ],
         "persona_id": "00000000-0000-0000-0000-0000000000b1",
+        "lorebook_ids": [willow["id"]],
     })
     api.call("PUT", "/api/personas/00000000-0000-0000-0000-0000000000b1/avatar",
              raw=png(64, 64, (60, 120, 200)), ctype="image/png")
     chat = api.call("POST", "/api/chats", {"character_id": aid})
-    return {"aki": aid, "chat": chat["id"], "preset": preset["id"],
-            "world": next(b["id"] for b in api.call("GET", "/api/lorebooks"))}
+    return {"aki": aid, "chat": chat["id"], "preset": preset["id"], "world": world, "willowmere": willow["id"]}
 
 
 def wait_for_server(proc):
@@ -350,6 +363,25 @@ def check_markdown(s, ids):
     for tag in ["mark", "sub", "sup", "kbd", "u", "small", "ins", "del", "h2", "table", "blockquote", "details", "summary"]:
         f.check(w, msg.locator(tag).count() > 0, f"<{tag}> rendered")
     f.check(w, msg.locator(".quote").count() >= 2, "quoted speech colored")
+    text = msg.inner_text()
+    f.check(w, "🔥" in text and ":fire:" not in text and "10:30:00" in text, "emoji shortcodes (and only those)")
+    look = msg.evaluate("""m => {
+        const css = e => getComputedStyle(e);
+        const outer = m.querySelector('blockquote'), inner = outer.querySelector('blockquote');
+        const code = [...m.querySelectorAll('code')].find(c => !c.closest('.codeblock'));
+        const cb = m.querySelector('.codeblock'), next = cb.nextElementSibling;
+        return {
+          quoteBg: css(outer).backgroundColor, innerBg: css(inner).backgroundColor,
+          quoteColor: css(outer).color, textColor: css(m.querySelector('.text')).color,
+          codeBorder: css(code).borderTopStyle,
+          gap: next.getBoundingClientRect().top - cb.getBoundingClientRect().bottom, nextTag: next.tagName,
+        };
+    }""")
+    f.check(w, look["quoteBg"] not in ("rgba(0, 0, 0, 0)", "transparent") and look["innerBg"] == look["quoteBg"],
+            f"quotes are tinted, translucent so nesting deepens ({look['quoteBg']})")
+    f.check(w, look["quoteColor"] == look["textColor"], "quotes keep the text colour")
+    f.check(w, look["codeBorder"] == "solid", "inline code has an outline")
+    f.check(w, look["nextTag"] == "TABLE" and look["gap"] >= 6, f"space between a code block and a table ({look['gap']}px)")
     f.check(w, msg.locator(".codeblock .hl-kw").count() > 0, "code block highlighted")
     f.check(w, msg.locator("input[type=checkbox][disabled]").count() == 2, "task list checkboxes")
     f.check(w, not s.page.evaluate("window.__pwned === true"), "scripts and event handlers don't run")
@@ -435,6 +467,7 @@ def check_message_editor(s, ids):
 
 
 def drag(page, handle, target_y, steps=12):
+    handle.scroll_into_view_if_needed()
     box = handle.bounding_box()
     x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
     page.mouse.move(x, y)
@@ -463,8 +496,18 @@ def check_preset_editor(s, ids):
     f.check(w, std.count() and custom.count() and std.evaluate(look) != custom.evaluate(look),
             "standard and custom blocks look different")
     hist = page.locator("li.block", has=page.locator(".blocks.nested")).first
-    f.check(w, hist.locator(":scope > .block-head button[title*=\"can't be removed\"][disabled]").count() == 1,
-            "the history block has a disabled remove button")
+    head = hist.locator(":scope > .block-head")
+    f.check(w, head.locator("input[type=checkbox], button.block-name, button[title=Remove]").count() == 0,
+            "the chat history can't be switched off, closed or removed")
+    f.check(w, page.locator("text=The chat's messages go here").count() == 0, "...and has no explanation inside")
+    std_count = page.locator("li.block.standard").count()
+    f.check(w, page.locator("li.block.standard > .block-head .kind-pill .ico").count() == std_count,
+            "standard blocks show their kind in a pill with an icon")
+    f.check(w, page.locator("li.block.standard", has_text="Main prompt").first.locator(".tag.role-system").count() == 1,
+            "system role pills are shown")
+    clipped = page.evaluate("""() => [...document.querySelectorAll('.block-name .clamp')]
+        .filter(e => e.scrollHeight > e.clientHeight + 1).map(e => e.textContent)""")
+    f.check(w, not clipped, f"block names aren't cut off at the bottom ({clipped})")
 
     # Rename a custom block, close it, reopen it: the new name stays.
     row = page.locator("li.block.custom", has_text="Style guide").first
@@ -480,13 +523,28 @@ def check_preset_editor(s, ids):
     std_row.locator(".block-name").first.click()
     f.check(w, std_row.locator(".block-body label", has_text="Name").count() == 0, "standard blocks have no name field")
     f.check(w, std_row.locator("text=Let a character card replace this").count() == 1, "card override option on the main prompt")
+    tokens = std_row.locator(".field-foot").inner_text()
+    f.check(w, "≈" in tokens and "token" in tokens, f"token estimate under the content ({tokens!r})")
     std_row.locator(".block-name").first.click()
 
-    # Drag the main prompt down two places.
+    # Depth has arrows (and the arrow keys).
+    note = page.locator("li.block.custom", has_text="Author's note").first
+    note.locator(".block-name").first.click()
+    note.locator(".stepper button[title=More]").click()
+    f.check(w, note.locator(".block-head .tag", has_text="depth 5").count() == 1, "the depth arrow raises the depth")
+    note.locator(".stepper input").press("ArrowDown")
+    f.check(w, note.locator(".block-head .tag", has_text="depth 4").count() == 1, "ArrowDown lowers it")
+    note.locator(".block-name").first.click()
+
+    # Macros in help text look like code.
+    f.check(w, page.locator(".preset-main .hint code.macro", has_text="{{user}}").count() >= 1, "macros in hints are shown as code")
+
+    # Drag the main prompt down two places, by its title bar.
+    page.locator(".preset-main > section > .blocks > li.block").first.scroll_into_view_if_needed()
     scroll0 = page.evaluate("document.querySelector('.page').scrollTop")
     first = page.locator(".preset-main > section > .blocks > li.block").first
     first_box = first.bounding_box()
-    handle = first.locator(".handle").first
+    handle = first.locator(".block-name").first
     third = page.locator(".preset-main > section > .blocks > li.block").nth(2).bounding_box()
     drag(page, handle, third["y"] + third["height"] * 0.75)
     f.check(w, page.locator(".block-placeholder").count() == 1, "a placeholder marks the drop place")
@@ -503,6 +561,8 @@ def check_preset_editor(s, ids):
             f"dropped where the placeholder was ({names[:4]})")
     f.check(w, page.locator(".block-placeholder, .drag-ghost").count() == 0 and not page.evaluate("document.body.classList.contains('dragging')"),
             "drag state cleaned up")
+    f.check(w, page.locator("li.block", has_text="Main prompt").first.locator(".block-body").count() == 0,
+            "dragging by the title doesn't open the block")
 
     # Drag a custom block into the chat history, under the first bar.
     # It's off screen: hold the block at the bottom edge until the list
@@ -557,6 +617,17 @@ def check_preset_editor(s, ids):
     f.check(w, page.locator(".modal").count() == 1, "(i) opens an explanation")
     page.keyboard.press("Escape")
     f.check(w, page.locator(".modal").count() == 0, "Escape closes it")
+
+    # Adding blocks: every standard one is there already.
+    page.locator("button", has_text="Standard block").click()
+    f.check(w, page.locator(".add-standard .menu-note", has_text="Every standard block").count() == 1,
+            "the standard block menu says when all are added")
+    page.mouse.click(5, 5)
+    f.check(w, page.locator(".add-standard .menu-items").count() == 0, "...and closes on a click elsewhere")
+    before = page.locator("li.block.custom").count()
+    page.locator("button", has_text="Custom block").click()
+    f.check(w, page.locator("li.block.custom").count() == before + 1, "Custom block adds one")
+    s.shot("preset-added", whole=False)
 
     page.locator("button", has_text="Save").first.click()
     page.wait_for_selector("text=Saved.", timeout=5000)
@@ -616,14 +687,24 @@ def check_personas(s, ids):
     page, f, w = s.page, s.failures, s.where("personas")
     cards = page.locator(".persona")
     f.check(w, cards.count() == 2, f"both personas listed ({cards.count()})")
-    f.check(w, page.locator(".persona.active", has_text="Mo").count() == 1, "the active persona is marked")
+    f.check(w, page.locator(".persona.active", has_text="Mo").count() == 1, "the default persona is marked")
+    f.check(w, page.locator(".persona-body").count() == 0, "personas start as one line each")
+    page.locator(".persona-row", has_text="Sir Reginald").click()
+    f.check(w, page.locator(".persona.open", has_text="Sir Reginald").count() == 1, "clicking one opens it")
     page.locator("button", has_text="New persona").click()
-    new = page.locator(".persona").last
+    f.check(w, page.locator(".persona-body").count() == 1, "only one is open at a time")
+    new = page.locator(".persona.open")
     new.locator("label", has_text="Name").locator("input").fill("Vex")
     new.locator("label", has_text="Description").locator("textarea").fill("A thief.")
     page.locator("button", has_text="Save").first.click()
     page.wait_for_selector("text=Saved.", timeout=5000)
     f.check(w, page.locator(".persona").count() == 3, "a new persona can be added")
+    f.check(w, page.locator(".persona-row", has_text="Vex").locator("text=A thief.").count() == 1, "its line shows the description")
+    preset = page.locator("label", has_text="Preset").locator("select option:checked").inner_text()
+    f.check(w, preset and "first one" not in preset, f"the preset select names the preset ({preset!r})")
+    f.check(w, page.locator("h2", has_text="Global lorebooks").count() == 1, "global lorebooks are called that")
+    account = page.locator("section", has=page.locator("h2", has_text="Account")).inner_text()
+    f.check(w, "tester admin" in account, "a space before the admin tag")
     s.shot("personas")
     s.layout("personas")
     # Switch persona from the chat.
@@ -639,6 +720,36 @@ def check_personas(s, ids):
         picker.select_option(label="Mo")
         page.wait_for_timeout(300)
     s.no_errors("personas")
+
+
+def check_lore_panel(s, ids):
+    print(f"- {s.name} lore panel")
+    s.goto(f"/chat/{ids['chat']}")
+    page, f, w = s.page, s.failures, s.where("lore panel")
+    button = page.locator(".chat-head button", has_text="Lore")
+    f.check(w, button.inner_text().strip() == "Lore · 3", f"the button counts every book in use ({button.inner_text()!r})")
+    button.click()
+    panel = page.locator(".lore-panel")
+    rows = panel.locator("label.lore-pick")
+    panel.locator("label.lore-pick", has_text="Old magic").wait_for()
+    texts = [t.replace("\n", " ") for t in rows.all_inner_texts()]
+    def row(name):
+        return next((t for t in texts if name in t), "")
+    f.check(w, "character" in row("card lorebook"), f"the card's own book, from the character ({texts})")
+    f.check(w, "character" in row("World"), "a book linked to the character")
+    f.check(w, "global" in row("Willowmere"), "a global book")
+    f.check(w, row("Old magic") and "global" not in row("Old magic") and "character" not in row("Old magic"),
+            "an unused book, without a label")
+    f.check(w, rows.first.locator("input").is_disabled(), "books from elsewhere can't be unticked here")
+    magic = panel.locator("label.lore-pick", has_text="Old magic").locator("input")
+    magic.check()
+    page.wait_for_timeout(300)
+    f.check(w, button.inner_text().strip() == "Lore · 4", "ticking one adds it to the chat")
+    magic.uncheck()
+    page.wait_for_timeout(300)
+    s.shot("lore-panel", whole=False)
+    s.layout("lore panel")
+    s.no_errors("lore panel")
 
 
 # ---------------------------------------------------------------- main
@@ -676,7 +787,7 @@ def run_viewport(browser, name, opts, out, failures, ids, only):
         ("connection-edit", "/connections", lambda pg: pg.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()),
     ]
     checks = [check_markdown, check_chat_scroll, check_message_editor, check_preset_editor,
-              check_lorebook, check_model_picker, check_personas]
+              check_lorebook, check_model_picker, check_personas, check_lore_panel]
     for label, path, prep in pages:
         if only and only not in label:
             continue

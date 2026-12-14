@@ -45,7 +45,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <div class="row">
                     <span class="grow">
                         "Logged in as " <strong>{user.username}</strong>
-                        {user.is_admin.then(|| view! { <span class="tag">"admin"</span> })}
+                        {user.is_admin.then(|| view! { " " <span class="tag">"admin"</span> })}
                     </span>
                     <button class="secondary" on:click=move |_| logout.run(())>"Log out"</button>
                 </div>
@@ -96,6 +96,9 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
             }
         });
     };
+    // One persona is open for editing at a time; the rest are one line each.
+    let open = RwSignal::new(None::<Uuid>);
+    let filter = RwSignal::new(String::new());
     let add_persona = move |_| {
         let persona = Persona { id: new_id(), ..Persona::default() };
         edit(&|s| {
@@ -104,9 +107,26 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
                 s.persona_id = Some(persona.id);
             }
         });
+        filter.set(String::new());
+        open.set(Some(persona.id));
     };
     let default_id = move || form.with(|s| s.persona(None).map(|p| p.id));
-    let ids = move || form.with(|s| s.personas.iter().map(|p| p.id).collect::<Vec<_>>());
+    let ids = move || {
+        let q = filter.get().to_lowercase();
+        form.with(|s| {
+            s.personas
+                .iter()
+                .filter(|p| {
+                    q.is_empty()
+                        || open.get() == Some(p.id)
+                        || p.name.to_lowercase().contains(&q)
+                        || p.description.to_lowercase().contains(&q)
+                })
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        })
+    };
+    let many = move || form.with(|s| s.personas.len() > 5);
 
     let choose = move |set: fn(&mut UserSettings, Option<Uuid>)| {
         move |ev: leptos::ev::Event| {
@@ -132,13 +152,25 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
             {move || form.with(|s| s.personas.is_empty()).then(|| view! {
                 <p class="muted">{format!("No personas yet: characters call you {}.", user.username)}</p>
             })}
+            {move || many().then(|| view! {
+                <input
+                    type="search"
+                    placeholder="Find a persona"
+                    aria-label="Find a persona"
+                    prop:value=filter
+                    on:input=move |ev| filter.set(event_target_value(&ev))
+                />
+            })}
             <ul class="personas">
                 <For
                     each=ids
                     key=|id| *id
-                    children=move |id| view! { <PersonaEditor id form edit saved_ids is_default=Signal::derive(move || default_id() == Some(id)) /> }
+                    children=move |id| view! {
+                        <PersonaEditor id form edit saved_ids open is_default=Signal::derive(move || default_id() == Some(id)) />
+                    }
                 />
             </ul>
+            {move || (many() && ids().is_empty()).then(|| view! { <p class="muted small">"No persona matches."</p> })}
         </section>
 
         <section class="card stack">
@@ -162,13 +194,20 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
                 </Field>
                 <Field label="Preset" hint="How prompts are put together, and sampling settings.">
                     <select on:change=choose(|s, id| s.preset_id = id)>
-                        <option value="">"(the first one)"</option>
                         <Transition fallback=|| ()>
                             {move || presets.get().and_then(Result::ok).map(|list| {
+                                // With none chosen (or it was deleted), replies use the
+                                // first by name: show that one.
+                                let fallback = list.iter().min_by_key(|p| p.name.to_lowercase()).map(|p| p.id);
+                                let ids: Vec<Uuid> = list.iter().map(|p| p.id).collect();
+                                let current = move || {
+                                    form.with(|s| s.preset_id).filter(|id| ids.contains(id)).or(fallback)
+                                };
+                                let current = Signal::derive(current);
                                 list.into_iter().map(|p| {
                                     let id = p.id;
                                     view! {
-                                        <option value=id.to_string() selected=move || form.with(|s| s.preset_id == Some(id))>{p.name}</option>
+                                        <option value=id.to_string() selected=move || current.get() == Some(id)>{p.name}</option>
                                     }
                                 }).collect_view()
                             })}
@@ -180,8 +219,8 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
         </section>
 
         <section class="card stack">
-            <h2>"Lorebooks"</h2>
-            <p class="hint">"Used in all your chats, along with the character's own and each chat's."</p>
+            <h2>"Global lorebooks"</h2>
+            <p class="hint">"Used in every chat, along with the character's own and each chat's."</p>
             <LorebookPicker
                 selected=Signal::derive(move || form.with(|s| s.lorebook_ids.clone()))
                 on_change={move |ids: Vec<Uuid>| edit(&|s| s.lorebook_ids = ids.clone())}
@@ -196,8 +235,10 @@ fn PersonaEditor(
     form: RwSignal<UserSettings>,
     edit: impl Fn(&dyn Fn(&mut UserSettings)) + Copy + Send + Sync + 'static,
     saved_ids: RwSignal<Vec<Uuid>>,
+    open: RwSignal<Option<Uuid>>,
     is_default: Signal<bool>,
 ) -> impl IntoView {
+    let is_open = move || open.get() == Some(id);
     let persona = Memo::new(move |_| form.with(|s| s.personas.iter().find(|p| p.id == id).cloned()));
     let get =
         move |f: fn(&Persona) -> String| move || persona.with(|p| p.as_ref().map(f).unwrap_or_default());
@@ -238,33 +279,55 @@ fn PersonaEditor(
     let has_avatar = move || persona.with(|p| p.as_ref().is_some_and(|p| p.avatar != 0));
     let username = user.username.clone();
 
+    let placeholder = StoredValue::new(user.username.clone());
+    let username = StoredValue::new(username);
+    let display_name = move || {
+        let name = get(|p| p.name.clone())();
+        if name.trim().is_empty() { username.get_value() } else { name }
+    };
+    let avatar = move || {
+        let p = persona.get().unwrap_or_default();
+        view! { <Avatar name=display_name() url=api::persona_avatar_url(&p) /> }
+    };
+
     view! {
-        <li class="persona card compact" class:active=is_default>
-            <div class="persona-side stack tight">
-                {move || {
-                    let p = persona.get().unwrap_or_default();
-                    let name = if p.name.trim().is_empty() { username.clone() } else { p.name.clone() };
-                    view! { <Avatar name url=api::persona_avatar_url(&p) /> }
-                }}
-                {move || if saved() {
-                    view! {
-                        <label class="button secondary small">
-                            "Picture"
-                            <input type="file" accept="image/*" hidden on:change=upload />
-                        </label>
-                        {move || has_avatar().then(|| view! {
-                            <button class="secondary small" on:click=remove_avatar>"Remove"</button>
-                        })}
-                    }.into_any()
-                } else {
-                    view! { <span class="hint">"Save to add a picture"</span> }.into_any()
-                }}
-            </div>
-            <div class="stack grow">
-                <div class="row">
-                    <Field label="Name" class="grow">
+        <li class="persona" class:active=is_default class:open=is_open>
+            <button
+                class="persona-row"
+                aria-expanded=move || is_open().to_string()
+                on:click=move |_| open.update(|o| *o = if *o == Some(id) { None } else { Some(id) })
+            >
+                {avatar}
+                <span class="grow stack tight">
+                    <strong class="clamp">{display_name}</strong>
+                    <span class="muted small clamp">{move || {
+                        let d = get(|p| p.description.clone())();
+                        if d.trim().is_empty() { "No description".to_owned() } else { d }
+                    }}</span>
+                </span>
+                {move || is_default.get().then(|| view! { <span class="tag accent">"default"</span> })}
+                <span class="chevron"><Icon icon=Ic::Down /></span>
+            </button>
+            {move || is_open().then(|| view! {
+                <div class="persona-body stack">
+                    <div class="row wrap">
+                        {move || if saved() {
+                            view! {
+                                <label class="button secondary small">
+                                    "Picture"
+                                    <input type="file" accept="image/*" hidden on:change=upload />
+                                </label>
+                                {move || has_avatar().then(|| view! {
+                                    <button class="secondary small" on:click=remove_avatar>"Remove picture"</button>
+                                })}
+                            }.into_any()
+                        } else {
+                            view! { <span class="hint">"Save to add a picture"</span> }.into_any()
+                        }}
+                    </div>
+                    <Field label="Name">
                         <input
-                            placeholder=user.username.clone()
+                            placeholder=placeholder.get_value()
                             prop:value=get(|p| p.name.clone())
                             on:input=move |ev| {
                                 let v = event_target_value(&ev);
@@ -272,30 +335,26 @@ fn PersonaEditor(
                             }
                         />
                     </Field>
-                </div>
-                <Field label="Description" hint="Who you are, as the character should know it ({{persona}}).">
-                    <textarea
-                        rows=3
-                        prop:value=get(|p| p.description.clone())
-                        on:input=move |ev| {
-                            let v = event_target_value(&ev);
-                            update(&|p| p.description = v.clone());
-                        }
-                    ></textarea>
-                </Field>
-                <div class="row">
-                    {move || if is_default.get() {
-                        view! { <span class="tag accent">"default"</span> }.into_any()
-                    } else {
-                        view! {
+                    <Field label="Description" hint="Who you are, as the character should know it ({{persona}}).">
+                        <textarea
+                            rows=3
+                            prop:value=get(|p| p.description.clone())
+                            on:input=move |ev| {
+                                let v = event_target_value(&ev);
+                                update(&|p| p.description = v.clone());
+                            }
+                        ></textarea>
+                    </Field>
+                    <div class="row">
+                        {move || (!is_default.get()).then(|| view! {
                             <button class="secondary small" on:click=move |_| edit(&|s| s.persona_id = Some(id))>"Make default"</button>
-                        }.into_any()
-                    }}
-                    <span class="grow"></span>
-                    <button class="icon" title="Delete this persona" on:click=remove><Icon icon=Ic::Trash /></button>
+                        })}
+                        <span class="grow"></span>
+                        <button class="icon" title="Delete this persona" on:click=remove><Icon icon=Ic::Trash /></button>
+                    </div>
+                    {move || error.get().map(|e| view! { <p class="error small">{e}</p> })}
                 </div>
-                {move || error.get().map(|e| view! { <p class="error small">{e}</p> })}
-            </div>
+            })}
         </li>
     }
 }

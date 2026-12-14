@@ -68,16 +68,18 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         characters.get().and_then(Result::ok).and_then(|list| character_avatar(&list, character_id.get()))
     });
     let avatar = Signal::from(avatar);
-    let creator_notes = LocalResource::new(move || {
+    let character = LocalResource::new(move || {
         socket.version(Resource::Characters);
         let id = character_id.get();
         async move {
             match id {
-                Some(id) => api::character(id).await.ok().map(|d| d.fields.creator_notes),
+                Some(id) => api::character(id).await.ok(),
                 None => None,
             }
         }
     });
+    let character = Memo::new(move |_| character.get().flatten());
+    let creator_notes = move || character.with(|c| c.as_ref().map(|c| c.fields.creator_notes.clone()));
     let settings = LocalResource::new(move || {
         socket.version(Resource::Settings);
         api::settings()
@@ -90,6 +92,36 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let chat_lorebooks = Signal::derive(move || {
         view.chat.with(|c| c.as_ref().map(|c| c.header.lorebooks.clone()).unwrap_or_default())
     });
+    // Lorebooks the chat uses from elsewhere: the character's, then yours.
+    let other_lorebooks = Signal::derive(move || {
+        let mut books: Vec<(Uuid, &'static str)> = character
+            .with(|c| c.as_ref().map(|c| c.lorebooks.clone()).unwrap_or_default())
+            .into_iter()
+            .map(|id| (id, "character"))
+            .collect();
+        for id in settings.with(|s| s.as_ref().map(|s| s.lorebook_ids.clone()).unwrap_or_default()) {
+            if !books.iter().any(|(b, _)| *b == id) {
+                books.push((id, "global"));
+            }
+        }
+        books
+    });
+    let card_book = Signal::derive(move || {
+        character.with(|c| {
+            c.as_ref()
+                .filter(|c| c.lorebook_entries > 0)
+                .map(|c| (format!("{}'s card lorebook", c.summary.name), c.lorebook_entries))
+        })
+    });
+    let lore_count = move || {
+        let mut ids = other_lorebooks.with(|o| o.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        for id in chat_lorebooks.get() {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids.len() + usize::from(card_book.with(Option::is_some))
+    };
     // Rebuild the preview when the chat changes.
     let refresh = Signal::derive(move || view.chat.with(|c| c.as_ref().map_or(0, |c| c.seq)));
 
@@ -114,7 +146,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         view.generation.with(|g| g.as_ref().filter(|g| g.kind == GenerationKind::New).map(|g| g.id))
     });
     let notes = move || {
-        creator_notes.get().flatten().filter(|n| !n.trim().is_empty()).map(|n| {
+        creator_notes().filter(|n| !n.trim().is_empty()).map(|n| {
             view! {
                 <details class="creator-notes" open>
                     <summary>"Creator's notes"</summary>
@@ -133,10 +165,10 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 <button
                     class="secondary small"
                     class:active=choosing_lore
-                    title="Lorebooks for this chat"
+                    title="Lorebooks this chat uses"
                     on:click=move |_| choosing_lore.update(|v| *v = !*v)
                 >
-                    {move || match chat_lorebooks.with(Vec::len) {
+                    {move || match lore_count() {
                         0 => "Lore".to_owned(),
                         n => format!("Lore · {n}"),
                     }}
@@ -153,12 +185,17 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
             {move || choosing_lore.get().then(|| view! {
                 <div class="card lore-panel stack">
                     <div class="row">
-                        <strong class="grow">"Lorebooks in this chat"</strong>
+                        <strong class="grow">"Lorebooks this chat uses"</strong>
                         <button class="icon" title="Close" on:click=move |_| choosing_lore.set(false)><Icon icon=Ic::Close /></button>
                     </div>
-                    <p class="hint">"Added to the character's own and your global ones (Settings)."</p>
+                    <p class="hint">
+                        "Tick a book to add it to this chat. Labeled ones come from the character (its page) or "
+                        "are your global ones (Settings)."
+                    </p>
                     <LorebookPicker
                         selected=chat_lorebooks
+                        locked=other_lorebooks
+                        card_book
                         on_change=move |ids| ctx.run(ChatCommand::SetLorebooks { ids })
                     />
                 </div>
@@ -591,9 +628,16 @@ impl ChatScroll {
             now
         });
 
-        // A reply starting: bring it to the top, once.
-        let started =
-            Memo::new(move |_| view.generation.with(|g| g.as_ref().map(|g| (g.id, g.kind, g.target))));
+        // A reply starting: bring it to the top, once, when its first text
+        // arrives (until then there's nothing to read, and the provider may
+        // still fail).
+        let started = Memo::new(move |_| {
+            view.generation.with(|g| {
+                g.as_ref()
+                    .filter(|g| !g.text.is_empty() || !g.reasoning.is_empty())
+                    .map(|g| (g.id, g.kind, g.target))
+            })
+        });
         Effect::new(move |prev: Option<Option<(Uuid, GenerationKind, Option<Uuid>)>>| {
             let now = started.get();
             if let Some((id, kind, target)) = now

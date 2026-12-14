@@ -7,7 +7,7 @@
 //! (dialogue in roleplay), and fenced code blocks are highlighted and get a
 //! Copy button (handled by [`install_copy_buttons`]).
 
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd, html};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd, TextMergeStream, html};
 use wasm_bindgen::JsCast;
 
 use crate::highlight::{escape, highlight};
@@ -291,6 +291,36 @@ impl RawHtml {
     }
 }
 
+/// `:fire:` becomes 🔥 (GitHub's shortcodes). Anything else between colons
+/// (`10:30:00`, `:not_an_emoji:`) is left as it is.
+fn shortcodes(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(':') {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(':') {
+        let after = &rest[start + 1..];
+        let len = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-')))
+            .unwrap_or(after.len());
+        let emoji = (len > 0 && after[len..].starts_with(':'))
+            .then(|| emojis::get_by_shortcode(&after[..len]))
+            .flatten();
+        if let Some(emoji) = emoji {
+            out.push_str(&rest[..start]);
+            out.push_str(emoji.as_str());
+            rest = &after[len + 1..];
+        } else {
+            // Not a shortcode: keep the colon, and look again from the next one.
+            out.push_str(&rest[..=start]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out.into()
+}
+
 fn code_block(lang: &str, code: &str) -> String {
     let label = if lang.is_empty() { "code" } else { lang };
     format!(
@@ -308,7 +338,8 @@ pub fn to_html(text: &str) -> String {
     let mut quotes = Quotes::default();
     let mut raw = RawHtml::default();
     let mut code: Option<(String, String)> = None;
-    for event in Parser::new_ext(text, options) {
+    // Merged, so a shortcode split across text events (`:thumbsup:`) is whole.
+    for event in TextMergeStream::new(Parser::new_ext(text, options)) {
         if let Some((lang, body)) = &mut code {
             match event {
                 Event::End(TagEnd::CodeBlock) => {
@@ -330,7 +361,7 @@ pub fn to_html(text: &str) -> String {
                 };
                 code = Some((lang, String::new()));
             }
-            Event::Text(t) => quotes.text(&t, &mut events),
+            Event::Text(t) => quotes.text(&shortcodes(&t), &mut events),
             Event::Html(html) | Event::InlineHtml(html) => raw.push(&html, &mut quotes, &mut events),
             Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
                 let dest_url = if safe_url(&dest_url) { dest_url } else { CowStr::Borrowed("#") };
@@ -403,6 +434,14 @@ mod tests {
         assert!(html.contains(r##"<a href="#">x</a>"##));
         assert!(html.contains(r#"<a href="https://a.b">y</a>"#));
         assert!(!to_html("[x]( JavaScript:alert(1))").contains("avascript"));
+    }
+
+    #[test]
+    fn emoji_shortcodes() {
+        assert_eq!(shortcodes("hot :fire: :thumbsup:"), "hot 🔥 👍");
+        assert_eq!(shortcodes("at 10:30:00, :nope_not_one:"), "at 10:30:00, :nope_not_one:");
+        assert_eq!(shortcodes("::fire:"), ":🔥");
+        assert!(to_html("`:fire:`").contains(":fire:"));
     }
 
     #[test]

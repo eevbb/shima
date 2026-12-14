@@ -1,0 +1,80 @@
+{
+  "spec": "lorebook_v3",
+  "data": {
+    "name": "Old magic",
+    "description": "How magic works in this world. Smaller book for testing case sensitivity, priorities and decorators.",
+    "scan_depth": 6,
+    "extensions": {},
+    "entries": [
+      {
+        "id": 1,
+        "name": "Runes",
+        "comment": "Runes",
+        "keys": [
+          "rune",
+          "runes",
+          "runic"
+        ],
+        "content": "Runes are carved, never painted. A rune holds its power until the carving is broken.",
+        "enabled": true,
+        "insertion_order": 10,
+        "extensions": {},
+        "priority": 10
+      },
+      {
+        "id": 2,
+        "name": "True names (case-sensitive)",
+        "comment": "True names (case-sensitive)",
+        "keys": [
+          "Name"
+        ],
+        "content": "Knowing something's true Name gives power over it. People capitalise the word when they mean it this way.",
+        "enabled": true,
+        "insertion_order": 20,
+        "extensions": {},
+        "case_sensitive": true
+      },
+      {
+        "id": 3,
+        "name": "Price of magic",
+        "comment": "Price of magic",
+        "keys": [
+          "spell",
+          "magic",
+          "cast"
+        ],
+        "content": "Every spell costs the caster a memory. Small spells take small memories; nobody chooses which.",
+        "enabled": true,
+        "insertion_order": 30,
+        "extensions": {},
+        "priority": 5
+      },
+      {
+        "id": 4,
+        "name": "Wards (every third message)",
+        "comment": "Wards (every third message)",
+        "keys": [
+          "ward",
+          "wards",
+          "protect"
+        ],
+        "content": "@@activate_only_every 3\nWards fade at sunrise and must be renewed with salt and iron.",
+        "enabled": true,
+        "insertion_order": 40,
+        "extensions": {}
+      },
+      {
+        "id": 5,
+        "name": "Familiars (not with 'cat')",
+        "comment": "Familiars (not with 'cat')",
+        "keys": [
+          "familiar"
+        ],
+        "content": "@@exclude_keys cat\nA familiar is a spirit bound to an animal shape. It can speak only to its witch.",
+        "enabled": true,
+        "insertion_order": 50,
+        "extensions": {}
+      }
+    ]
+  }
+}

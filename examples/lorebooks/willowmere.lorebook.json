@@ -1,0 +1,141 @@
+{
+  "spec": "lorebook_v3",
+  "data": {
+    "name": "Willowmere",
+    "description": "A small river village: places, people and local customs. Try mentioning the mill, the ferry or Old Brannoc.",
+    "scan_depth": 4,
+    "token_budget": 600,
+    "recursive_scanning": true,
+    "extensions": {},
+    "entries": [
+      {
+        "id": 1,
+        "name": "The village (always on)",
+        "comment": "The village (always on)",
+        "keys": [],
+        "content": "Willowmere is a quiet village of about two hundred people on the bend of the Sallow river. It is autumn; the harvest is in and the nights are getting cold.",
+        "enabled": true,
+        "insertion_order": 10,
+        "extensions": {},
+        "constant": true,
+        "position": "before_char"
+      },
+      {
+        "id": 2,
+        "name": "The mill",
+        "comment": "The mill",
+        "keys": [
+          "mill",
+          "miller",
+          "waterwheel"
+        ],
+        "content": "The old watermill stands at the north end of the village. Its wheel has been stuck since spring, and nobody will say why. Old Brannoc owns it.",
+        "enabled": true,
+        "insertion_order": 50,
+        "extensions": {},
+        "position": "after_char"
+      },
+      {
+        "id": 3,
+        "name": "Old Brannoc",
+        "comment": "Old Brannoc",
+        "keys": [
+          "Brannoc"
+        ],
+        "content": "Old Brannoc is the miller: seventy, half deaf, and stubborn. He claims something lives under the waterwheel and feeds it bread every night.",
+        "enabled": true,
+        "insertion_order": 60,
+        "extensions": {},
+        "position": "after_char"
+      },
+      {
+        "id": 4,
+        "name": "The ferry",
+        "comment": "The ferry",
+        "keys": [
+          "ferry",
+          "ferryman",
+          "crossing"
+        ],
+        "content": "A rope ferry crosses the Sallow below the village. The ferryman, Tilda, charges one copper, or a story if you have no coin.",
+        "enabled": true,
+        "insertion_order": 50,
+        "extensions": {},
+        "position": "after_char"
+      },
+      {
+        "id": 5,
+        "name": "The ferry at night (only with night words)",
+        "comment": "The ferry at night (only with night words)",
+        "keys": [
+          "ferry",
+          "river"
+        ],
+        "content": "After dark, Tilda refuses to take anyone across. Lanterns have been seen moving on the water where no boat is.",
+        "enabled": true,
+        "insertion_order": 70,
+        "extensions": {},
+        "selective": true,
+        "secondary_keys": [
+          "night",
+          "dark",
+          "midnight",
+          "moon"
+        ],
+        "position": "after_char"
+      },
+      {
+        "id": 6,
+        "name": "Harvest festival (regex)",
+        "comment": "Harvest festival (regex)",
+        "keys": [
+          "/harvest (fair|festival|feast)/i"
+        ],
+        "content": "The Harvest Feast is three days away. Every household brings a dish, and the best pie wins a ribbon from the mayor.",
+        "enabled": true,
+        "insertion_order": 80,
+        "extensions": {},
+        "use_regex": true,
+        "position": "after_char"
+      },
+      {
+        "id": 7,
+        "name": "Under the wheel (inserted in the chat)",
+        "comment": "Under the wheel (inserted in the chat)",
+        "keys": [
+          "under the wheel",
+          "beneath the mill"
+        ],
+        "content": "@@depth 2\n@@role system\n[Narration hint: something under the waterwheel is listening. Hint at it; don't reveal it yet.]",
+        "enabled": true,
+        "insertion_order": 90,
+        "extensions": {}
+      },
+      {
+        "id": 8,
+        "name": "The Sallow (recursion target)",
+        "comment": "The Sallow (recursion target)",
+        "keys": [
+          "Sallow"
+        ],
+        "content": "The Sallow river is slow, brown and deep. Locals say it never gives back what it takes.",
+        "enabled": true,
+        "insertion_order": 40,
+        "extensions": {},
+        "position": "after_char"
+      },
+      {
+        "id": 9,
+        "name": "Disabled example",
+        "comment": "Disabled example",
+        "keys": [
+          "secret"
+        ],
+        "content": "This entry is switched off, so it never activates.",
+        "enabled": false,
+        "insertion_order": 100,
+        "extensions": {}
+      }
+    ]
+  }
+}
