@@ -260,7 +260,7 @@ button.info:hover { color: var(--accent); }
 .choose-button:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
 .choose-button > .ico { color: var(--muted); margin-left: auto; }
 .choose-button .lead { display: inline-flex; color: var(--muted); }
-.choose-button .lead .avatar { width: 24px; height: 24px; font-size: 0.7rem; }
+.choose-button .lead .avatar { --avatar: 20px; }
 /* Plain: just the name and a chevron, until hovered. */
 .choose.plain { display: inline-flex; }
 .choose.plain .choose-button {
@@ -280,7 +280,7 @@ button.info:hover { color: var(--accent); }
 .search-more { padding: 2px var(--sp-2) var(--sp-1); }
 .combobox-list { flex: 1 1 auto; min-height: 0; max-height: 300px; overflow-y: auto; list-style: none; padding: 0; margin: 0; }
 .combobox-list .lead { display: inline-flex; color: var(--muted); }
-.combobox-list .lead .avatar { width: 24px; height: 24px; font-size: 0.7rem; }
+.combobox-list .lead .avatar { --avatar: 20px; }
 .combobox-list li { display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2); min-height: var(--control-sm); border-radius: 6px; cursor: pointer; }
 .combobox-list li:hover, .combobox-list li.highlight { background: var(--panel); }
 .combobox-list .combobox-empty { color: var(--muted); cursor: default; }
@@ -303,14 +303,23 @@ button.info:hover { color: var(--accent); }
 .dot.bad { background: var(--error); }
 .search { width: 180px; }
 
-/* Avatars */
+/* Avatars: every character and persona picture. A place sets --avatar (the
+   width); the shape comes from --avatar-ratio (width / height) and
+   --avatar-round (corner radius as a share of the width), so changing the
+   look of every picture is changing those two. */
+:root { --avatar-ratio: 2 / 3; --avatar-round: 0.16; }
 .avatar {
-  width: 44px; height: 44px; border-radius: 50%; object-fit: cover; flex-shrink: 0;
+  --avatar: 44px;
+  /* A set height, not aspect-ratio: rows that stretch their items would
+     ignore the ratio. */
+  width: var(--avatar); height: calc(var(--avatar) / (var(--avatar-ratio)));
+  border-radius: calc(var(--avatar) * var(--avatar-round));
+  object-fit: cover; flex-shrink: 0;
   background: var(--panel-2); border: 1px solid var(--border);
 }
 .avatar.placeholder {
   display: inline-flex; align-items: center; justify-content: center;
-  color: var(--muted); font-weight: 600; font-size: 1.1rem;
+  color: var(--muted); font-weight: 600; font-size: calc(var(--avatar) * 0.4);
 }
 
 /* Lists */
@@ -325,18 +334,22 @@ button.info:hover { color: var(--accent); }
 .list-item .grow { display: flex; flex-direction: column; gap: 2px; }
 .list-item .grow strong { display: flex; align-items: center; gap: var(--sp-2); }
 
-/* Character grid */
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--sp-3); }
-.tile {
-  display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); text-align: center;
-  padding: var(--sp-4) var(--sp-3); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--text);
+/* Character grid: each character is its picture, with its name over the
+   bottom of it. */
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: var(--sp-3); }
+.tile { position: relative; display: block; container-type: inline-size; color: var(--text); }
+.tile .avatar { --avatar: 100cqi; display: flex; }
+.tile:hover .avatar { border-color: var(--accent); }
+.tile:hover { text-decoration: none; }
+.tile-name {
+  position: absolute; left: 1px; right: 1px; bottom: 1px; padding: var(--sp-4) var(--sp-2) var(--sp-2);
+  border-radius: 0 0 calc(100cqi * var(--avatar-round)) calc(100cqi * var(--avatar-round));
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.75)); color: #fff;
+  font-weight: 600; text-align: center; text-shadow: 0 1px 2px rgb(0 0 0 / 0.6);
 }
-.tile:hover { border-color: var(--accent); text-decoration: none; }
-.tile .avatar { width: 96px; height: 96px; font-size: 2rem; }
-.tile strong { max-width: 100%; }
 .character-head { flex-direction: row; align-items: flex-start; gap: var(--sp-4); }
 .avatar-upload { cursor: pointer; }
-.avatar-upload .avatar { width: 112px; height: 112px; font-size: 2.5rem; }
+.avatar-upload .avatar { --avatar: 120px; }
 /* Personas: one line each, the open one below its line. */
 .personas { list-style: none; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 .personas:empty { display: none; }
@@ -347,7 +360,7 @@ button.info:hover { color: var(--accent); }
   background: transparent; border: none; border-radius: 0; color: var(--text); font-weight: 400;
 }
 .persona-row:hover { background: var(--panel-2); }
-.persona-row .avatar { width: 40px; height: 40px; font-size: 1rem; }
+.persona-row .avatar { --avatar: 36px; }
 .persona-row .stack { gap: 2px; }
 .persona-row .chevron { color: var(--muted); transition: transform 0.15s; display: inline-flex; }
 .persona.open .persona-row .chevron { transform: rotate(180deg); }
@@ -433,7 +446,7 @@ button.info:hover { color: var(--accent); }
   display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); flex-shrink: 0;
   border-bottom: 1px solid var(--border);
 }
-.chat-head .avatar { width: 36px; height: 36px; font-size: 0.95rem; }
+.chat-head .avatar { --avatar: 26px; }
 .chat-title { min-width: 0; }
 .chat-title strong { min-width: 0; }
 .chat-title .icon { flex-shrink: 0; opacity: 0.6; }
@@ -621,7 +634,7 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
   .page { padding: 0 10px var(--sp-4); }
   .page-head { padding-top: var(--sp-3); flex-wrap: wrap; }
   .card { padding: var(--sp-4); }
-  .msg .avatar, .composer-avatar .avatar { width: 36px; height: 36px; font-size: 0.95rem; }
+  .msg .avatar, .composer-avatar .avatar { --avatar: 36px; }
   .messages { padding: var(--sp-1) var(--sp-2) var(--sp-3); }
   .composer-wrap { padding-left: var(--sp-2); padding-right: var(--sp-2); }
   .character-head { flex-direction: column; align-items: center; }

@@ -9,7 +9,7 @@ use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::api;
-use crate::chats::{Avatar, character_avatar, start_chat};
+use crate::chats::{Avatar, by_activity, character_avatar, chat_list, start_chat};
 use crate::lorebooks::LorebookPicker;
 use crate::socket::Socket;
 use crate::ui::{Actions, Choose, Field, Hint, Ic, Icon, Lead, PageHeader, Pick};
@@ -22,6 +22,7 @@ pub fn CharactersPage() -> impl IntoView {
         socket.version(Resource::Characters);
         api::list_characters()
     });
+    let chats = chat_list(socket);
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let filter = RwSignal::new(String::new());
@@ -52,14 +53,13 @@ pub fn CharactersPage() -> impl IntoView {
                 <h1>"Characters"</h1>
                 <Actions slot>
                     <input class="search" type="search" placeholder="Search" bind:value=filter />
-                    <label class="button secondary" class:disabled=busy>
+                    <label class="button secondary" class:disabled=busy title="Import a character card: PNG, CHARX or JSON (V1, V2 and V3)">
                         {move || if busy.get() { "Importing…" } else { "Import" }}
                         <input type="file" accept=".png,.json,.charx,image/png,application/json" hidden on:change=import />
                     </label>
                     <a class="button" href="/characters/new">"New character"</a>
                 </Actions>
             </PageHeader>
-            <p class="muted small">"Import Character Card files: PNG, CHARX or JSON (V1, V2 and V3)."</p>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
             <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || characters.get().map(|r| match r {
@@ -68,6 +68,7 @@ pub fn CharactersPage() -> impl IntoView {
                         view! { <p class="muted center">"No characters yet."</p> }.into_any()
                     }
                     Ok(list) => {
+                        let list = by_activity(list, &chats.get().and_then(Result::ok).unwrap_or_default());
                         let needle = filter.get().to_lowercase();
                         view! {
                             <div class="grid">
@@ -81,10 +82,9 @@ pub fn CharactersPage() -> impl IntoView {
                                     .map(|c| {
                                         let url = character_avatar(&c);
                                         view! {
-                                            <a class="tile" href=format!("/characters/{}", c.id)>
+                                            <a class="tile" href=format!("/characters/{}", c.id) title=c.name.clone()>
                                                 <Avatar name=c.name.clone() url />
-                                                <strong class="clamp">{c.name.clone()}</strong>
-                                                <span class="muted small clamp3">{c.preview.clone()}</span>
+                                                <span class="tile-name clamp">{c.name.clone()}</span>
                                             </a>
                                         }
                                     })

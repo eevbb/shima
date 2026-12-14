@@ -17,7 +17,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
 use crate::api;
-use crate::chats::{Avatar, character_avatar};
+use crate::chats::{Avatar, character_avatar, chats_href};
 use crate::inspector::PromptInspector;
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker};
 use crate::markdown::to_html;
@@ -278,7 +278,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     view! {
         <div class="chat">
             <header class="chat-head">
-                <a class="icon" href="/" title="All chats"><Icon icon=Ic::Back /></a>
+                <a class="icon" href=move || chats_href(character_id.get()) title="Chats"><Icon icon=Ic::Back /></a>
                 {move || view! { <Avatar name=ctx.character_name() url=avatar.get() /> }}
                 {title_view}
                 <button

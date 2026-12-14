@@ -1215,6 +1215,68 @@ def check_lore_panel(s, ids):
     s.no_errors("lore panel")
 
 
+def avatar_shapes(page):
+    """Each shown picture's width / height and corner radius."""
+    return page.evaluate("""[...document.querySelectorAll('.avatar')].filter(a => a.offsetWidth > 0).map(a => {
+        const r = a.getBoundingClientRect();
+        return [r.width / r.height, parseFloat(getComputedStyle(a).borderTopLeftRadius)];
+    })""")
+
+
+def check_library(s, ids):
+    print(f"- {s.name} characters and chats lists")
+    page, f, w = s.page, s.failures, s.where("library")
+    api = s.context.request
+    brannoch = next(c["id"] for c in api.get("/api/characters").json() if c["name"].startswith("Brannoch"))
+    names = lambda: [t.get_attribute("title") for t in page.locator(".grid .tile").all()]
+
+    def shapes_ok(where):
+        shapes = avatar_shapes(page)
+        bad = [x for x in shapes if abs(x[0] - 2 / 3) > 0.02 or x[1] <= 0]
+        f.check(w, shapes and not bad, f"pictures on {where} are 2:3 with rounded corners ({len(shapes)} shown, {bad[:3]})")
+
+    # Characters: most recently active first, the picture and name only.
+    s.goto("/characters")
+    page.wait_for_selector(".grid .tile")
+    f.check(w, names()[0] == "Aki", f"the character last chatted with is first ({names()[:2]})")
+    f.check(w, page.locator(".tile .clamp3, .tile .muted").count() == 0 and page.get_by_text("Import Character Card").count() == 0,
+            "tiles show no preview text, and there is no import blurb")
+    shapes_ok("the characters page")
+    chat = api.post("/api/chats", data={"character_id": brannoch}).json()
+    page.wait_for_function("document.querySelector('.grid .tile')?.title.startsWith('Brannoch')", timeout=5000)
+    f.check(w, names()[0].startswith("Brannoch"), f"a new chat moves its character to the front ({names()[:2]})")
+    s.shot("characters-by-activity", whole=False)
+
+    # Chats: filtered by character, in the address.
+    s.goto(f"/?character={ids['aki']}")
+    page.wait_for_selector(".list-item")
+    rows = page.locator("ul.list.card .list-item")
+    akis = [c for c in api.get("/api/chats").json() if c.get("character_id") == ids["aki"]]
+    f.check(w, rows.count() == len(akis) and page.locator("ul.list.card .list-item", has_text="Brannoch").count() == 0,
+            f"the filter shows only that character's chats ({rows.count()} of {len(akis)})")
+    f.check(w, "Aki" in page.locator("button.choose-button[aria-label='Show chats with']").inner_text(), "the filter names the character")
+    shapes_ok("the chats page")
+    page.locator("button.choose-button[aria-label='Show chats with']").click()
+    page.locator(".search-pop li[role=option]", has_text="All characters").click()
+    page.wait_for_function("location.search === ''", timeout=5000)
+    f.check(w, page.locator("ul.list.card .list-item", has_text="Brannoch").count() >= 1, "“All characters” shows every chat")
+    page.locator("button.choose-button[aria-label='Show chats with']").click()
+    page.locator(".search-pop li[role=option]", has_text="Brannoch").click()
+    page.wait_for_function(f"location.search === '?character={brannoch}'", timeout=5000)
+    f.check(w, page.locator("ul.list.card .list-item").count() == 1, "picking a character filters to it")
+    # Leaving a chat comes back to the filtered list.
+    page.locator("ul.list.card .list-item").first.click()
+    page.wait_for_selector(".chat-head")
+    shapes_ok("the chat page")
+    page.locator(".chat-head a[title=Chats]").click()
+    page.wait_for_function(f"location.pathname === '/' && location.search === '?character={brannoch}'", timeout=5000)
+    page.wait_for_selector("ul.list.card .list-item")
+    f.check(w, page.locator("ul.list.card .list-item").count() == 1, "back from a chat opens the chats filtered to its character")
+    s.shot("chats-filtered", whole=False)
+    api.delete(f"/api/chats/{chat['id']}")
+    s.no_errors("library")
+
+
 def check_character_page(s, ids):
     print(f"- {s.name} character page")
     s.goto(f"/characters/{ids['aki']}")
@@ -1305,7 +1367,7 @@ def run_viewport(browser, name, opts, out, failures, ids, only):
     ]
     checks = [check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
               check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
-              check_character_page, check_importers]
+              check_character_page, check_importers, check_library]
     for label, path, prep in pages:
         if only and only not in label:
             continue

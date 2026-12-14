@@ -3,7 +3,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::NavigateOptions;
-use leptos_router::hooks::use_navigate;
+use leptos_router::hooks::{use_navigate, use_query_map};
 use shima_protocol::characters::CharacterSummary;
 use shima_protocol::chat::{ChatSummary, NewChat};
 use shima_protocol::ws::Resource;
@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::socket::Socket;
-use crate::ui::{Actions, Ic, Icon, PageHeader};
+use crate::ui::{Actions, Choose, Ic, Icon, Lead, PageHeader, Pick};
 use crate::util::{ago, chosen_file, confirm, initial, when};
 
 #[component]
@@ -41,6 +41,28 @@ pub fn chat_list(socket: Socket) -> LocalResource<Result<Vec<ChatSummary>, Strin
         socket.version(Resource::Characters);
         api::list_chats()
     })
+}
+
+/// Characters, the most recently active first: the last change to one of
+/// its chats, or to the character itself, whichever is later.
+pub fn by_activity(mut characters: Vec<CharacterSummary>, chats: &[ChatSummary]) -> Vec<CharacterSummary> {
+    let mut last = std::collections::HashMap::new();
+    for chat in chats {
+        if let Some(id) = chat.character_id {
+            let at = last.entry(id).or_insert(0);
+            *at = chat.updated_at.max(*at);
+        }
+    }
+    let active = |c: &CharacterSummary| last.get(&c.id).copied().unwrap_or(0).max(c.updated_at);
+    characters.sort_by(|a, b| {
+        active(b).cmp(&active(a)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    characters
+}
+
+/// Where the chats list is, showing only `character`'s chats if given.
+pub fn chats_href(character: Option<Uuid>) -> String {
+    character.map_or_else(|| "/".to_owned(), |id| format!("/?character={id}"))
 }
 
 /// A new chat's title: "2026/12/14 18:05:09 - Chat with Aki", in local time
@@ -78,13 +100,46 @@ pub fn start_chat(
 pub fn ChatsPage() -> impl IntoView {
     let socket = expect_context::<Socket>();
     let chats = chat_list(socket);
-    let characters = LocalResource::new(move || {
+    let character_list = LocalResource::new(move || {
         socket.version(Resource::Characters);
         api::list_characters()
     });
+    // Characters, most recently active first, for the filter and "New chat".
+    let characters = move || {
+        character_list
+            .get()
+            .map(|r| r.map(|list| by_activity(list, &chats.get().and_then(Result::ok).unwrap_or_default())))
+    };
     let picking = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let navigate = StoredValue::new(use_navigate());
+    // The filter lives in the address (`/?character=<id>`), so a chat's back
+    // button and the browser's both come back to it.
+    let query = use_query_map();
+    let only = Memo::new(move |_| query.read().get("character").and_then(|s| Uuid::parse_str(&s).ok()));
+    let filter_items = Signal::derive(move || {
+        let all = Pick {
+            key: String::new(),
+            title: "All characters".to_owned(),
+            detail: None,
+            lead: Some(Lead::Icon(Ic::Chats)),
+        };
+        let each = characters().and_then(Result::ok).unwrap_or_default().into_iter().map(|c| Pick {
+            key: c.id.to_string(),
+            lead: Some(Lead::Avatar { url: character_avatar(&c), name: c.name.clone() }),
+            title: c.name,
+            detail: None,
+        });
+        std::iter::once(all).chain(each).collect::<Vec<_>>()
+    });
+    let pick_filter = move |key: String| {
+        let href = chats_href(Uuid::parse_str(&key).ok());
+        navigate.get_value()(&href, NavigateOptions { replace: true, ..NavigateOptions::default() });
+    };
+    let only_name = move || {
+        let id = only.get()?;
+        characters()?.ok()?.into_iter().find(|c| c.id == id).map(|c| c.name)
+    };
 
     let import = move |ev: leptos::ev::Event| {
         let Some(file) = chosen_file(&ev) else { return };
@@ -104,7 +159,7 @@ pub fn ChatsPage() -> impl IntoView {
                         <button class="secondary" on:click=move |_| picking.set(false)>"Cancel"</button>
                     </div>
                     <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
-                        {move || characters.get().map(|r| match r {
+                        {move || characters().map(|r| match r {
                             Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                             Ok(list) if list.is_empty() => view! {
                                 <p class="muted">
@@ -184,21 +239,41 @@ pub fn ChatsPage() -> impl IntoView {
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
             {picker}
+            <div class="row">
+                <Choose
+                    label="Show chats with"
+                    search="Search characters"
+                    none="All characters"
+                    items=filter_items
+                    current=Signal::derive(move || Some(only.get().map(|id| id.to_string()).unwrap_or_default()))
+                    on_pick=pick_filter
+                />
+            </div>
             <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || {
                     chats.get().map(|r| match r {
                         Err(e) => view! { <p class="error">{e}</p> }.into_any(),
-                        Ok(list) if list.is_empty() => view! {
-                            <p class="muted center">"No chats yet. Start one with “New chat”."</p>
-                        }.into_any(),
-                        Ok(list) => view! {
+                        Ok(list) => {
+                            let only = only.get();
+                            let list: Vec<_> =
+                                list.into_iter().filter(|c| only.is_none() || c.character_id == only).collect();
+                            if list.is_empty() {
+                                let text = match only_name() {
+                                    Some(name) if only.is_some() => format!("No chats with {name} yet."),
+                                    _ if only.is_some() => "No chats with this character.".to_owned(),
+                                    _ => "No chats yet. Start one with “New chat”.".to_owned(),
+                                };
+                                return view! { <p class="muted center">{text}</p> }.into_any();
+                            }
+                            view! {
                             <ul class="list card flush">
                                 {list.into_iter().map(|chat| {
                                     let avatar = chat_avatar(&chat);
                                     row(chat, avatar)
                                 }).collect_view()}
                             </ul>
-                        }.into_any(),
+                            }.into_any()
+                        }
                     })
                 }}
             </Transition>
