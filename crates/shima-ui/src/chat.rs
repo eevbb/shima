@@ -51,6 +51,7 @@ struct Ctx {
     drafts: RwSignal<HashMap<Uuid, String>>,
     /// The message whose swipes are listed.
     swipe_list: RwSignal<Option<Uuid>>,
+    scroll: ChatScroll,
 }
 
 impl Ctx {
@@ -78,8 +79,10 @@ impl Ctx {
             self.view.id,
             ChatCommand::Edit { message_id: id, swipe, text, expected_rev: rev },
             move |r| match r {
-                Ok(()) => drafts.update(|d| {
-                    d.remove(&id);
+                Ok(()) => self.scroll.keep_still(move || {
+                    drafts.update(|d| {
+                        d.remove(&id);
+                    });
                 }),
                 Err(e) => error.set(Some(e)),
             },
@@ -87,8 +90,11 @@ impl Ctx {
     }
 
     fn cancel_edit(self, id: Uuid) {
-        self.drafts.update(|d| {
-            d.remove(&id);
+        let drafts = self.drafts;
+        self.scroll.keep_still(move || {
+            drafts.update(|d| {
+                d.remove(&id);
+            });
         });
     }
 
@@ -156,7 +162,8 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let drafts = RwSignal::new(HashMap::new());
     let swipe_list = RwSignal::new(None);
-    let ctx = Ctx { socket, view, avatar, settings, character, error, drafts, swipe_list };
+    let scroll = ChatScroll::new(view);
+    let ctx = Ctx { socket, view, avatar, settings, character, error, drafts, swipe_list, scroll };
     let inspecting = RwSignal::new(false);
     let choosing_lore = RwSignal::new(false);
     let chat_lorebooks = Signal::derive(move || {
@@ -199,7 +206,6 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     // Rebuild the preview when the chat changes.
     let refresh = Signal::derive(move || view.chat.with(|c| c.as_ref().map_or(0, |c| c.seq)));
 
-    let scroll = ChatScroll::new(view);
     let title = move || view.chat.with(|c| c.as_ref().map(|c| c.header.title.clone()).unwrap_or_default());
     // Renaming happens in place: the title becomes a text box.
     let renaming = RwSignal::new(None::<String>);
@@ -925,6 +931,10 @@ struct ChatScroll {
     pinned: StoredValue<Option<i32>>,
     /// Top of the reply being written (or last written), in list coordinates.
     anchor: StoredValue<Option<i32>>,
+    /// Extra spacer that keeps the view still when the list gets shorter
+    /// under it (see `keep_still`). Trimmed away as you scroll back up, so
+    /// it never shows as blank space.
+    hold: StoredValue<i32>,
 }
 
 impl ChatScroll {
@@ -936,6 +946,7 @@ impl ChatScroll {
             at_bottom: StoredValue::new(true),
             pinned: StoredValue::new(None),
             anchor: StoredValue::new(None),
+            hold: StoredValue::new(0),
         };
 
         // Opening the chat, and messages being added or removed.
@@ -1028,6 +1039,9 @@ impl ChatScroll {
     }
 
     fn on_scroll(self) {
+        if self.hold.get_value() > 0 {
+            self.fit();
+        }
         if let Some(el) = self.scroller.get_untracked() {
             if self.pinned.get_value() == Some(el.scroll_top()) {
                 return;
@@ -1059,15 +1073,50 @@ impl ChatScroll {
         el.scroll_to_with_scroll_to_options(&options);
     }
 
-    /// Size the spacer so the anchored reply can sit at the top of the list.
+    /// Make a change that may shorten the list (an editor closing) without
+    /// moving what you see: where the list would end above the view, the
+    /// spacer holds the difference.
+    fn keep_still(self, change: impl FnOnce()) {
+        let Some(top) = self.scroller.get_untracked().map(|el| el.scroll_top()) else {
+            change();
+            return;
+        };
+        change();
+        after_render(move || {
+            let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked())
+            else {
+                return;
+            };
+            // How much room below the messages the view needs.
+            let below = top + el.client_height() - (el.scroll_height() - spacer.offset_height());
+            self.hold.set_value(below.max(0));
+            self.size_spacer();
+            el.set_scroll_top(top);
+            if self.at_bottom.get_value() {
+                self.pinned.set_value(Some(el.scroll_top()));
+            }
+        });
+    }
+
+    /// Size the spacer so the anchored reply can sit at the top of the list,
+    /// letting go of any `hold` the view no longer needs.
     fn fit(self) {
+        if let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked()) {
+            let needed = el.scroll_top() + el.client_height() - (el.scroll_height() - spacer.offset_height());
+            self.hold.update_value(|h| *h = (*h).min(needed.max(0)));
+        }
+        self.size_spacer();
+    }
+
+    fn size_spacer(self) {
         let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked()) else {
             return;
         };
-        let height = match self.anchor.get_value() {
+        let anchored = match self.anchor.get_value() {
             Some(top) => (el.client_height() - (spacer.offset_top() - top)).max(0),
             None => 0,
         };
+        let height = anchored.max(self.hold.get_value());
         let _ = web_sys::HtmlElement::style(&spacer).set_property("height", &format!("{height}px"));
     }
 }

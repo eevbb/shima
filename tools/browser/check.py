@@ -493,6 +493,24 @@ def check_message_editor(s, ids):
     grown = area.evaluate("e => e.clientHeight")
     f.check(w, grown > small, f"the editor grows while typing ({small} -> {grown}px)")
     page.locator("button", has_text="Cancel").click()
+    page.wait_for_timeout(300)
+
+    # Cancelling an edit of the last message, scrolled to the bottom, leaves
+    # the message where it was: nothing jumps under the pointer.
+    scroller = page.locator(".messages")
+    scroller.evaluate("e => e.scrollTo(0, e.scrollHeight)")
+    page.wait_for_timeout(200)
+    last = page.locator("article.msg").last
+    last.hover()
+    last.locator("button[title=Edit]").click()
+    page.locator("textarea.edit").wait_for()
+    page.wait_for_timeout(300)
+    cancel = last.locator("button", has_text="Cancel")
+    before = last.bounding_box()["y"]
+    cancel.click()
+    page.wait_for_timeout(400)
+    after = last.bounding_box()["y"]
+    f.check(w, abs(after - before) <= 1, f"cancelling leaves the last message in place ({before:.0f} -> {after:.0f})")
     s.no_errors("message editor")
 
 
@@ -1207,8 +1225,8 @@ def check_character_page(s, ids):
     page.locator("button", has_text="Start chat").click()
     page.wait_for_selector(".chat-title")
     title = page.locator(".chat-title").inner_text().strip()
-    f.check(w, re.fullmatch(r"Chat with Aki - \d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}", title) is not None,
-            f"a new chat is titled 'Chat with <name> - <date time>' ({title!r})")
+    f.check(w, re.fullmatch(r"\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} - Chat with Aki", title) is not None,
+            f"a new chat is titled '<date time> - Chat with <name>' ({title!r})")
     s.no_errors("character page")
 
 

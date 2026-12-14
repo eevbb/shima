@@ -43,11 +43,12 @@ pub fn chat_list(socket: Socket) -> LocalResource<Result<Vec<ChatSummary>, Strin
     })
 }
 
-/// A new chat's title: "Chat with Aki - 2026/12/14 18:05:09", in local time.
+/// A new chat's title: "2026/12/14 18:05:09 - Chat with Aki", in local time
+/// (so chats with one character sort by when they started).
 pub fn new_chat_title(name: &str) -> String {
     let d = js_sys::Date::new_0();
     format!(
-        "Chat with {name} - {}/{:02}/{:02} {:02}:{:02}:{:02}",
+        "{}/{:02}/{:02} {:02}:{:02}:{:02} - Chat with {name}",
         d.get_full_year(),
         d.get_month() + 1,
         d.get_date(),
