@@ -20,8 +20,8 @@ use crate::api;
 use crate::block_order::{self, Layout, Row, Slot, is_history};
 use crate::inspector::PromptInspector;
 use crate::socket::Socket;
-use crate::ui::{Actions, FieldLabel, Ic, Icon, NumberField, PageHeader, SaveStatus, num};
-use crate::util::{chosen_file, confirm};
+use crate::ui::{Actions, Field, FieldLabel, Ic, Icon, NumberField, PageHeader, SaveStatus, num};
+use crate::util::{chosen_file, confirm, new_id};
 
 #[component]
 pub fn PresetsPage() -> impl IntoView {
@@ -164,18 +164,6 @@ pub fn PresetPage() -> impl IntoView {
         }
         None => view! { <p class="muted center">"No such preset."</p> }.into_any(),
     }
-}
-
-/// An id for a new block, unique within the editor (the server keeps it).
-fn local_id() -> Uuid {
-    let random = || (js_sys::Math::random() * 9_007_199_254_740_992.0) as u64;
-    uuid::Builder::from_random_bytes({
-        let mut b = [0u8; 16];
-        b[..8].copy_from_slice(&random().to_le_bytes());
-        b[8..].copy_from_slice(&random().to_le_bytes());
-        b
-    })
-    .into_uuid()
 }
 
 /// A row of the block list as rendered: blocks, the bars between depth
@@ -530,7 +518,7 @@ fn PresetEditor(initial: Preset) -> impl IntoView {
             .copied()
             .find(|k| format!("{k:?}") == add_kind.get_untracked())
             .unwrap_or(BlockKind::Custom);
-        let block = PromptBlock { id: local_id(), ..PromptBlock::new(kind) };
+        let block = PromptBlock { id: new_id(), ..PromptBlock::new(kind) };
         let new_id = block.id;
         ed.edit(|p| p.blocks.push(block));
         ed.expanded.update(|s| {
@@ -583,7 +571,7 @@ fn PresetEditor(initial: Preset) -> impl IntoView {
                     </Actions>
                 </PageHeader>
 
-                <section class="card">
+                <section class="card stack">
                     <h2>"Prompt blocks"</h2>
                     <p class="hint">
                         "Blocks are sent top to bottom. Drag them by the handle to reorder (or use the arrows), and "
@@ -606,22 +594,19 @@ fn PresetEditor(initial: Preset) -> impl IntoView {
 
                 <SamplingSection />
 
-                <section class="card">
+                <section class="card stack">
                     <h2>"Lorebooks"</h2>
                     <p class="hint">"Defaults; a lorebook's own settings win."</p>
                     <div class="fields">
-                        <label>
-                            <FieldLabel text="Scan depth" info=INFO_SCAN_DEPTH />
+                        <Field label="Scan depth" info=INFO_SCAN_DEPTH hint="Messages">
                             {lore_number(|p| p.lore.scan_depth, |p, v| p.lore.scan_depth = v)}
-                        </label>
-                        <label>
-                            <FieldLabel text="Token budget" info=INFO_BUDGET />
+                        </Field>
+                        <Field label="Token budget" info=INFO_BUDGET>
                             {lore_number(|p| p.lore.token_budget, |p, v| p.lore.token_budget = v)}
-                        </label>
-                        <label>
-                            <FieldLabel text="Recursion steps" info=INFO_RECURSION />
+                        </Field>
+                        <Field label="Recursion steps" info=INFO_RECURSION hint="If recursive">
                             {lore_number(|p| p.lore.max_recursion, |p, v| p.lore.max_recursion = v)}
-                        </label>
+                        </Field>
                     </div>
                     <label class="inline">
                         <input
@@ -637,9 +622,8 @@ fn PresetEditor(initial: Preset) -> impl IntoView {
                 </section>
             </div>
 
-            <aside class="card preset-preview">
-                <label>
-                    "Preview with"
+            <aside class="card stack preset-preview">
+                <Field label="Preview with">
                     <select on:change=move |ev| preview_chat.set(Uuid::parse_str(&event_target_value(&ev)).ok())>
                         <Transition fallback=|| ()>
                             {move || chats.get().and_then(Result::ok).map(|list| {
@@ -657,7 +641,7 @@ fn PresetEditor(initial: Preset) -> impl IntoView {
                             })}
                         </Transition>
                     </select>
-                </label>
+                </Field>
                 <PromptInspector chat=preview_chat preset=Signal::derive(move || preset.get()) />
             </aside>
         </div>
@@ -717,7 +701,8 @@ fn BlockRow(id: Uuid) -> impl IntoView {
     let badges = move || {
         block.with(|b| {
             let b = b.as_ref()?;
-            let role = (!history).then(|| format!("{:?}", b.role).to_lowercase());
+            // Most blocks are system messages: only say so when they aren't.
+            let role = (!history && b.role != Role::System).then(|| format!("{:?}", b.role).to_lowercase());
             let depth = b.depth.filter(|_| !history).map(|d| format!("depth {d}"));
             Some(role.into_iter().chain(depth).map(|t| view! { <span class="tag">{t}</span> }).collect_view())
         })
@@ -739,7 +724,7 @@ fn BlockRow(id: Uuid) -> impl IntoView {
 
     view! {
         <li
-            class="block"
+            class=if kind == BlockKind::Custom { "block custom" } else { "block standard" }
             node_ref=row
             data-row=li_row
             class:disabled=move || !enabled()
@@ -809,18 +794,16 @@ fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
     let role_now = move || block.with(|b| b.as_ref().map(|b| b.role).unwrap_or_default());
     view! {
         <div class="block-body stack">
-            <div class="row wrap end">
+            <div class="fields">
                 {(kind == BlockKind::Custom).then(|| view! {
-                    <label class="grow">
-                        "Name"
+                    <Field label="Name">
                         <input prop:value=get(|b| b.name.clone()) on:input=move |ev| {
                             let v = event_target_value(&ev);
                             ed.edit_block(id, |b| b.name = v);
                         } />
-                    </label>
+                    </Field>
                 })}
-                <label>
-                    "Role"
+                <Field label="Role">
                     <select on:change=move |ev| {
                         let r = Role::parse(&event_target_value(&ev)).unwrap_or_default();
                         ed.edit_block(id, |b| b.role = r);
@@ -830,7 +813,7 @@ fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
                             view! { <option value=name.clone() selected=move || role_now() == r>{name.clone()}</option> }
                         })}
                     </select>
-                </label>
+                </Field>
             </div>
             <div class="row wrap">
                 <label class="inline">
@@ -865,14 +848,12 @@ fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
                     <FieldLabel text="Let a character card replace this" info=INFO_CARD_OVERRIDE />
                 </label>
             })}
-            <label>
-                "Content"
-                {(!hint.is_empty()).then(|| view! { <span class="hint">{hint}</span> })}
+            <Field label="Content" hint=hint>
                 <textarea rows=5 prop:value=get(|b| b.content.clone()) on:input=move |ev| {
                     let v = event_target_value(&ev);
                     ed.edit_block(id, |b| b.content = v);
                 }></textarea>
-            </label>
+            </Field>
         </div>
     }
     .into_any()
@@ -954,14 +935,9 @@ fn SamplingSection() -> impl IntoView {
         };
         view! {
             <Show when=visible(param)>
-                <label>
-                    <span class="row tight">
-                        <FieldLabel text=label info=info />
-                        {tag(param)}
-                    </span>
-                    {(!hint.is_empty()).then(|| view! { <span class="hint">{hint}</span> })}
+                <Field label info hint badge=tag(param)>
                     {input()}
-                </label>
+                </Field>
             </Show>
         }
     };
@@ -980,11 +956,11 @@ fn SamplingSection() -> impl IntoView {
     });
 
     view! {
-        <section class="card">
-            <div class="row wrap">
-                <h2 class="grow">"Sampling"</h2>
-                <label class="inline">
-                    <FieldLabel text="Showing for" info=INFO_PROVIDER />
+        <section class="card stack">
+            <h2>"Sampling"</h2>
+            <p class="hint">"Empty fields leave the provider's default."</p>
+            <div class="fields two">
+                <Field label="Showing settings for" info=INFO_PROVIDER>
                     <select aria-label="Provider" on:change=move |ev| {
                         let i: usize = event_target_value(&ev).parse().unwrap_or(0);
                         picked.set(ProviderKind::ALL.get(i).copied());
@@ -999,27 +975,29 @@ fn SamplingSection() -> impl IntoView {
                             view! { <option value=i.to_string() selected=move || provider.get() == k>{label}</option> }
                         }).collect_view()}
                     </select>
-                </label>
+                </Field>
             </div>
+            <label class="inline">
+                <input type="checkbox" prop:checked=show_all on:change=move |ev| show_all.set(event_target_checked(&ev)) />
+                "Show settings this provider doesn't use"
+            </label>
             <div class="fields">
-                <label>
-                    <span class="row tight"><FieldLabel text="Context size" info=INFO_CONTEXT /><span class="tag">"shared"</span></span>
+                <Field label="Context size" info=INFO_CONTEXT hint="Tokens" badge=|| view! { <span class="tag">"shared"</span> }>
                     <NumberField
                         value=Signal::derive(move || preset.with(|p| p.sampling.context_tokens))
                         format=num::show
                         parse=num::req
                         on_change=move |v| ed.edit(|p| p.sampling.context_tokens = v)
                     />
-                </label>
-                <label>
-                    <span class="row tight"><FieldLabel text="Reply length" info=INFO_REPLY /><span class="tag">"shared"</span></span>
+                </Field>
+                <Field label="Reply length" info=INFO_REPLY hint="Tokens" badge=|| view! { <span class="tag">"shared"</span> }>
                     <NumberField
                         value=Signal::derive(move || preset.with(|p| p.sampling.max_tokens))
                         format=num::show
                         parse=num::req
                         on_change=move |v| ed.edit(|p| p.sampling.max_tokens = v)
                     />
-                </label>
+                </Field>
                 {param_field(SamplingParam::Temperature, "Temperature", "0–2", INFO_TEMPERATURE)}
                 {param_field(SamplingParam::TopP, "Top P", "0–1", INFO_TOP_P)}
                 {param_field(SamplingParam::TopK, "Top K", "", INFO_TOP_K)}
@@ -1027,11 +1005,7 @@ fn SamplingSection() -> impl IntoView {
                 {param_field(SamplingParam::PresencePenalty, "Presence penalty", "−2–2", INFO_PRESENCE)}
             </div>
             <Show when=visible(SamplingParam::Stop)>
-                <label>
-                    <span class="row tight">
-                        <FieldLabel text="Stop sequences" info=INFO_STOP />
-                        {tag(SamplingParam::Stop)}
-                    </span>
+                <Field label="Stop sequences" info=INFO_STOP hint="One per line" badge=tag(SamplingParam::Stop)>
                     <textarea
                         rows=2
                         prop:value=stop_text
@@ -1042,15 +1016,8 @@ fn SamplingSection() -> impl IntoView {
                             ed.edit(|p| p.sampling.stop = stop);
                         }
                     ></textarea>
-                </label>
+                </Field>
             </Show>
-            <div class="row wrap">
-                <label class="inline">
-                    <input type="checkbox" prop:checked=show_all on:change=move |ev| show_all.set(event_target_checked(&ev)) />
-                    "Show settings this provider doesn't use"
-                </label>
-                <span class="hint grow">"Empty fields leave the provider's default."</span>
-            </div>
         </section>
     }
 }

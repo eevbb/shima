@@ -11,8 +11,8 @@ use crate::api;
 use crate::chats::{Avatar, start_chat};
 use crate::lorebooks::LorebookPicker;
 use crate::socket::Socket;
-use crate::ui::{Actions, Ic, Icon, PageHeader};
-use crate::util::{ago, chosen_file, confirm};
+use crate::ui::{Actions, Field, Ic, Icon, PageHeader};
+use crate::util::{ago, chosen_file, confirm, plural};
 
 #[component]
 pub fn CharactersPage() -> impl IntoView {
@@ -195,7 +195,8 @@ fn CharacterDetailView(detail: CharacterDetail) -> impl IntoView {
     let f = detail.fields.clone();
     let greetings = 1 + f.alternate_greetings.len();
     let extras = [
-        (detail.lorebook_entries > 0).then(|| format!("lorebook with {} entries", detail.lorebook_entries)),
+        (detail.lorebook_entries > 0)
+            .then(|| format!("lorebook with {}", plural(detail.lorebook_entries, "entry"))),
         (detail.asset_count > 0).then(|| format!("{} assets", detail.asset_count)),
         (!f.creator.is_empty()).then(|| format!("by {}", f.creator)),
     ]
@@ -215,7 +216,7 @@ fn CharacterDetailView(detail: CharacterDetail) -> impl IntoView {
                 </label>
                 <div class="stack grow">
                     <span class="muted small">{extras}</span>
-                    <span class="muted small">{format!("{greetings} greeting(s) · updated {}", ago(s.updated_at))}</span>
+                    <span class="muted small">{format!("{} · updated {}", plural(greetings, "greeting"), ago(s.updated_at))}</span>
                     <div class="row wrap">
                         <button on:click=move |_| start_chat(navigate.get_value(), id, error)>"Start chat"</button>
                         <button class="secondary" on:click=move |_| editing.update(|e| *e = !*e)>
@@ -272,7 +273,7 @@ fn CharacterDetailView(detail: CharacterDetail) -> impl IntoView {
                                         <li>
                                             <a class="list-item" href=format!("/chat/{}", c.id)>
                                                 <span class="grow clamp">{c.title}</span>
-                                                <span class="muted small nowrap">{format!("{} messages · {}", c.message_count, ago(c.updated_at))}</span>
+                                                <span class="muted small nowrap">{format!("{} · {}", plural(c.message_count, "message"), ago(c.updated_at))}</span>
                                             </a>
                                         </li>
                                     }).collect_view()}
@@ -350,11 +351,9 @@ where
 
     let area = |label: &'static str, hint: &'static str, value: RwSignal<String>, rows: u32| {
         view! {
-            <label>
-                {label}
-                {(!hint.is_empty()).then(|| view! { <span class="hint">{hint}</span> })}
+            <Field label hint>
                 <textarea bind:value=value rows=rows></textarea>
-            </label>
+            </Field>
         }
     };
 
@@ -386,20 +385,18 @@ where
 
     view! {
         <form class="card stack" on:submit=submit>
-            <div class="row wrap">
-                <label class="grow">"Name" <input bind:value=name required /></label>
-                <label class="grow">
-                    "Nickname"
-                    <span class="hint">"Used for {{char}} instead of the name, if set."</span>
+            <div class="fields two">
+                <Field label="Name"><input bind:value=name required /></Field>
+                <Field label="Nickname" hint="Used for {{char}} instead of the name, if set.">
                     <input bind:value=nickname />
-                </label>
+                </Field>
             </div>
             {area("Description", "", description, 8)}
             {area("Personality", "", personality, 3)}
             {area("Scenario", "", scenario, 3)}
             {area("First message", "The character's greeting.", first_mes, 5)}
-            <div class="stack">
-                <span>"Alternate greetings"</span>
+            <div class="field">
+                <span class="field-head"><span class="field-label">"Alternate greetings"</span></span>
                 <For each=alternate_indices key=|i| *i children=alternate_row />
                 <button type="button" class="secondary small" on:click=move |_| alternates.update(|a| a.push(String::new()))>
                     "Add a greeting"
@@ -409,11 +406,11 @@ where
             {area("System prompt", "Replaces the default main prompt; {{original}} inserts it.", system_prompt, 3)}
             {area("Post-history instructions", "Sent after the chat history.", post_history, 3)}
             {area("Creator's notes", "Shown to users, never sent to the model.", creator_notes, 3)}
-            <div class="row wrap">
-                <label class="grow">"Creator" <input bind:value=creator /></label>
-                <label class="grow">"Version" <input bind:value=version /></label>
+            <div class="fields">
+                <Field label="Creator"><input bind:value=creator /></Field>
+                <Field label="Version"><input bind:value=version /></Field>
+                <Field label="Tags" hint="Separated by commas."><input bind:value=tags /></Field>
             </div>
-            <label>"Tags" <span class="hint">"Separated by commas."</span> <input bind:value=tags /></label>
             <div class="row">
                 <button type="submit" disabled=busy>{move || if busy.get() { "Saving…" } else { save_label }}</button>
             </div>

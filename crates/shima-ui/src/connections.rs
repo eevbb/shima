@@ -8,7 +8,7 @@ use shima_protocol::connections::{
 };
 
 use crate::api;
-use crate::ui::{Actions, ComboOption, Combobox, FieldLabel, Ic, Icon, PageHeader};
+use crate::ui::{Actions, ComboOption, Combobox, Field, FieldLabel, Ic, Icon, PageHeader};
 
 #[derive(Debug, Clone, PartialEq)]
 enum Editing {
@@ -321,10 +321,10 @@ fn ConnectionForm(
     };
 
     view! {
-        <form class="card" on:submit=save>
+        <form class="card stack" on:submit=save>
             <h2>{if existing_id.is_some() { "Edit connection" } else { "New connection" }}</h2>
-            <label>
-                "Provider"
+            <div class="fields two">
+            <Field label="Provider">
                 <select on:change=move |ev| {
                     let i: usize = event_target_value(&ev).parse().unwrap_or(0);
                     provider.set(ProviderKind::ALL[i.min(ProviderKind::ALL.len() - 1)]);
@@ -344,26 +344,22 @@ fn ConnectionForm(
                         })
                         .collect_view()}
                 </select>
-            </label>
-            <label>
-                "Name"
+            </Field>
+            <Field label="Name">
                 <input bind:value=name placeholder="e.g. Claude, Local llama, My proxy" required />
-            </label>
-            <label>
-                "Base URL"
+            </Field>
+            </div>
+            <Field label="Base URL" hint=Signal::derive(move || {
+                if provider.get().default_base_url().is_some() {
+                    "Leave empty for the provider's own API. Set it to go through a reverse proxy.".to_owned()
+                } else {
+                    "Required: your server's OpenAI-compatible URL, usually ending in /v1.".to_owned()
+                }
+            })>
                 <input bind:value=base_url placeholder=url_placeholder inputmode="url" autocapitalize="none" spellcheck="false" />
-                <span class="hint">
-                    {move || {
-                        if provider.get().default_base_url().is_some() {
-                            "Leave empty for the provider's own API. Set it to go through a reverse proxy."
-                        } else {
-                            "Required: your server's OpenAI-compatible URL, usually ending in /v1."
-                        }
-                    }}
-                </span>
-            </label>
-            <label>
-                {key_label}
+            </Field>
+            <label class="field">
+                <span class="field-head"><span class="field-label">{key_label}</span></span>
                 <input type="password" bind:value=credential placeholder=key_placeholder autocomplete="off" />
             </label>
             {has_saved_key
@@ -375,8 +371,8 @@ fn ConnectionForm(
                         </label>
                     }
                 })}
-            <div class="stack tight">
-                <FieldLabel text="Model" info="The model replies are written by. Pick one from the list (it's fetched from the provider when you open it) or type any model name: whatever you type is sent as is.\n\nSome servers (local ones, proxies) don't list models; type the name then." />
+            <div class="field">
+                <span class="field-head"><FieldLabel text="Model" info="The model replies are written by. Pick one from the list (it's fetched from the provider when you open it) or type any model name: whatever you type is sent as is.\n\nSome servers (local ones, proxies) don't list models; type the name then." /></span>
                 <div class="row tight">
                     <Combobox
                         value=model
@@ -404,11 +400,10 @@ fn ConnectionForm(
                         })
                 }}
             </div>
-            <details>
+            <details class="advanced">
                 <summary>"Advanced"</summary>
                 <div class="stack">
-                    <label>
-                        "Send the key as"
+                    <Field label="Send the key as">
                         <select on:change=move |ev| auth_kind.set(event_target_value(&ev))>
                             {AUTH_CHOICES
                                 .iter()
@@ -420,35 +415,27 @@ fn ConnectionForm(
                                 })
                                 .collect_view()}
                         </select>
-                    </label>
+                    </Field>
                     {move || {
                         (auth_kind.get() == "header")
                             .then(|| {
                                 view! {
-                                    <label>
-                                        "Header name"
+                                    <Field label="Header name">
                                         <input bind:value=auth_name placeholder="e.g. X-Api-Key" class="mono" />
-                                    </label>
+                                    </Field>
                                 }
                             })
                     }}
-                    <label>
-                        "Extra headers"
+                    <Field label="Extra headers" hint="One per line. Sent with every request.">
                         <textarea bind:value=extra_headers rows="3" class="mono" placeholder="Header-Name: value"></textarea>
-                        <span class="hint">"One per line. Sent with every request."</span>
-                    </label>
+                    </Field>
                     {move || {
                         (provider.get() == ProviderKind::Anthropic)
                             .then(|| {
                                 view! {
-                                    <label>
-                                        "API version"
+                                    <Field label="API version" hint="The current version no longer accepts temperature, top P or top K, so shima doesn't send them. Use 2023-06-01 to send them to older Claude models.">
                                         <input bind:value=api_version placeholder="2026-10-21" class="mono" />
-                                        <span class="hint">
-                                            "The current version no longer accepts temperature, top P or top K, so shima "
-                                            "doesn't send them. Use 2023-06-01 to send them to older Claude models."
-                                        </span>
-                                    </label>
+                                    </Field>
                                 }
                             })
                     }}

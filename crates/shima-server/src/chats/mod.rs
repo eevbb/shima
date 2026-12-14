@@ -183,9 +183,9 @@ impl ChatHub {
             ChatError::Invalid("that character doesn't exist (it may have been deleted)".into())
         })?;
         let settings = state.settings.get(user.id).await;
-        let user_name = actor::user_name(user, &settings);
+        let playing = actor::playing(user, &settings, None);
         let now = now_ms();
-        let mut env = shima_core::prompt::macro_env(&card, &user_name, &settings.persona, now);
+        let mut env = shima_core::prompt::macro_env(&card, &playing.name, &playing.description, now);
         let greetings: Vec<Swipe> = std::iter::once(&card.data.first_mes)
             .chain(&card.data.alternate_greetings)
             .filter(|g| !g.trim().is_empty())
@@ -207,6 +207,7 @@ impl ChatHub {
             created_at: now,
             branched_from: None,
             lorebooks: Vec::new(),
+            persona_id: None,
         };
         Ok(self.insert(header, ops, &card.data.name).await?)
     }
@@ -233,6 +234,7 @@ impl ChatHub {
             created_at: now_ms(),
             branched_from: Some(id),
             lorebooks: chat.header.lorebooks.clone(),
+            persona_id: chat.header.persona_id,
         };
         let name = self.summary(id).map(|s| s.character_name).unwrap_or_default();
         Ok(self.insert(header, ops, &name).await?)

@@ -1,0 +1,49 @@
+"""A fake OpenAI-compatible provider for tests.
+
+Streams a fixed markdown reply word by word. Usage:
+    python mock_provider.py PORT [DELAY_SECONDS]
+"""
+import json
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+REPLY = (
+    '*She looks up from the map.* "You made it," she says. "I was starting to worry."\n\n'
+    "The road ahead splits in two:\n\n"
+    "1. The **mountain pass**, short but cold.\n"
+    "2. The ~~old~~ river road, long and <mark>safe</mark>.\n\n"
+    '"Which one?" she asks, tapping the map. ' + "She waits. " * 40
+)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_GET(self):
+        body = json.dumps({"data": [{"id": "mock-large"}, {"id": "mock-small"}, {"id": "other-model"}]}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        try:
+            for word in REPLY.split(" "):
+                chunk = {"choices": [{"delta": {"content": word + " "}}]}
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.flush()
+                time.sleep(DELAY)
+            self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+DELAY = float(sys.argv[2]) if len(sys.argv) > 2 else 0.02
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()

@@ -11,7 +11,7 @@ use shima_protocol::chat::{BranchChat, ChatSummary, NewChat};
 use shima_protocol::connections::{ConnectionInfo, ConnectionInput, ModelInfo, ProbeModels, TestResult};
 use shima_protocol::lorebooks::LorebookSummary;
 use shima_protocol::presets::{AssembledPrompt, Preset, PromptPreview};
-use shima_protocol::settings::UserSettings;
+use shima_protocol::settings::{Persona, UserSettings};
 use uuid::Uuid;
 
 async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T, String> {
@@ -177,6 +177,19 @@ pub async fn settings() -> Result<UserSettings, String> {
 
 pub async fn save_settings(settings: &UserSettings) -> Result<UserSettings, String> {
     put_json("/api/settings", settings).await
+}
+
+pub async fn set_persona_avatar(id: Uuid, file: &web_sys::File) -> Result<UserSettings, String> {
+    put_blob(&format!("/api/personas/{id}/avatar"), file).await
+}
+
+pub async fn delete_persona_avatar(id: Uuid) -> Result<UserSettings, String> {
+    decode(Request::delete(&format!("/api/personas/{id}/avatar")).send().await.map_err(network_error)?).await
+}
+
+/// `None` if the persona has no picture.
+pub fn persona_avatar_url(p: &Persona) -> Option<String> {
+    (p.avatar != 0).then(|| format!("/api/personas/{}/avatar?v={}", p.id, p.avatar))
 }
 
 pub async fn list_presets() -> Result<Vec<Preset>, String> {

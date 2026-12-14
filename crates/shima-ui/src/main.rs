@@ -24,6 +24,7 @@ use shima_protocol::UserInfo;
 use shima_protocol::auth::Credentials;
 
 use crate::socket::{ConnState, Socket};
+use crate::ui::{Ic, Icon};
 
 fn main() {
     console_error_panic_hook::set_once();
@@ -188,11 +189,11 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
             <header class="topbar">
                 <a class="brand" href="/">"shima"</a>
                 <nav class="nav">
-                    <A href="/" exact=true>"Chats"</A>
-                    <A href="/characters">"Characters"</A>
-                    <A href="/presets">"Presets"</A>
-                    <A href="/lorebooks">"Lorebooks"</A>
-                    <A href="/settings">"Settings"</A>
+                    <A href="/" exact=true><Icon icon=Ic::Chats /><span>"Chats"</span></A>
+                    <A href="/characters"><Icon icon=Ic::Characters /><span>"Characters"</span></A>
+                    <A href="/presets"><Icon icon=Ic::Presets /><span>"Presets"</span></A>
+                    <A href="/lorebooks"><Icon icon=Ic::Lorebooks /><span>"Lorebooks"</span></A>
+                    <A href="/settings"><Icon icon=Ic::Settings /><span>"Settings"</span></A>
                 </nav>
                 {live_dot}
             </header>

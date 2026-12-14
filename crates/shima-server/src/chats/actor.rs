@@ -92,12 +92,26 @@ pub fn reject(chat_id: ChatId, msg: ActorMsg, reason: &str) {
     }
 }
 
-/// The name `{{user}}` resolves to.
-pub fn user_name(user: &UserInfo, settings: &UserSettings) -> String {
-    if settings.display_name.trim().is_empty() {
-        user.username.clone()
-    } else {
-        settings.display_name.trim().to_owned()
+/// Who the user plays as in a chat.
+#[derive(Debug, Clone)]
+pub struct Playing {
+    /// What `{{user}}` resolves to.
+    pub name: String,
+    /// `{{persona}}`.
+    pub description: String,
+    pub persona_id: Option<Uuid>,
+}
+
+/// The persona `chosen` for a chat (or the user's default), with the
+/// username standing in for a missing name.
+pub fn playing(user: &UserInfo, settings: &UserSettings, chosen: Option<Uuid>) -> Playing {
+    match settings.persona(chosen) {
+        Some(p) => Playing {
+            name: if p.name.trim().is_empty() { user.username.clone() } else { p.name.trim().to_owned() },
+            description: p.description.clone(),
+            persona_id: Some(p.id),
+        },
+        None => Playing { name: user.username.clone(), description: String::new(), persona_id: None },
     }
 }
 
@@ -131,8 +145,7 @@ struct Prepared {
 /// What the prompt is built from.
 struct PromptContext {
     card: Arc<CharacterCard>,
-    settings: UserSettings,
-    user_name: String,
+    playing: Playing,
     preset: Arc<Preset>,
     /// Lorebooks to scan, with their names: the chat's, the character's
     /// (embedded, then linked) and the user's global ones.
@@ -350,7 +363,7 @@ impl Actor {
                 self.check_idle()?;
                 let prepared = self.prepare(user).await?;
                 if !text.trim().is_empty() {
-                    let op = self.user_message(user, &prepared.prompt.user_name, text);
+                    let op = self.user_message(user, &prepared.prompt.playing, text);
                     self.commit(vec![op], by).await?;
                 }
                 self.start(prepared, user, GenerationKind::New)
@@ -361,7 +374,8 @@ impl Actor {
                     return Err("The message is empty.".into());
                 }
                 let settings = self.state.settings.get(user.id).await;
-                let op = self.user_message(user, &user_name(user, &settings), text);
+                let op =
+                    self.user_message(user, &playing(user, &settings, self.chat.header.persona_id), text);
                 self.commit(vec![op], by).await
             }
             ChatCommand::Generate => {
@@ -437,6 +451,16 @@ impl Actor {
                 }
                 self.commit(vec![ChatOp::LorebooksSet { ids: kept }], by).await
             }
+            ChatCommand::SetPersona { id } => {
+                let settings = self.state.settings.get(user.id).await;
+                if id.is_some_and(|id| !settings.personas.iter().any(|p| p.id == id)) {
+                    return Err("That persona no longer exists.".into());
+                }
+                if id == self.chat.header.persona_id {
+                    return Ok(());
+                }
+                self.commit(vec![ChatOp::PersonaSet { id }], by).await
+            }
             ChatCommand::Rename { title } => {
                 let title = title.trim();
                 if title.is_empty() || title.chars().count() > 200 {
@@ -447,8 +471,9 @@ impl Actor {
         }
     }
 
-    fn user_message(&self, user: &UserInfo, name: &str, text: String) -> ChatOp {
-        let author = Author::User { user_id: user.id, name: name.to_owned() };
+    fn user_message(&self, user: &UserInfo, playing: &Playing, text: String) -> ChatOp {
+        let author =
+            Author::User { user_id: user.id, name: playing.name.clone(), persona_id: playing.persona_id };
         ChatOp::MessageAdded { message: Message::new(Uuid::new_v4(), author, Swipe::new(text, now_ms())) }
     }
 
@@ -493,7 +518,8 @@ impl Actor {
         books.extend(embedded);
         add_books(&linked, &mut books).await;
         add_books(&settings.lorebook_ids, &mut books).await;
-        Ok(PromptContext { card, user_name: user_name(user, &settings), settings, preset, books })
+        let playing = playing(user, &settings, self.chat.header.persona_id);
+        Ok(PromptContext { card, playing, preset, books })
     }
 
     async fn prepare(&self, user: &UserInfo) -> Result<Prepared, String> {
@@ -535,8 +561,8 @@ impl Actor {
         shima_core::prompt::assemble(&PromptInput {
             preset: &ctx.preset,
             card: &ctx.card,
-            user_name: &ctx.user_name,
-            persona: &ctx.settings.persona,
+            user_name: &ctx.playing.name,
+            persona: &ctx.playing.description,
             history: &history,
             lore: &lore,
             greeting,

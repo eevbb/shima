@@ -26,6 +26,11 @@ pub enum Ic {
     Refresh,
     Trash,
     Continue,
+    Chats,
+    Characters,
+    Presets,
+    Lorebooks,
+    Settings,
 }
 
 impl Ic {
@@ -48,6 +53,15 @@ impl Ic {
             Ic::Refresh => "M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5",
             Ic::Trash => "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6",
             Ic::Continue => "M5 12h14M13 5l7 7-7 7",
+            Ic::Chats => "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
+            Ic::Characters => "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
+            Ic::Presets => "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
+            Ic::Lorebooks => {
+                "M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"
+            }
+            Ic::Settings => {
+                "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+            }
         }
     }
 }
@@ -153,6 +167,41 @@ pub fn Modal(
                 <div class="modal-body stack">{children()}</div>
             </div>
         </div>
+    }
+}
+
+/// One form field: a label row (text, optional (i) explanation and badge),
+/// the control (`children`), then an optional hint under it.
+///
+/// Put fields that sit side by side in a `<div class="fields">`: it's a
+/// grid whose rows are shared by every field in them (CSS subgrid), so the
+/// controls line up whatever the length of each label or hint.
+#[component]
+pub fn Field(
+    #[prop(into)] label: String,
+    #[prop(optional)] info: Option<&'static str>,
+    #[prop(optional, into)] hint: Option<Signal<String>>,
+    /// Shown after the label, e.g. a tag.
+    #[prop(optional, into)]
+    badge: Option<ViewFn>,
+    /// Extra classes: `wide` spans every column of a `.fields` grid.
+    #[prop(optional)]
+    class: &'static str,
+    children: Children,
+) -> impl IntoView {
+    let explain = info.map(|text| view! { <Info title=label.clone() text /> });
+    let hint = hint.map(|h| {
+        move || h.with(|t| (!t.is_empty()).then(|| view! { <span class="hint">{t.clone()}</span> }))
+    });
+    view! {
+        <label class=format!("field {class}")>
+            <span class="field-head">
+                <span class="field-label">{label}{explain}</span>
+                {badge.map(|b| b.run())}
+            </span>
+            {children()}
+            {hint}
+        </label>
     }
 }
 

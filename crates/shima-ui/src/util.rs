@@ -68,3 +68,40 @@ pub fn copy_text(text: &str) -> bool {
     area.remove();
     ok
 }
+
+/// A random id for something made in the browser before the server sees it.
+pub fn new_id() -> uuid::Uuid {
+    let random = || (js_sys::Math::random() * 9_007_199_254_740_992.0) as u64;
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&random().to_le_bytes());
+    b[8..].copy_from_slice(&random().to_le_bytes());
+    uuid::Builder::from_random_bytes(b).into_uuid()
+}
+
+/// Size a textarea to its text. Its CSS `max-height` caps it (it scrolls
+/// inside beyond that) and `min-height` keeps it from collapsing. The list
+/// it's in keeps its scroll position, so measuring doesn't make it jump.
+pub fn fit_textarea(el: &web_sys::HtmlTextAreaElement) {
+    use wasm_bindgen::JsCast;
+    let scroller =
+        el.closest(".messages, .page").ok().flatten().and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+    let kept = scroller.as_ref().map(|s| s.scroll_top());
+    let style = web_sys::HtmlElement::style(el);
+    let _ = style.set_property("height", "auto");
+    let border = el.offset_height() - el.client_height();
+    let _ = style.set_property("height", &format!("{}px", el.scroll_height() + border));
+    if let (Some(s), Some(top)) = (scroller, kept) {
+        s.set_scroll_top(top);
+    }
+}
+
+/// "1 message", "3 messages". `word` is the singular; `-y` becomes `-ies`.
+pub fn plural(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("1 {word}")
+    } else if let Some(stem) = word.strip_suffix('y') {
+        format!("{n} {stem}ies")
+    } else {
+        format!("{n} {word}s")
+    }
+}

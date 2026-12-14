@@ -20,8 +20,17 @@ pub type CharacterId = Uuid;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Author {
-    User { user_id: UserId, name: String },
-    Character { character_id: Option<CharacterId>, name: String },
+    User {
+        user_id: UserId,
+        name: String,
+        /// The persona the user wrote as.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        persona_id: Option<Uuid>,
+    },
+    Character {
+        character_id: Option<CharacterId>,
+        name: String,
+    },
     System,
 }
 
@@ -112,6 +121,9 @@ pub struct ChatHeader {
     /// Standalone lorebooks attached to this chat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lorebooks: Vec<Uuid>,
+    /// The persona the owner plays as here; `None` = their default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona_id: Option<Uuid>,
 }
 
 /// One change to a chat.
@@ -155,6 +167,10 @@ pub enum ChatOp {
     /// The chat's attached lorebooks changed.
     LorebooksSet {
         ids: Vec<Uuid>,
+    },
+    /// The chat's persona changed.
+    PersonaSet {
+        id: Option<Uuid>,
     },
 }
 
@@ -294,6 +310,7 @@ impl Chat {
             }
             ChatOp::Renamed { title } => self.header.title = title,
             ChatOp::LorebooksSet { ids } => self.header.lorebooks = ids,
+            ChatOp::PersonaSet { id } => self.header.persona_id = id,
         }
         Ok(())
     }
@@ -398,6 +415,10 @@ pub enum ChatCommand {
     SetLorebooks {
         ids: Vec<Uuid>,
     },
+    /// Play as this persona in the chat (`None`: the default one).
+    SetPersona {
+        id: Option<Uuid>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -451,6 +472,7 @@ mod tests {
             created_at: 0,
             branched_from: None,
             lorebooks: Vec::new(),
+            persona_id: None,
         })
     }
 

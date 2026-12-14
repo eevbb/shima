@@ -7,7 +7,7 @@ use shima_protocol::UserInfo;
 use shima_protocol::characters::CharacterFields;
 use shima_protocol::chat::{ChatCommand, ChatOp, GenerationOutcome};
 use shima_protocol::connections::{ConnectionInput, CredentialUpdate, ProviderKind};
-use shima_protocol::settings::UserSettings;
+use shima_protocol::settings::{Persona, UserSettings};
 use shima_protocol::ws::{ChatSync, ServerMsg};
 use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
@@ -62,7 +62,7 @@ async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
         sessions: SessionStore::load(dir.join("sessions.json"), 1).unwrap(),
         connections,
         characters: CharacterStore::load(dir.join("characters")).unwrap(),
-        settings: SettingsStore::load(dir.join("settings.json")).unwrap(),
+        settings: SettingsStore::load(dir.join("settings.json"), dir.join("personas")).unwrap(),
         presets: PresetStore::load(dir.join("presets")).unwrap(),
         lorebooks: LorebookStore::load(dir.join("lorebooks")).unwrap(),
         chats: ChatHub::load(dir.join("chats")).unwrap(),
@@ -85,8 +85,11 @@ async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
         })
         .await
         .unwrap();
-    let settings =
-        UserSettings { connection_id: Some(conn.id), display_name: "Mo".into(), ..Default::default() };
+    let settings = UserSettings {
+        connection_id: Some(conn.id),
+        personas: vec![Persona { id: Uuid::from_u128(1), name: "Mo".into(), ..Default::default() }],
+        ..Default::default()
+    };
     state.settings.set(user.id, settings).await.unwrap();
     (state, user, dir)
 }

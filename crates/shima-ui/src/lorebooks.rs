@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::socket::Socket;
-use crate::ui::{Actions, FieldLabel, Ic, Icon, NumberField, PageHeader, ParsedInput, SaveStatus, num};
+use crate::ui::{Actions, Field, Ic, Icon, NumberField, PageHeader, ParsedInput, SaveStatus, num};
 use crate::util::{chosen_file, confirm};
 
 #[component]
@@ -357,8 +357,7 @@ fn LorebookEditor(initial: Lorebook, target: Target, back: String, title: Option
             </PageHeader>
 
             <section class="card stack">
-                <label>
-                    "Description"
+                <Field label="Description">
                     <input
                         prop:value=move || meta.with(|m| m.description.clone().unwrap_or_default())
                         on:input=move |ev| {
@@ -366,21 +365,15 @@ fn LorebookEditor(initial: Lorebook, target: Target, back: String, title: Option
                             edit_meta(&|m| m.description = Some(v.clone()).filter(|v| !v.is_empty()));
                         }
                     />
-                </label>
-                <div class="row wrap">
-                    <label class="grow">
-                        "Scan depth"
-                        <span class="hint">"Recent messages searched; empty = the preset's"</span>
+                </Field>
+                <div class="fields">
+                    <Field label="Scan depth" hint="Recent messages searched. Empty: the preset's.">
                         {opt_number(|m| m.scan_depth, |m, v| m.scan_depth = v)}
-                    </label>
-                    <label class="grow">
-                        "Token budget"
-                        <span class="hint">"For this book; empty = no own limit"</span>
+                    </Field>
+                    <Field label="Token budget" hint="For this book. Empty: no limit of its own.">
                         {opt_number(|m| m.token_budget, |m, v| m.token_budget = v)}
-                    </label>
-                    <label class="grow">
-                        "Recursive scanning"
-                        <span class="hint">"Entries can trigger entries"</span>
+                    </Field>
+                    <Field label="Recursive scanning" hint="Entries can activate entries.">
                         <select on:change=move |ev| {
                             let v = match event_target_value(&ev).as_str() {
                                 "on" => Some(true),
@@ -393,7 +386,7 @@ fn LorebookEditor(initial: Lorebook, target: Target, back: String, title: Option
                             <option value="on" selected=move || recursive() == "on">"On"</option>
                             <option value="off" selected=move || recursive() == "off">"Off"</option>
                         </select>
-                    </label>
+                    </Field>
                 </div>
             </section>
 
@@ -541,16 +534,14 @@ fn EntryDetails(
 
     view! {
         <div class="block-body stack">
-            <div class="row wrap end">
-                <label class="grow">
-                    "Name"
+            <div class="fields two">
+                <Field label="Name">
                     <input prop:value=get(|e| e.name.clone().unwrap_or_default()) on:input=move |ev| {
                         let v = event_target_value(&ev);
                         update(&|e| e.name = Some(v.clone()).filter(|v| !v.is_empty()));
                     } />
-                </label>
-                <label>
-                    "Position"
+                </Field>
+                <Field label="Position">
                     <select on:change=move |ev| {
                         let v = event_target_value(&ev);
                         update(&|e| e.position = Some(v.clone()));
@@ -558,19 +549,17 @@ fn EntryDetails(
                         <option value="before_char" selected=move || !after()>"Before the character"</option>
                         <option value="after_char" selected=after>"After the character"</option>
                     </select>
-                </label>
+                </Field>
             </div>
-            <label>
-                <FieldLabel text="Keywords" info=INFO_KEYS />
+            <Field label="Keywords" info=INFO_KEYS>
                 <ParsedInput
                     value=Signal::derive(move || entry.with(|e| e.as_ref().map(|e| e.keys.clone()).unwrap_or_default()))
                     format=join_keys
                     parse=parse_keys
                     on_change={move |keys: Vec<String>| update(&|e| e.keys = keys.clone())}
                 />
-            </label>
-            <label>
-                <FieldLabel text="And also one of" info=INFO_SECONDARY />
+            </Field>
+            <Field label="And also one of" info=INFO_SECONDARY>
                 <ParsedInput
                     value=Signal::derive(move || entry.with(|e| e.as_ref().and_then(|e| e.secondary_keys.clone()).unwrap_or_default()))
                     format=join_keys
@@ -580,34 +569,30 @@ fn EntryDetails(
                         e.secondary_keys = Some(keys.clone());
                     })}
                 />
-            </label>
-            <label>
-                <FieldLabel text="Content" info=INFO_DECORATORS />
-                <span class="hint">"Macros work. Lines starting with @@ at the top are decorators."</span>
+            </Field>
+            <Field label="Content" info=INFO_DECORATORS hint="Macros work. Lines starting with @@ at the top are decorators.">
                 <textarea rows=6 prop:value=get(|e| e.content.clone()) on:input=move |ev| {
                     let v = event_target_value(&ev);
                     update(&|e| e.content = v.clone());
                 }></textarea>
-            </label>
+            </Field>
             <div class="fields">
-                <label>
-                    <FieldLabel text="Order" info=INFO_ORDER />
+                <Field label="Order" info=INFO_ORDER>
                     <NumberField
                         value=Signal::derive(move || entry.with(|e| e.as_ref().map_or(0, |e| e.insertion_order)))
                         format=num::show
                         parse=num::req
                         on_change=move |v: i64| update(&|e| e.insertion_order = v)
                     />
-                </label>
-                <label>
-                    <FieldLabel text="Priority" info=INFO_PRIORITY />
+                </Field>
+                <Field label="Priority" info=INFO_PRIORITY>
                     <NumberField
                         value=Signal::derive(move || entry.with(|e| e.as_ref().and_then(|e| e.priority)))
                         format=num::show_opt
                         parse=num::opt
                         on_change={move |v: Option<i64>| update(&|e| e.priority = v)}
                     />
-                </label>
+                </Field>
             </div>
             <div class="row wrap">
                 {flag("Always active", "Added whether or not a keyword appears", |e| e.constant == Some(true),
@@ -617,14 +602,12 @@ fn EntryDetails(
                 {flag("Keywords are regular expressions", "Each keyword is a regex", |e| e.use_regex,
                     |e| e.use_regex = true, |e| e.use_regex = false)}
             </div>
-            <label>
-                "Notes"
-                <span class="hint">"For you; not sent."</span>
+            <Field label="Notes" hint="For you; not sent.">
                 <input prop:value=get(|e| e.comment.clone().unwrap_or_default()) on:input=move |ev| {
                     let v = event_target_value(&ev);
                     update(&|e| e.comment = Some(v.clone()).filter(|v| !v.is_empty()));
                 } />
-            </label>
+            </Field>
         </div>
     }
 }

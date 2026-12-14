@@ -1,0 +1,743 @@
+"""Browser checks for the shima UI.
+
+Builds shima (unless --no-build), starts it on a throwaway data directory
+with a mock provider, seeds characters, chats, presets, lorebooks and
+personas through the API, then drives every page in headless Chromium at a
+desktop and a phone size. It:
+
+- screenshots each page (whole length) into the output directory;
+- fails on console errors, uncaught exceptions and failed requests;
+- runs layout checks on every page: nothing sticks out sideways, icon
+  buttons are square, side-by-side fields line up;
+- runs interaction checks: drag and drop of prompt blocks, editing a block's
+  name, sampling per provider, chat scrolling while a reply streams, the
+  message editor's size, markdown rendering, the model picker, (i) dialogs,
+  personas.
+
+Needs: Python 3.10+, `pip install playwright`, `python -m playwright install chromium`,
+and for building: cargo and trunk.
+
+    python tools/browser/check.py [--no-build] [--out DIR] [--only NAME] [--headed]
+
+Exits non-zero if anything failed; the screenshots are kept either way.
+"""
+
+import argparse
+import contextlib
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import urllib.error
+import urllib.request
+import zlib
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[2]
+PORT = 18450
+MOCK_PORT = 18451
+BASE = f"http://127.0.0.1:{PORT}"
+USER = {"username": "tester", "password": "correct horse battery"}
+
+DESKTOP = {"viewport": {"width": 1280, "height": 800}}
+PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True, "device_scale_factor": 2}
+
+# The greeting doubles as the markdown test: everything a message may contain.
+GREETING = """*Aki looks up.* "You're late," she says. "Again."
+
+## A heading
+
+Some **bold**, *italic*, ~~struck~~, `code`, <mark>marked</mark>, H<sub>2</sub>O, x<sup>2</sup>,
+<kbd>Ctrl</kbd>+<kbd>C</kbd>, <u>underlined</u>, <small>small print</small> and <ins>inserted</ins>.
+
+> A quote block with "quoted speech" inside.
+
+| Road | Length |
+|------|--------|
+| Mountain pass | short |
+| River road | long |
+
+- [x] packed
+- [ ] slept
+
+```rust
+fn main() {
+    let road = "river"; // the long way
+    println!("{road}");
+}
+```
+
+<details><summary>A secret</summary>Hidden text.</details>
+
+<script>window.__pwned = true</script><img src=x onerror="window.__pwned = true">
+<span style="color:red" onclick="window.__pwned = true">styled span</span>
+
+"""
+
+LONG_NOTES = """# About Aki
+
+A **fox spirit** who runs a tea house. Best with a slow-burn story.
+
+- Likes: rain, "proper" tea, riddles
+- Dislikes: hurry
+"""
+
+
+class Failures:
+    def __init__(self):
+        self.items = []
+
+    def add(self, where, what):
+        self.items.append(f"{where}: {what}")
+        print(f"  FAIL {what}")
+
+    def check(self, where, ok, what):
+        if ok:
+            print(f"  ok   {what}")
+        else:
+            self.add(where, what)
+        return ok
+
+
+# ---------------------------------------------------------------- setup
+
+def png(width, height, rgb):
+    """A plain-colored PNG, for avatars."""
+    row = b"\x00" + bytes(rgb) * width
+    raw = zlib.compress(row * height)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", raw) + chunk(b"IEND", b"")
+
+
+class Api:
+    def __init__(self):
+        self.cookie = None
+
+    def call(self, method, path, body=None, raw=None, ctype="application/json"):
+        data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+        req = urllib.request.Request(BASE + path, data=data, method=method)
+        if data is not None:
+            req.add_header("content-type", ctype)
+        if self.cookie:
+            req.add_header("cookie", self.cookie)
+        try:
+            with urllib.request.urlopen(req) as r:
+                if r.headers.get("set-cookie"):
+                    self.cookie = r.headers["set-cookie"].split(";")[0]
+                out = r.read()
+                return json.loads(out) if out and "json" in r.headers.get("content-type", "") else out
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"{method} {path}: {e.code} {e.read()[:300]!r}") from None
+
+
+def seed(api):
+    api.call("POST", "/api/auth/setup", USER)
+    conn = api.call("POST", "/api/connections", {
+        "name": "Mock", "provider": "custom", "model": "mock-large",
+        "base_url": f"http://127.0.0.1:{MOCK_PORT}/v1",
+    })
+    api.call("POST", "/api/connections", {"name": "Claude", "provider": "anthropic", "model": "claude-opus-5-5"})
+
+    aki = api.call("POST", "/api/characters", {
+        "name": "Aki", "description": "{{char}} is a fox spirit who runs a tea house in the mountains.",
+        "personality": "Teasing, patient.", "scenario": "A rainy evening.",
+        "first_mes": GREETING, "creator_notes": LONG_NOTES, "tags": ["fox", "slow burn"],
+    })
+    aid = aki["summary"]["id"]
+    api.call("PUT", f"/api/characters/{aid}/avatar", raw=png(64, 64, (200, 120, 60)), ctype="image/png")
+    api.call("POST", "/api/characters", {
+        "name": "Brannoch the Exceedingly Long-Named Wanderer of the Northern Wastes",
+        "description": "Long name, no avatar.", "first_mes": "Hm.",
+    })
+
+    many_keys = [f"keyword{i}" for i in range(40)] + ["/drag(on|ons)\\b/i", "a rather long keyword phrase"]
+    api.call("POST", "/api/lorebooks", {"name": "World", "description": "Places and people.", "entries": [
+        {"keys": many_keys, "secondary_keys": ["night", "storm"], "content": "Lots of keys. " * 30,
+         "name": "An entry with very many keywords and a long name that goes on"},
+        {"keys": ["castle"], "content": "@@depth 2\nThe castle is cold.", "constant": True},
+        {"keys": ["tea"], "content": "Aki's tea is famous.", "position": "after_char"},
+    ]})
+    api.call("PUT", f"/api/characters/{aid}/lorebook", {"entries": [{"keys": ["tail"], "content": "{{char}} has nine tails."}]})
+
+    preset = api.call("GET", "/api/presets")[0]
+    preset["blocks"].insert(1, {"id": "00000000-0000-0000-0000-0000000000a1", "name": "Style guide", "kind": "custom",
+                                "content": "Write vividly.", "role": "system"})
+    preset["blocks"].append({"id": "00000000-0000-0000-0000-0000000000a2", "name": "Author's note", "kind": "custom",
+                             "content": "Keep it short.", "role": "system", "depth": 4})
+    preset["blocks"].append({"id": "00000000-0000-0000-0000-0000000000a3", "name": "Last reminder", "kind": "custom",
+                             "content": "Stay in character.", "role": "system", "depth": 0})
+    api.call("PUT", f"/api/presets/{preset['id']}", preset)
+
+    api.call("PUT", "/api/settings", {
+        "connection_id": conn["id"],
+        "personas": [
+            {"id": "00000000-0000-0000-0000-0000000000b1", "name": "Mo", "description": "A traveller with a map."},
+            {"id": "00000000-0000-0000-0000-0000000000b2", "name": "Sir Reginald", "description": "A knight."},
+        ],
+        "persona_id": "00000000-0000-0000-0000-0000000000b1",
+    })
+    api.call("PUT", "/api/personas/00000000-0000-0000-0000-0000000000b1/avatar",
+             raw=png(64, 64, (60, 120, 200)), ctype="image/png")
+    chat = api.call("POST", "/api/chats", {"character_id": aid})
+    return {"aki": aid, "chat": chat["id"], "preset": preset["id"],
+            "world": next(b["id"] for b in api.call("GET", "/api/lorebooks"))}
+
+
+def wait_for_server(proc):
+    for _ in range(120):
+        if proc.poll() is not None:
+            raise RuntimeError("shima exited at startup")
+        try:
+            urllib.request.urlopen(BASE + "/api/auth/status", timeout=1)
+            return
+        except Exception:
+            time.sleep(0.25)
+    raise RuntimeError("shima didn't start")
+
+
+# ---------------------------------------------------------------- page helpers
+
+LAYOUT_JS = r"""
+() => {
+  const issues = new Set();
+  const desc = el => {
+    let s = el.tagName.toLowerCase();
+    if (typeof el.className === 'string' && el.className.trim()) s += '.' + el.className.trim().split(/\s+/).join('.');
+    const text = (el.innerText || el.value || '').trim().slice(0, 30);
+    return text ? `${s} "${text}"` : s;
+  };
+  const vw = document.documentElement.clientWidth;
+  for (const scroller of document.querySelectorAll('.page, .messages')) {
+    if (scroller.scrollWidth > scroller.clientWidth + 1)
+      issues.add(`${desc(scroller).split(' ')[0]} scrolls sideways (${scroller.scrollWidth} > ${scroller.clientWidth})`);
+  }
+  const hidden = el => el.closest('.drag-ghost, .modal-backdrop, details:not([open]) > :not(summary)');
+  // The part of an element that can be seen: ancestors that clip
+  // (an ellipsis, a scroller) cut it down.
+  const visible = el => {
+    const r = el.getBoundingClientRect();
+    let left = r.left, right = r.right;
+    for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+      if (getComputedStyle(a).overflowX === 'visible') continue;
+      const ar = a.getBoundingClientRect();
+      left = Math.max(left, ar.left);
+      right = Math.min(right, ar.right);
+    }
+    return { left, right, width: right - left, height: r.height };
+  };
+  for (const el of document.querySelectorAll('.app *')) {
+    if (hidden(el)) continue;
+    const r = visible(el);
+    if (r.width <= 0 || r.height === 0) continue;
+    if (r.right > vw + 1 || r.left < -1) issues.add(`${desc(el)} sticks out of the screen by ${Math.round(Math.max(r.right - vw, -r.left))}px`);
+  }
+  // Content wider than its box (and not scrolled or clipped) spills over neighbours.
+  for (const el of document.querySelectorAll('.app *')) {
+    if (hidden(el) || el.clientWidth === 0) continue;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'inline' || cs.overflowX !== 'visible') continue;
+    if (['svg', 'path', 'select', 'input', 'textarea'].includes(el.tagName.toLowerCase())) continue;
+    if (el.scrollWidth > el.clientWidth + 2) issues.add(`${desc(el)} overflows its box by ${el.scrollWidth - el.clientWidth}px`);
+  }
+  for (const b of document.querySelectorAll('button.icon, a.icon')) {
+    if (hidden(b)) continue;
+    const r = b.getBoundingClientRect();
+    if (r.width && Math.abs(r.width - r.height) > 1) issues.add(`${desc(b)} isn't square (${r.width}x${r.height})`);
+  }
+  // Fields side by side: their inputs must line up.
+  const controlOf = f => f.querySelector(':scope > input, :scope > select, :scope > textarea, :scope > .combobox, :scope > .row > input');
+  for (const box of document.querySelectorAll('.fields, .row')) {
+    const fields = [...box.children].filter(c => c.matches('label:not(.inline), .field') && controlOf(c));
+    const rows = new Map();
+    for (const f of fields) {
+      const top = Math.round(f.getBoundingClientRect().top);
+      const key = [...rows.keys()].find(k => Math.abs(k - top) < 4) ?? top;
+      rows.set(key, [...(rows.get(key) || []), f]);
+    }
+    for (const row of rows.values()) {
+      if (row.length < 2) continue;
+      const tops = row.map(f => controlOf(f).getBoundingClientRect().top);
+      if (Math.max(...tops) - Math.min(...tops) > 1)
+        issues.add(`fields don't line up: ${row.map(f => desc(f).split('"')[1] || '?').join(' / ')} (${tops.map(Math.round).join(', ')})`);
+    }
+  }
+  return [...issues].slice(0, 25);
+}
+"""
+
+# Let the page grow to its full length, for a whole-page screenshot.
+UNCLIP_CSS = ".app{position:static!important;height:auto!important} .page{overflow:visible!important;flex:none!important}"
+
+
+class Session:
+    def __init__(self, browser, name, opts, out, failures):
+        self.name, self.out, self.failures = name, out, failures
+        self.context = browser.new_context(base_url=BASE, **opts)
+        self.context.set_default_timeout(6000)
+        self.page = self.context.new_page()
+        self.errors = []
+        self.page.on("console", lambda m: m.type == "error" and self.errors.append(f"console: {m.text}"))
+        self.page.on("pageerror", lambda e: self.errors.append(f"exception: {e}"))
+        self.page.on("requestfailed", lambda r: self.errors.append(f"request failed: {r.url} {r.failure}"))
+        r = self.context.request.post("/api/auth/login", data=USER)
+        assert r.ok, r.text()
+
+    def where(self, what):
+        return f"[{self.name}] {what}"
+
+    def goto(self, path, ready=".page-head, .chat-head"):
+        self.errors.clear()
+        self.page.goto(path)
+        self.page.wait_for_selector(ready, timeout=10_000)
+        self.settle()
+
+    def settle(self, ms=400):
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=3000)
+        except Exception:
+            pass
+        self.page.wait_for_timeout(ms)
+
+    def shot(self, label, whole=True):
+        path = self.out / f"{self.name}-{label}.png"
+        if whole:
+            style = self.page.add_style_tag(content=UNCLIP_CSS)
+            self.page.wait_for_timeout(50)
+            self.page.screenshot(path=path, full_page=True)
+            style.evaluate("s => s.remove()")
+        else:
+            self.page.screenshot(path=path)
+        return path
+
+    def layout(self, label):
+        issues = self.page.evaluate(LAYOUT_JS)
+        self.failures.check(self.where(label), not issues, f"{label}: layout" + ("" if not issues else ":\n      " + "\n      ".join(issues)))
+
+    def no_errors(self, label):
+        errors = [e for e in self.errors if "favicon" not in e]
+        self.failures.check(self.where(label), not errors, f"{label}: no console errors" + ("" if not errors else ":\n      " + "\n      ".join(errors[:10])))
+        self.errors.clear()
+
+    def page_pass(self, label, path, ready=".page-head, .chat-head", before_shot=None):
+        print(f"- {self.name} {label}")
+        self.goto(path, ready)
+        if before_shot:
+            before_shot(self.page)
+            self.settle(200)
+        self.shot(label)
+        self.layout(label)
+        self.no_errors(label)
+
+
+# ---------------------------------------------------------------- interaction checks
+
+def check_markdown(s, ids):
+    print(f"- {s.name} markdown")
+    s.goto(f"/chat/{ids['chat']}")
+    msg = s.page.locator("article.msg").first
+    f, w = s.failures, s.where("markdown")
+    for tag in ["mark", "sub", "sup", "kbd", "u", "small", "ins", "del", "h2", "table", "blockquote", "details", "summary"]:
+        f.check(w, msg.locator(tag).count() > 0, f"<{tag}> rendered")
+    f.check(w, msg.locator(".quote").count() >= 2, "quoted speech colored")
+    f.check(w, msg.locator(".codeblock .hl-kw").count() > 0, "code block highlighted")
+    f.check(w, msg.locator("input[type=checkbox][disabled]").count() == 2, "task list checkboxes")
+    f.check(w, not s.page.evaluate("window.__pwned === true"), "scripts and event handlers don't run")
+    f.check(w, msg.locator("script, img[onerror], [onclick], [style]").count() == 0, "unsafe tags and attributes removed")
+    notes = s.page.locator(".creator-notes")
+    f.check(w, notes.count() == 1 and notes.locator("h1").count() == 1, "creator's notes shown as markdown")
+    # Copy button on code blocks.
+    s.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    btn = msg.locator(".copy-code").first
+    btn.click()
+    f.check(w, "Copied" in btn.inner_text(), "copy button reacts")
+    s.no_errors("markdown")
+
+
+def check_chat_scroll(s, ids):
+    print(f"- {s.name} chat streaming")
+    s.goto(f"/chat/{ids['chat']}")
+    page, f, w = s.page, s.failures, s.where("chat")
+    scroller = page.locator(".messages")
+    before = page.locator("article.msg").count()
+    box = page.locator(".composer textarea")
+    box.fill("Hello there. Which road should we take?")
+    page.locator(".composer button[type=submit]").click()
+    page.wait_for_selector(".msg.streaming", timeout=5000)
+    page.wait_for_timeout(900)  # the one smooth scroll to the reply
+    offset = page.evaluate("""() => {
+        const s = document.querySelector('.messages').getBoundingClientRect();
+        const m = document.querySelector('.msg.streaming').getBoundingClientRect();
+        return m.top - s.top; }""")
+    f.check(w, -4 <= offset <= 80, f"the new reply is shown at the top of the list ({offset:.0f}px)")
+    tops = []
+    for _ in range(12):
+        tops.append(scroller.evaluate("e => e.scrollTop"))
+        page.wait_for_timeout(120)
+    f.check(w, max(tops) - min(tops) <= 2, f"streaming doesn't scroll the list ({min(tops)}..{max(tops)})")
+    # The user can scroll while it streams, and it stays where they put it.
+    scroller.evaluate("e => e.scrollBy(0, -150)")
+    page.wait_for_timeout(100)
+    held = scroller.evaluate("e => e.scrollTop")
+    page.wait_for_timeout(500)
+    f.check(w, abs(scroller.evaluate("e => e.scrollTop") - held) <= 2, "scrolling during the stream isn't undone")
+    s.shot("chat-streaming", whole=False)
+    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
+    page.wait_for_timeout(300)
+    after = scroller.evaluate("e => e.scrollTop")
+    f.check(w, abs(after - held) <= 2, f"the finished reply doesn't move the list ({held} -> {after})")
+    f.check(w, page.locator("article.msg").count() == before + 2 and page.locator(".msg.streaming").count() == 0,
+            "the reply is committed in place")
+    s.shot("chat-done", whole=False)
+    s.no_errors("chat streaming")
+
+
+def check_message_editor(s, ids):
+    print(f"- {s.name} message editor")
+    s.goto(f"/chat/{ids['chat']}")
+    page, f, w = s.page, s.failures, s.where("editor")
+    vh = page.viewport_size["height"]
+    first = page.locator("article.msg").first
+    first.hover()
+    first.locator("button[title=Edit]").click()
+    area = page.locator("textarea.edit")
+    area.wait_for()
+    page.wait_for_timeout(200)
+    h, sh, top = area.evaluate("e => [e.clientHeight, e.scrollHeight, e.getBoundingClientRect().top]")
+    f.check(w, h >= min(sh, vh * 0.5) - 4, f"a long message gets a tall editor ({h}px for {sh}px of text)")
+    f.check(w, h <= vh * 0.75, f"...but it fits on screen ({h}px of {vh})")
+    f.check(w, 0 <= top < vh, "the editor is in view")
+    s.shot("message-editor", whole=False)
+    page.locator("button", has_text="Cancel").click()
+    # A short message gets a small editor that grows while typing.
+    last = page.locator("article.msg.user").last
+    last.hover()
+    last.locator("button[title=Edit]").click()
+    area = page.locator("textarea.edit")
+    small = area.evaluate("e => e.clientHeight")
+    f.check(w, small < 160, f"a short message gets a small editor ({small}px)")
+    area.press("End")
+    area.type("\nmore\nlines\nhere\nand\nmore")
+    grown = area.evaluate("e => e.clientHeight")
+    f.check(w, grown > small, f"the editor grows while typing ({small} -> {grown}px)")
+    page.locator("button", has_text="Cancel").click()
+    s.no_errors("message editor")
+
+
+def drag(page, handle, target_y, steps=12):
+    box = handle.bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    for i in range(1, steps + 1):
+        page.mouse.move(x + 3, y + (target_y - y) * i / steps)
+        page.wait_for_timeout(16)
+
+
+def block_names(page, nested=False):
+    sel = ".blocks.nested > li.block .block-name .clamp" if nested else ".preset-main > section > .blocks > li.block > .block-head .block-name .clamp"
+    return [t.strip() for t in page.locator(sel).all_inner_texts()]
+
+
+def check_preset_editor(s, ids):
+    print(f"- {s.name} preset editor")
+    s.goto(f"/presets/{ids['preset']}")
+    page, f, w = s.page, s.failures, s.where("preset")
+    names = block_names(page)
+    f.check(w, names[:2] == ["Main prompt", "Style guide"], f"blocks listed ({names[:3]})")
+    f.check(w, block_names(page, nested=True) == ["Author's note", "Last reminder"], "depth blocks are inside the chat history")
+    f.check(w, page.locator(".depth-bar").count() == 2, "bars between depth groups")
+    std = page.locator("li.block.standard").first
+    custom = page.locator("li.block.custom").first
+    look = "e => { const s = getComputedStyle(e); return [s.backgroundColor, s.borderLeftColor, s.borderLeftWidth].join() }"
+    f.check(w, std.count() and custom.count() and std.evaluate(look) != custom.evaluate(look),
+            "standard and custom blocks look different")
+    hist = page.locator("li.block", has=page.locator(".blocks.nested")).first
+    f.check(w, hist.locator(":scope > .block-head button[title*=\"can't be removed\"][disabled]").count() == 1,
+            "the history block has a disabled remove button")
+
+    # Rename a custom block, close it, reopen it: the new name stays.
+    row = page.locator("li.block.custom", has_text="Style guide").first
+    row.locator(".block-name").first.click()
+    name = row.locator(".block-body input").first
+    name.fill("Style guide 2")
+    row.locator(".block-name").first.click()
+    row = page.locator("li.block.custom", has_text="Style guide 2").first
+    row.locator(".block-name").first.click()
+    f.check(w, row.locator(".block-body input").first.input_value() == "Style guide 2", "a renamed block keeps its name when reopened")
+    row.locator(".block-name").first.click()
+    std_row = page.locator("li.block.standard", has_text="Main prompt").first
+    std_row.locator(".block-name").first.click()
+    f.check(w, std_row.locator(".block-body label", has_text="Name").count() == 0, "standard blocks have no name field")
+    f.check(w, std_row.locator("text=Let a character card replace this").count() == 1, "card override option on the main prompt")
+    std_row.locator(".block-name").first.click()
+
+    # Drag the main prompt down two places.
+    scroll0 = page.evaluate("document.querySelector('.page').scrollTop")
+    first = page.locator(".preset-main > section > .blocks > li.block").first
+    first_box = first.bounding_box()
+    handle = first.locator(".handle").first
+    third = page.locator(".preset-main > section > .blocks > li.block").nth(2).bounding_box()
+    drag(page, handle, third["y"] + third["height"] * 0.75)
+    f.check(w, page.locator(".block-placeholder").count() == 1, "a placeholder marks the drop place")
+    f.check(w, page.locator(".drag-ghost").count() == 1, "the dragged block follows the pointer")
+    f.check(w, page.evaluate("document.body.classList.contains('dragging')"), "grabbing cursor while dragging")
+    ph = page.locator(".block-placeholder").bounding_box()
+    f.check(w, abs(ph["height"] - first_box["height"]) < 2, "the placeholder has the block's height")
+    f.check(w, abs(page.evaluate("document.querySelector('.page').scrollTop") - scroll0) < 2, "the list doesn't jump when the drag starts")
+    s.shot("preset-dragging", whole=False)
+    page.mouse.up()
+    page.wait_for_timeout(200)
+    names = block_names(page)
+    f.check(w, names[:3] == ["Style guide 2", "Character description", "Main prompt"] or names.index("Main prompt") == 2,
+            f"dropped where the placeholder was ({names[:4]})")
+    f.check(w, page.locator(".block-placeholder, .drag-ghost").count() == 0 and not page.evaluate("document.body.classList.contains('dragging')"),
+            "drag state cleaned up")
+
+    # Drag a custom block into the chat history, under the first bar.
+    # It's off screen: hold the block at the bottom edge until the list
+    # scrolls it into view, as a person would.
+    row = page.locator(".preset-main > section > .blocks > li.block.custom").first
+    handle = row.locator(".handle").first
+    handle.scroll_into_view_if_needed()
+    vh = page.viewport_size["height"]
+    drag(page, handle, vh - 12)
+    bar_loc = page.locator(".depth-bar").nth(1)
+    for _ in range(300):
+        bar = bar_loc.bounding_box()
+        if bar and bar["y"] + bar["height"] + 60 < vh - 60:
+            break
+        page.mouse.move(40, vh - 12)
+        page.wait_for_timeout(16)
+    f.check(w, bar and bar["y"] < vh - 60, "holding a block at the edge scrolls the list")
+    target = bar["y"] + bar["height"] + 4
+    for i in range(1, 9):
+        page.mouse.move(40, (vh - 12) + (target - (vh - 12)) * i / 8)
+        page.wait_for_timeout(16)
+    page.mouse.up()
+    page.wait_for_timeout(200)
+    nested = block_names(page, nested=True)
+    f.check(w, "Style guide 2" in nested, f"a block dragged into the chat history goes inside it ({nested})")
+
+    # Arrow buttons.
+    row = page.locator(".blocks.nested > li.block", has_text="Last reminder").first
+    row.locator("button[title='Move up']").click()
+    page.wait_for_timeout(100)
+    f.check(w, block_names(page, nested=True).index("Last reminder") < 2, "move up crosses into the group above")
+
+    # Sampling per provider.
+    sel = page.locator("select[aria-label=Provider]")
+    f.check(w, "(current)" in sel.locator("option:checked").inner_text(), "sampling starts on the current provider")
+    sel.select_option(label="Anthropic (Claude)")
+    page.wait_for_timeout(100)
+    f.check(w, page.locator("label", has_text="Frequency penalty").count() == 0, "settings Anthropic doesn't use are hidden")
+    page.locator("label", has_text="Show settings this provider doesn't use").locator("input").check()
+    f.check(w, page.locator("label", has_text="Frequency penalty").locator(".tag.warn").count() == 1, "...and shown as not sent")
+    f.check(w, page.locator("label", has_text="Temperature").locator(".tag", has_text="shared").count() == 1, "shared settings are marked")
+
+    # A number field keeps what's typed.
+    temp = page.locator("label", has_text="Temperature").locator("input")
+    temp.fill("0.")
+    page.wait_for_timeout(50)
+    f.check(w, temp.input_value() == "0.", "typing '0.' isn't rewritten")
+    temp.fill("0.75")
+
+    # (i) explanations.
+    page.locator("button.info").first.click()
+    f.check(w, page.locator(".modal").count() == 1, "(i) opens an explanation")
+    page.keyboard.press("Escape")
+    f.check(w, page.locator(".modal").count() == 0, "Escape closes it")
+
+    page.locator("button", has_text="Save").first.click()
+    page.wait_for_selector("text=Saved.", timeout=5000)
+    s.page_pass("preset-after", f"/presets/{ids['preset']}")
+    names = block_names(page, nested=True)
+    f.check(w, "Style guide 2" in names, "the new order was saved")
+
+
+def check_lorebook(s, ids):
+    print(f"- {s.name} lorebook entries")
+    s.goto(f"/lorebooks/{ids['world']}")
+    page, f, w = s.page, s.failures, s.where("lorebook")
+    entry = page.locator("li.entry").first
+    box, parent = entry.bounding_box(), page.locator("ul.entries").bounding_box()
+    f.check(w, box["x"] + box["width"] <= parent["x"] + parent["width"] + 1, "an entry with many keywords stays inside the list")
+    head = entry.locator(".entry-head").bounding_box()
+    f.check(w, head["height"] < 140, f"its header stays compact ({head['height']:.0f}px)")
+    entry.locator(".block-name").click()
+    keys = entry.locator("label", has=page.locator(".field-label", has_text="Keywords")).locator("input")
+    keys.fill("alpha, beta, ")
+    page.wait_for_timeout(50)
+    f.check(w, keys.input_value() == "alpha, beta, ", "keywords keep the typed text")
+    entry.locator(".block-name").click()
+    entry.locator(".block-name").click()
+    f.check(w, entry.locator("label", has=page.locator(".field-label", has_text="Keywords")).locator("input").input_value().startswith("alpha, beta"),
+            "reopened entry shows the edit")
+    s.shot("lorebook-entry-open")
+    s.layout("lorebook entry open")
+    s.no_errors("lorebook")
+
+
+def check_model_picker(s, ids):
+    print(f"- {s.name} model picker")
+    s.goto("/connections")
+    page, f, w = s.page, s.failures, s.where("model picker")
+    page.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()
+    model = page.locator(".combobox input").first
+    model.click()
+    page.wait_for_selector(".combobox-list li[role=option]", timeout=5000)
+    opts = page.locator(".combobox-list li[role=option]")
+    f.check(w, opts.count() == 3, f"lists the provider's models ({opts.count()})")
+    f.check(w, page.locator(".combobox-list li[aria-selected=true]").count() == 1, "the current model is ticked")
+    model.fill("othr")
+    page.wait_for_timeout(100)
+    items = page.locator(".combobox-list li[role=option]").all_inner_texts()
+    f.check(w, items and "other-model" in items[0], f"fuzzy search ({items})")
+    model.fill("my-own-model")
+    f.check(w, model.input_value() == "my-own-model", "any text can be typed")
+    s.shot("model-picker", whole=False)
+    page.keyboard.press("Escape")
+    s.no_errors("model picker")
+
+
+def check_personas(s, ids):
+    print(f"- {s.name} personas")
+    s.goto("/settings")
+    page, f, w = s.page, s.failures, s.where("personas")
+    cards = page.locator(".persona")
+    f.check(w, cards.count() == 2, f"both personas listed ({cards.count()})")
+    f.check(w, page.locator(".persona.active", has_text="Mo").count() == 1, "the active persona is marked")
+    page.locator("button", has_text="New persona").click()
+    new = page.locator(".persona").last
+    new.locator("label", has_text="Name").locator("input").fill("Vex")
+    new.locator("label", has_text="Description").locator("textarea").fill("A thief.")
+    page.locator("button", has_text="Save").first.click()
+    page.wait_for_selector("text=Saved.", timeout=5000)
+    f.check(w, page.locator(".persona").count() == 3, "a new persona can be added")
+    s.shot("personas")
+    s.layout("personas")
+    # Switch persona from the chat.
+    s.goto(f"/chat/{ids['chat']}")
+    picker = page.locator("select[aria-label=Persona]")
+    f.check(w, picker.count() == 1, "the chat has a persona picker")
+    if picker.count():
+        picker.select_option(label="Sir Reginald")
+        page.wait_for_timeout(300)
+        prompt = s.context.request.post(f"/api/chats/{ids['chat']}/prompt", data={}).json()
+        text = json.dumps(prompt)
+        f.check(w, "A knight." in text and "Sir Reginald" in text, "the prompt uses the chosen persona")
+        picker.select_option(label="Mo")
+        page.wait_for_timeout(300)
+    s.no_errors("personas")
+
+
+# ---------------------------------------------------------------- main
+
+@contextlib.contextmanager
+def fresh_server(exe, log_path):
+    data = Path(tempfile.mkdtemp(prefix="shima-browser-"))
+    log = open(log_path, "w")
+    server = subprocess.Popen([str(exe), "--data-dir", str(data), "--port", str(PORT)], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        wait_for_server(server)
+        yield seed(Api())
+    finally:
+        server.terminate()
+        server.wait()
+        log.close()
+        shutil.rmtree(data, ignore_errors=True)
+
+
+def run_viewport(browser, name, opts, out, failures, ids, only):
+    s = Session(browser, name, opts, out, failures)
+    pages = [
+        ("chats", "/", None),
+        ("chat", f"/chat/{ids['chat']}", None),
+        ("characters", "/characters", None),
+        ("character", f"/characters/{ids['aki']}", None),
+        ("character-new", "/characters/new", None),
+        ("presets", "/presets", None),
+        ("preset", f"/presets/{ids['preset']}", lambda pg: [b.click() for b in pg.locator("li.block .block-name").all()[:3]]),
+        ("lorebooks", "/lorebooks", None),
+        ("lorebook", f"/lorebooks/{ids['world']}", None),
+        ("character-lorebook", f"/characters/{ids['aki']}/lorebook", None),
+        ("settings", "/settings", None),
+        ("connections", "/connections", None),
+        ("connection-edit", "/connections", lambda pg: pg.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()),
+    ]
+    checks = [check_markdown, check_chat_scroll, check_message_editor, check_preset_editor,
+              check_lorebook, check_model_picker, check_personas]
+    for label, path, prep in pages:
+        if only and only not in label:
+            continue
+        try:
+            s.page_pass(label, path, before_shot=prep)
+        except Exception as e:
+            failures.add(s.where(label), f"{label}: crashed: {e}")
+    for check in checks:
+        if only and only not in check.__name__:
+            continue
+        try:
+            check(s, ids)
+        except Exception as e:
+            failures.add(s.where(check.__name__), f"{check.__name__} crashed: {e}\n{traceback.format_exc(limit=3)}")
+            try:
+                s.shot(f"crash-{check.__name__}", whole=False)
+            except Exception:
+                pass
+    s.context.close()
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--out", default=str(ROOT / "target" / "browser-check"))
+    ap.add_argument("--only", help="run only checks whose name contains this")
+    ap.add_argument("--headed", action="store_true")
+    args = ap.parse_args()
+    out = Path(args.out)
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+
+    exe = ROOT / "target" / "debug" / ("shima.exe" if os.name == "nt" else "shima")
+    if not args.no_build:
+        subprocess.run(["trunk", "build"], cwd=ROOT / "crates" / "shima-ui", check=True)
+        subprocess.run(["cargo", "build", "-p", "shima-server"], cwd=ROOT, check=True)
+
+    mock = subprocess.Popen([sys.executable, str(Path(__file__).with_name("mock_provider.py")), str(MOCK_PORT), "0.05"])
+    failures = Failures()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=not args.headed)
+            for name, opts in [("desktop", DESKTOP), ("phone", PHONE)]:
+                # Each viewport starts from the same fresh data, so what one
+                # run changes (order, personas...) can't affect the other.
+                with fresh_server(exe, out / f"server-{name}.log") as ids:
+                    run_viewport(browser, name, opts, out, failures, ids, args.only)
+            browser.close()
+    finally:
+        mock.terminate()
+        mock.wait()
+
+    print(f"\nScreenshots: {out}")
+    if failures.items:
+        print(f"{len(failures.items)} failed:")
+        for item in failures.items:
+            print("  " + item.split("\n")[0])
+        sys.exit(1)
+    print("all good")
+
+
+if __name__ == "__main__":
+    main()

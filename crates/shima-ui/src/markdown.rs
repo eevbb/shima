@@ -1,5 +1,7 @@
-//! Message text to HTML. Raw HTML in messages is shown as text, and links
-//! and images may only use web URLs, so a message can't run script.
+//! Message text to HTML. Links and images may only use web URLs, and raw
+//! HTML is limited to an allowlist of formatting tags (`<mark>`, `<sub>`,
+//! `<details>`...) without attributes other than `title`: anything else is
+//! shown as text. So a message can't run script or restyle the page.
 //!
 //! On top of markdown: text "in quotes" is wrapped in `<span class="quote">`
 //! (dialogue in roleplay), and fenced code blocks are highlighted and get a
@@ -77,6 +79,218 @@ impl Quotes {
     }
 }
 
+/// Formatting tags a message may use. Only `title` (and `open` on
+/// `<details>`) survive as attributes.
+const ALLOWED_TAGS: &[&str] = &[
+    "abbr",
+    "b",
+    "bdi",
+    "bdo",
+    "big",
+    "blockquote",
+    "br",
+    "center",
+    "cite",
+    "code",
+    "dd",
+    "del",
+    "details",
+    "dfn",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "i",
+    "ins",
+    "kbd",
+    "li",
+    "mark",
+    "ol",
+    "p",
+    "pre",
+    "q",
+    "rp",
+    "rt",
+    "ruby",
+    "s",
+    "samp",
+    "small",
+    "span",
+    "strike",
+    "strong",
+    "sub",
+    "summary",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "tt",
+    "u",
+    "ul",
+    "var",
+    "wbr",
+];
+const VOID_TAGS: &[&str] = &["br", "hr", "wbr"];
+
+/// A tag found in raw HTML.
+#[derive(Debug, PartialEq)]
+struct RawTag {
+    name: String,
+    closing: bool,
+    attrs: Vec<(String, String)>,
+}
+
+/// Parse the tag at the start of `s` (which starts with `<`): the tag and
+/// its length, or `None` if it isn't one.
+fn parse_tag(s: &str) -> Option<(RawTag, usize)> {
+    let b = s.as_bytes();
+    let mut i = 1;
+    let closing = b.get(i) == Some(&b'/');
+    if closing {
+        i += 1;
+    }
+    let name_start = i;
+    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'-') {
+        i += 1;
+    }
+    if i == name_start || !b[name_start].is_ascii_alphabetic() {
+        return None;
+    }
+    let name = s[name_start..i].to_ascii_lowercase();
+    let mut attrs = Vec::new();
+    loop {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        match b.get(i)? {
+            b'>' => return Some((RawTag { name, closing, attrs }, i + 1)),
+            b'/' if b.get(i + 1) == Some(&b'>') => return Some((RawTag { name, closing, attrs }, i + 2)),
+            b'/' => {
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let attr_start = i;
+        while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/') {
+            i += 1;
+        }
+        let attr = s[attr_start..i].to_ascii_lowercase();
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let mut value = String::new();
+        if b.get(i) == Some(&b'=') {
+            i += 1;
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            match b.get(i)? {
+                q @ (b'"' | b'\'') => {
+                    let end = i + 1 + s[i + 1..].find(*q as char)?;
+                    value = s[i + 1..end].to_owned();
+                    i = end + 1;
+                }
+                _ => {
+                    let start = i;
+                    while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
+                        i += 1;
+                    }
+                    value = s[start..i].to_owned();
+                }
+            }
+        }
+        if !attr.is_empty() {
+            attrs.push((attr, value));
+        }
+    }
+}
+
+/// Raw HTML in a message: allowed tags pass (balanced, attributes
+/// stripped), everything else is shown as text.
+#[derive(Default)]
+struct RawHtml {
+    open: Vec<String>,
+}
+
+impl RawHtml {
+    fn push(&mut self, raw: &str, quotes: &mut Quotes, out: &mut Vec<Event<'static>>) {
+        let mut rest = raw;
+        while !rest.is_empty() {
+            let Some(lt) = rest.find('<') else {
+                quotes.text(rest, out);
+                break;
+            };
+            if lt > 0 {
+                quotes.text(&rest[..lt], out);
+            }
+            let tail = &rest[lt..];
+            if let Some(comment) = tail.strip_prefix("<!--") {
+                rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+                continue;
+            }
+            match parse_tag(tail) {
+                Some((tag, len)) => {
+                    match self.allow(&tag) {
+                        Some(html) if !html.is_empty() => out.push(Event::InlineHtml(html.into())),
+                        Some(_) => {}
+                        None => quotes.text(&tail[..len], out),
+                    }
+                    rest = &tail[len..];
+                }
+                None => {
+                    quotes.text("<", out);
+                    rest = &tail[1..];
+                }
+            }
+        }
+    }
+
+    /// The HTML to emit for an allowed tag (empty for a stray closing tag);
+    /// `None` if the tag isn't allowed.
+    fn allow(&mut self, tag: &RawTag) -> Option<String> {
+        let name = *ALLOWED_TAGS.iter().find(|t| **t == tag.name)?;
+        if tag.closing {
+            let Some(pos) = self.open.iter().rposition(|t| t == name) else { return Some(String::new()) };
+            return Some(self.open.drain(pos..).rev().map(|t| format!("</{t}>")).collect());
+        }
+        let mut html = format!("<{name}");
+        for (attr, value) in &tag.attrs {
+            match attr.as_str() {
+                "title" => html.push_str(&format!(" title=\"{}\"", escape(value))),
+                "open" if name == "details" => html.push_str(" open"),
+                _ => {}
+            }
+        }
+        if VOID_TAGS.contains(&name) {
+            html.push_str(" />");
+        } else {
+            html.push('>');
+            self.open.push(name.to_owned());
+        }
+        Some(html)
+    }
+
+    /// Close whatever the message left open.
+    fn finish(self, out: &mut Vec<Event<'static>>) {
+        let close: String = self.open.iter().rev().map(|t| format!("</{t}>")).collect();
+        if !close.is_empty() {
+            out.push(Event::InlineHtml(close.into()));
+        }
+    }
+}
+
 fn code_block(lang: &str, code: &str) -> String {
     let label = if lang.is_empty() { "code" } else { lang };
     format!(
@@ -92,6 +306,7 @@ pub fn to_html(text: &str) -> String {
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut events: Vec<Event<'static>> = Vec::new();
     let mut quotes = Quotes::default();
+    let mut raw = RawHtml::default();
     let mut code: Option<(String, String)> = None;
     for event in Parser::new_ext(text, options) {
         if let Some((lang, body)) = &mut code {
@@ -116,8 +331,7 @@ pub fn to_html(text: &str) -> String {
                 code = Some((lang, String::new()));
             }
             Event::Text(t) => quotes.text(&t, &mut events),
-            // Raw HTML is shown as text.
-            Event::Html(raw) | Event::InlineHtml(raw) => quotes.text(&raw, &mut events),
+            Event::Html(html) | Event::InlineHtml(html) => raw.push(&html, &mut quotes, &mut events),
             Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
                 let dest_url = if safe_url(&dest_url) { dest_url } else { CowStr::Borrowed("#") };
                 let tag = Tag::Link { link_type, dest_url, title, id }.into_static();
@@ -144,6 +358,7 @@ pub fn to_html(text: &str) -> String {
             other => quotes.tag(other.into_static(), false, &mut events),
         }
     }
+    raw.finish(&mut events);
     let mut out = String::with_capacity(text.len() * 3 / 2);
     html::push_html(&mut out, events.into_iter());
     out
@@ -188,6 +403,27 @@ mod tests {
         assert!(html.contains(r##"<a href="#">x</a>"##));
         assert!(html.contains(r#"<a href="https://a.b">y</a>"#));
         assert!(!to_html("[x]( JavaScript:alert(1))").contains("avascript"));
+    }
+
+    #[test]
+    fn formatting_tags_pass_without_attributes() {
+        let html = to_html(
+            "H<sub>2</sub>O <mark style=\"x\" onclick=\"y\">hi</mark> <abbr title='a \"b\"'>c</abbr>",
+        );
+        assert!(html.contains("H<sub>2</sub>O <mark>hi</mark>"), "{html}");
+        assert!(html.contains("<abbr title=\"a &quot;b&quot;\">c</abbr>"), "{html}");
+        // Not allowed: shown as text.
+        let html = to_html("<img src=x onerror=alert(1)> <iframe>x</iframe>");
+        assert!(
+            html.contains("&lt;img") && html.contains("&lt;iframe&gt;") && !html.contains("<img"),
+            "{html}"
+        );
+        // Unclosed tags are closed; stray closing tags dropped; comments removed.
+        let html = to_html("<details><summary>s</summary>\n\nbody");
+        assert!(html.trim_end().ends_with("</details>"), "{html}");
+        assert_eq!(to_html("a</mark>b<!-- hidden -->c"), "<p>abc</p>\n");
+        assert!(to_html("a<br>b").contains("a<br />b"));
+        assert!(to_html("1 < 2 and <3").contains("1 &lt; 2 and &lt;3"));
     }
 
     #[test]

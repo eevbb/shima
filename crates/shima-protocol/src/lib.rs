@@ -371,20 +371,110 @@ pub mod characters {
 pub mod settings {
     use super::*;
 
-    /// Per-user preferences.
+    /// Who the user plays as: the name characters call them (`{{user}}`) and
+    /// a description added to the prompt (`{{persona}}`).
     #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
     #[serde(default)]
+    pub struct Persona {
+        pub id: Uuid,
+        pub name: String,
+        pub description: String,
+        /// Changes when the picture changes; 0 = no picture.
+        pub avatar: u64,
+    }
+
+    /// Per-user preferences.
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    #[serde(default, from = "StoredSettings")]
     pub struct UserSettings {
-        /// The name the character sees (`{{user}}`); empty means the username.
-        pub display_name: String,
-        /// Description of the user's persona, added to the prompt.
-        pub persona: String,
+        pub personas: Vec<Persona>,
+        /// The persona chats use unless they choose another (the first if unset).
+        pub persona_id: Option<Uuid>,
         /// The connection used to generate replies.
         pub connection_id: Option<Uuid>,
         /// The preset used to build prompts (the first one if unset).
         pub preset_id: Option<Uuid>,
         /// Standalone lorebooks used in all of this user's chats.
         pub lorebook_ids: Vec<Uuid>,
+    }
+
+    impl UserSettings {
+        /// The persona a chat uses: its own choice if it still exists, else
+        /// the default, else the first.
+        pub fn persona(&self, chosen: Option<Uuid>) -> Option<&Persona> {
+            let find = |id: Option<Uuid>| id.and_then(|id| self.personas.iter().find(|p| p.id == id));
+            find(chosen).or_else(|| find(self.persona_id)).or(self.personas.first())
+        }
+    }
+
+    /// Settings as stored, including fields from older versions.
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct StoredSettings {
+        personas: Vec<Persona>,
+        persona_id: Option<Uuid>,
+        connection_id: Option<Uuid>,
+        preset_id: Option<Uuid>,
+        lorebook_ids: Vec<Uuid>,
+        /// Before personas: one name and description.
+        display_name: String,
+        persona: String,
+    }
+
+    /// The id given to a persona made from the old single name/description.
+    pub const MIGRATED_PERSONA: Uuid = Uuid::from_u128(1);
+
+    impl From<StoredSettings> for UserSettings {
+        fn from(s: StoredSettings) -> Self {
+            let mut personas = s.personas;
+            if personas.is_empty() && !(s.display_name.trim().is_empty() && s.persona.trim().is_empty()) {
+                personas.push(Persona {
+                    id: MIGRATED_PERSONA,
+                    name: s.display_name.trim().to_owned(),
+                    description: s.persona,
+                    avatar: 0,
+                });
+            }
+            Self {
+                personas,
+                persona_id: s.persona_id,
+                connection_id: s.connection_id,
+                preset_id: s.preset_id,
+                lorebook_ids: s.lorebook_ids,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn old_name_and_persona_become_a_persona() {
+            let s: UserSettings =
+                serde_json::from_str(r#"{"display_name": "Mo", "persona": "A traveller."}"#).unwrap();
+            assert_eq!(s.personas.len(), 1);
+            assert_eq!(
+                (s.personas[0].name.as_str(), s.personas[0].description.as_str()),
+                ("Mo", "A traveller.")
+            );
+            assert_eq!(s.persona(None).map(|p| p.id), Some(MIGRATED_PERSONA));
+            let s: UserSettings = serde_json::from_str("{}").unwrap();
+            assert!(s.personas.is_empty() && s.persona(None).is_none());
+        }
+
+        #[test]
+        fn a_chats_choice_falls_back_to_the_default() {
+            let p = |n: u128| Persona { id: Uuid::from_u128(n), ..Persona::default() };
+            let s = UserSettings {
+                personas: vec![p(1), p(2), p(3)],
+                persona_id: Some(Uuid::from_u128(2)),
+                ..UserSettings::default()
+            };
+            assert_eq!(s.persona(Some(Uuid::from_u128(3))).unwrap().id.as_u128(), 3);
+            assert_eq!(s.persona(Some(Uuid::from_u128(9))).unwrap().id.as_u128(), 2);
+            assert_eq!(s.persona(None).unwrap().id.as_u128(), 2);
+        }
     }
 }
 

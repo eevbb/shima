@@ -118,7 +118,7 @@ async fn serve(
 
     let connections = ConnectionStore::load(data.connections_file(), data.secrets_file())?;
     let characters = CharacterStore::load(data.characters_dir())?;
-    let settings = SettingsStore::load(data.settings_file())?;
+    let settings = SettingsStore::load(data.settings_file(), data.personas_dir())?;
     let presets = PresetStore::load(data.presets_dir())?;
     let lorebooks = LorebookStore::load(data.lorebooks_dir())?;
     let chats = ChatHub::load(data.chats_dir())?;
@@ -145,6 +145,7 @@ async fn serve(
         .nest("/characters", api_characters::routes())
         .nest("/chats", api_chats::routes())
         .nest("/settings", api_settings::routes())
+        .nest("/personas", api_settings::persona_routes())
         .nest("/presets", api_presets::routes())
         .nest("/lorebooks", api_lorebooks::routes())
         .route("/ws", get(ws::upgrade))

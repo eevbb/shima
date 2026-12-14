@@ -4,7 +4,8 @@ use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_navigate, use_params_map};
-use shima_protocol::chat::{BranchChat, ChatCommand, GenerationKind, Message};
+use shima_protocol::chat::{Author, BranchChat, ChatCommand, GenerationKind, Message};
+use shima_protocol::settings::UserSettings;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
@@ -17,7 +18,7 @@ use crate::lorebooks::LorebookPicker;
 use crate::markdown::to_html;
 use crate::socket::{ChatView, Socket};
 use crate::ui::{Ic, Icon};
-use crate::util::{ago, coarse_pointer, confirm};
+use crate::util::{ago, coarse_pointer, confirm, fit_textarea};
 
 #[component]
 pub fn ChatPage() -> impl IntoView {
@@ -35,6 +36,8 @@ struct Ctx {
     socket: Socket,
     view: ChatView,
     avatar: Signal<Option<String>>,
+    /// For the user's personas.
+    settings: Memo<Option<UserSettings>>,
     error: RwSignal<Option<String>>,
 }
 
@@ -75,8 +78,13 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
             }
         }
     });
+    let settings = LocalResource::new(move || {
+        socket.version(Resource::Settings);
+        api::settings()
+    });
+    let settings = Memo::new(move |_| settings.get().and_then(Result::ok));
     let error = RwSignal::new(None::<String>);
-    let ctx = Ctx { socket, view, avatar, error };
+    let ctx = Ctx { socket, view, avatar, settings, error };
     let inspecting = RwSignal::new(false);
     let choosing_lore = RwSignal::new(false);
     let chat_lorebooks = Signal::derive(move || {
@@ -231,6 +239,10 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>) -> impl Into
 fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoView {
     let id = message.id;
     let is_character = message.author.is_character();
+    let persona_id = match &message.author {
+        Author::User { persona_id, .. } => *persona_id,
+        _ => None,
+    };
     let name = message.author.name().to_owned();
     let editing = RwSignal::new(None::<String>);
     let swipe = message.current().clone();
@@ -313,7 +325,14 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             {
                 let name = name.clone();
                 move || {
-                    let url = if is_character { ctx.avatar.get() } else { None };
+                    let url = if is_character {
+                        ctx.avatar.get()
+                    } else {
+                        ctx.settings.with(|s| {
+                            let p = s.as_ref()?.personas.iter().find(|p| Some(p.id) == persona_id)?;
+                            api::persona_avatar_url(p)
+                        })
+                    };
                     view! { <Avatar name=name.clone() url /> }
                 }
             }
@@ -337,7 +356,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
 #[component]
 fn Editor(id: Uuid, swipe: usize, rev: u64, editing: RwSignal<Option<String>>, ctx: Ctx) -> impl IntoView {
     let text = RwSignal::new(editing.get_untracked().unwrap_or_default());
-    let save = move |_| {
+    let save = move |()| {
         let error = ctx.error;
         ctx.socket.command(
             ctx.view.id,
@@ -350,12 +369,48 @@ fn Editor(id: Uuid, swipe: usize, rev: u64, editing: RwSignal<Option<String>>, c
             },
         );
     };
+    // Sized to the text (up to most of the screen, then it scrolls inside),
+    // growing as you type; focused and scrolled into view when it opens.
+    let area = NodeRef::<html::Textarea>::new();
+    Effect::new(move |_| {
+        let Some(el) = area.get() else { return };
+        // `bind:value` may not have filled it in yet: measure the real text.
+        el.set_value(&text.get_untracked());
+        fit_textarea(&el);
+        let focus = web_sys::FocusOptions::new();
+        focus.set_prevent_scroll(true);
+        let _ = el.focus_with_options(&focus);
+        let _ = el.set_selection_range(0, 0);
+        let options = web_sys::ScrollIntoViewOptions::new();
+        options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+        el.scroll_into_view_with_scroll_into_view_options(&options);
+    });
+    let on_keydown = move |ev: leptos::ev::KeyboardEvent| match ev.key().as_str() {
+        "Escape" => editing.set(None),
+        "Enter" if ev.ctrl_key() || ev.meta_key() => {
+            ev.prevent_default();
+            save(());
+        }
+        _ => {}
+    };
     view! {
         <div class="stack">
-            <textarea class="edit" bind:value=text rows=6></textarea>
+            <textarea
+                class="edit"
+                node_ref=area
+                rows=3
+                bind:value=text
+                on:input=move |_| {
+                    if let Some(el) = area.get_untracked() {
+                        fit_textarea(&el);
+                    }
+                }
+                on:keydown=on_keydown
+            ></textarea>
             <div class="row">
-                <button on:click=save>"Save"</button>
+                <button on:click=move |_| save(())>"Save"</button>
                 <button class="secondary" on:click=move |_| editing.set(None)>"Cancel"</button>
+                <span class="hint">"Ctrl+Enter saves, Esc cancels"</span>
             </div>
         </div>
     }
@@ -371,6 +426,42 @@ fn Composer(ctx: Ctx) -> impl IntoView {
             .with(|c| c.as_ref().and_then(|c| c.messages.last()).is_some_and(|m| m.author.is_character()))
     };
     let textarea = NodeRef::<html::Textarea>::new();
+    // Grows with the text (also when it's cleared after sending).
+    Effect::new(move |_| {
+        text.track();
+        if let Some(el) = textarea.get() {
+            fit_textarea(&el);
+        }
+    });
+    let personas = move || ctx.settings.with(|s| s.as_ref().map(|s| s.personas.clone()).unwrap_or_default());
+    let playing = move || {
+        let chosen = view.chat.with(|c| c.as_ref().and_then(|c| c.header.persona_id));
+        ctx.settings.with(|s| s.as_ref().and_then(|s| s.persona(chosen)).map(|p| p.id))
+    };
+    let persona_picker = move || {
+        let list = personas();
+        (list.len() > 1).then(|| {
+            view! {
+                <label class="persona-pick">
+                    <span class="muted small">"as"</span>
+                    <select
+                        aria-label="Persona"
+                        title="Who you write as in this chat"
+                        on:change=move |ev| {
+                            let id = Uuid::parse_str(&event_target_value(&ev)).ok();
+                            ctx.run(ChatCommand::SetPersona { id });
+                        }
+                    >
+                        {list.into_iter().map(|p| {
+                            let id = p.id;
+                            let name = if p.name.trim().is_empty() { "(unnamed)".to_owned() } else { p.name };
+                            view! { <option value=id.to_string() selected=move || playing() == Some(id)>{name}</option> }
+                        }).collect_view()}
+                    </select>
+                </label>
+            }
+        })
+    };
 
     let send = move || {
         if generating() {
@@ -424,12 +515,14 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                     <Icon icon=Ic::Continue />
                     "Continue"
                 </button>
+                <span class="grow"></span>
+                {persona_picker}
             </div>
             <form class="composer" on:submit=on_submit>
                 <textarea
                     node_ref=textarea
                     bind:value=text
-                    rows=2
+                    rows=1
                     placeholder="Write a message…"
                     on:keydown=on_keydown
                 ></textarea>

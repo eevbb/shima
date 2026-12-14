@@ -105,6 +105,7 @@ mod tests {
             created_at: 1,
             branched_from: None,
             lorebooks: Vec::new(),
+            persona_id: None,
         };
         let ev = |seq, title: &str| ChatEvent {
             seq,

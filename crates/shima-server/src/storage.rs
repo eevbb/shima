@@ -40,6 +40,11 @@ impl DataDir {
         self.root.join("settings.json")
     }
 
+    /// Persona pictures, one file per persona id.
+    pub fn personas_dir(&self) -> PathBuf {
+        self.root.join("personas")
+    }
+
     pub fn characters_dir(&self) -> PathBuf {
         self.root.join("characters")
     }

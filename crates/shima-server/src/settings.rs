@@ -1,14 +1,21 @@
-//! Per-user settings (`data/settings.json`).
+//! Per-user settings (`data/settings.json`) and persona pictures
+//! (`data/personas/<id>`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use shima_protocol::UserId;
+#[cfg(test)]
+use shima_protocol::settings::Persona;
 use shima_protocol::settings::UserSettings;
 use tokio::sync::RwLock;
+use uuid::Uuid;
 
 use crate::storage;
+
+const MAX_NAME: usize = 80;
+const MAX_DESCRIPTION: usize = 20_000;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct SettingsFile {
@@ -17,24 +24,119 @@ struct SettingsFile {
 
 pub struct SettingsStore {
     path: PathBuf,
+    avatars: PathBuf,
     file: RwLock<SettingsFile>,
 }
 
 impl SettingsStore {
-    pub fn load(path: PathBuf) -> anyhow::Result<Self> {
+    pub fn load(path: PathBuf, avatars: PathBuf) -> anyhow::Result<Self> {
         let file = storage::read_json_or_default(&path)?;
-        Ok(Self { path, file: RwLock::new(file) })
+        Ok(Self { path, avatars, file: RwLock::new(file) })
     }
 
     pub async fn get(&self, user: UserId) -> UserSettings {
         self.file.read().await.users.get(&user).cloned().unwrap_or_default()
     }
 
-    pub async fn set(&self, user: UserId, mut settings: UserSettings) -> anyhow::Result<UserSettings> {
-        settings.display_name = settings.display_name.trim().chars().take(80).collect();
+    pub async fn set(&self, user: UserId, settings: UserSettings) -> anyhow::Result<UserSettings> {
         let mut file = self.file.write().await;
+        let old = file.users.get(&user).cloned().unwrap_or_default();
+        let settings = clean(settings, &old);
         file.users.insert(user, settings.clone());
         storage::write_json(&self.path, &*file).await?;
+        drop(file);
+        // Pictures of deleted personas.
+        for gone in old.personas.iter().filter(|p| !settings.personas.iter().any(|n| n.id == p.id)) {
+            let _ = tokio::fs::remove_file(self.avatars.join(gone.id.to_string())).await;
+        }
         Ok(settings)
+    }
+
+    /// A persona's picture, if `user` has that persona and it has one.
+    pub async fn avatar(&self, user: UserId, persona: Uuid) -> Option<Vec<u8>> {
+        let has = self.get(user).await.personas.iter().any(|p| p.id == persona && p.avatar != 0);
+        if !has {
+            return None;
+        }
+        tokio::fs::read(self.avatars.join(persona.to_string())).await.ok()
+    }
+
+    /// Replace (or with `None`, remove) a persona's picture. `false` if the
+    /// user has no such persona.
+    pub async fn set_avatar(
+        &self,
+        user: UserId,
+        persona: Uuid,
+        image: Option<Vec<u8>>,
+    ) -> anyhow::Result<bool> {
+        let mut file = self.file.write().await;
+        let Some(p) = file.users.get_mut(&user).and_then(|s| s.personas.iter_mut().find(|p| p.id == persona))
+        else {
+            return Ok(false);
+        };
+        let path = self.avatars.join(persona.to_string());
+        match image {
+            Some(image) => {
+                tokio::fs::create_dir_all(&self.avatars).await?;
+                storage::write_atomic(&path, image).await?;
+                // A new version, so the browser's cached copy isn't used.
+                p.avatar = p.avatar.max(crate::users::now_ms()) + 1;
+            }
+            None => {
+                let _ = tokio::fs::remove_file(&path).await;
+                p.avatar = 0;
+            }
+        }
+        storage::write_json(&self.path, &*file).await?;
+        Ok(true)
+    }
+}
+
+/// Settings as sent by a client, made valid: ids unique and present,
+/// lengths bounded, and picture versions kept from what's stored (only the
+/// avatar endpoints change those).
+fn clean(mut s: UserSettings, old: &UserSettings) -> UserSettings {
+    let mut seen = Vec::new();
+    for p in &mut s.personas {
+        if p.id.is_nil() || seen.contains(&p.id) {
+            p.id = Uuid::new_v4();
+        }
+        seen.push(p.id);
+        p.name = p.name.trim().chars().take(MAX_NAME).collect();
+        p.description = p.description.chars().take(MAX_DESCRIPTION).collect();
+        p.avatar = old.personas.iter().find(|o| o.id == p.id).map_or(0, |o| o.avatar);
+    }
+    if s.persona_id.is_some_and(|id| !seen.contains(&id)) {
+        s.persona_id = None;
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn personas_are_cleaned() {
+        let old = UserSettings {
+            personas: vec![Persona { id: Uuid::from_u128(5), avatar: 42, ..Persona::default() }],
+            ..UserSettings::default()
+        };
+        let sent = UserSettings {
+            personas: vec![
+                Persona { id: Uuid::from_u128(5), name: "  Mo  ".into(), avatar: 999, ..Persona::default() },
+                Persona { id: Uuid::nil(), name: "New".into(), avatar: 7, ..Persona::default() },
+                Persona { id: Uuid::from_u128(5), name: "Dup".into(), ..Persona::default() },
+            ],
+            persona_id: Some(Uuid::from_u128(77)),
+            ..UserSettings::default()
+        };
+        let s = clean(sent, &old);
+        assert_eq!(s.personas[0].name, "Mo");
+        assert_eq!(s.personas[0].avatar, 42, "the client can't set picture versions");
+        assert_eq!(s.personas[1].avatar, 0);
+        assert!(!s.personas[1].id.is_nil());
+        assert_ne!(s.personas[2].id, Uuid::from_u128(5), "duplicate ids are replaced");
+        assert_eq!(s.persona_id, None, "an unknown default is dropped");
     }
 }
