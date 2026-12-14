@@ -233,7 +233,11 @@ button.info:hover { color: var(--accent); }
 }
 .action-menu button:hover, .action-menu button:focus-visible { background: var(--panel-2); }
 .action-menu button.danger { color: var(--error); }
-.action-menu .note { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+.action-menu .note {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums;
+}
+.action-menu .note .ico { width: 14px; height: 14px; }
 /* A secret with a show/hide button attached. */
 .secret-input { display: flex; width: 100%; }
 .secret-input > input { flex: 1; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }

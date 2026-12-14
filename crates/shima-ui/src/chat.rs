@@ -439,7 +439,8 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     };
     let menu = move || {
         let mut items = vec![
-            MenuItem::new("Swipes", Ic::Swipes, move || ctx.swipe_list.set(Some(id))).note(count.to_string()),
+            MenuItem::new("Swipes", Ic::Document, move || ctx.swipe_list.set(Some(id)))
+                .note(count.to_string(), Some(Ic::Swipes)),
             MenuItem::new("Add a message above", Ic::InsertAbove, move || ctx.insert_above(id)),
             MenuItem::new("Branch from here", Ic::Branch, branch),
         ];

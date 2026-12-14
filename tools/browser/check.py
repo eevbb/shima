@@ -873,7 +873,10 @@ def check_chat_actions(s, ids):
             f"an earlier message: swipes list, add above, no swipe delete ({items})")
     swipes_item = page.locator(".action-menu [role=menuitem]", has_text="Swipes")
     note = swipes_item.locator(".note")
-    f.check(w, note.count() == 1 and note.inner_text().strip().isdigit(), "the Swipes item shows how many there are")
+    f.check(w, note.count() == 1 and note.inner_text().strip().isdigit() and note.locator("svg").count() == 1,
+            "the Swipes item shows how many there are, with the swipes icon")
+    f.check(w, note.evaluate("e => getComputedStyle(e.querySelector('svg')).color === getComputedStyle(e).color"),
+            "...in the same color as the number")
     swipes_item.click()
     modal = page.locator(".modal[aria-label=Swipes]")
     n = modal.locator(".swipe-item").count()
@@ -987,7 +990,7 @@ def check_chat_actions(s, ids):
     f.check(w, any("Delete this swipe" in i for i in items) and any("Delete message" in i for i in items)
             and any("Swipes" in i for i in items), f"the last message's menu has the deletes and swipes ({items})")
     item = page.locator(".action-menu [role=menuitem]").first
-    label, icon = item.locator("span.grow").bounding_box(), item.locator("svg").bounding_box()
+    label, icon = item.locator("span.grow").bounding_box(), item.locator(":scope > svg").bounding_box()
     f.check(w, label and icon and label["x"] - (icon["x"] + icon["width"]) < 16, f"menu labels sit right after their icons ({label}, {icon})")
     menu_box = page.locator(".action-menu").bounding_box()
     vw, vh = page.viewport_size["width"], page.viewport_size["height"]

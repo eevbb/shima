@@ -540,8 +540,9 @@ pub struct MenuItem {
     pub label: String,
     pub icon: Ic,
     pub danger: bool,
-    /// A short note at the right, like a count.
-    pub note: Option<String>,
+    /// A short note at the right, like a count, with an optional icon after
+    /// it saying what's counted.
+    pub note: Option<(String, Option<Ic>)>,
     pub action: Callback<()>,
 }
 
@@ -556,8 +557,8 @@ impl MenuItem {
         }
     }
 
-    pub fn note(mut self, note: impl Into<String>) -> Self {
-        self.note = Some(note.into());
+    pub fn note(mut self, note: impl Into<String>, icon: Option<Ic>) -> Self {
+        self.note = Some((note.into(), icon));
         self
     }
 
@@ -696,7 +697,9 @@ pub fn Menu(
                                     >
                                         <Icon icon=item.icon />
                                         <span class="grow">{item.label.clone()}</span>
-                                        {item.note.clone().map(|n| view! { <span class="note">{n}</span> })}
+                                        {item.note.map(|(text, icon)| view! {
+                                            <span class="note">{text}{icon.map(|icon| view! { <Icon icon /> })}</span>
+                                        })}
                                     </button>
                                 </li>
                             }
