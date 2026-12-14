@@ -8,11 +8,14 @@ use std::collections::HashMap;
 
 use gloo_timers::callback::Timeout;
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 use shima_protocol::chat::{Chat, ChatCommand, ChatId, Generation, GenerationOutcome};
 use shima_protocol::ws::{ChatSync, ClientMsg, Resource, ServerMsg};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{Event, MessageEvent, WebSocket};
+
+use crate::autosave::Saves;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnState {
@@ -70,6 +73,8 @@ pub struct Socket {
     chats: StoredValue<HashMap<ChatId, (ChatView, u32)>, LocalStorage>,
     pending: StoredValue<HashMap<u64, ResultCallback>, LocalStorage>,
     next_request: StoredValue<u64>,
+    /// Editors' saving: replies wait for it.
+    pub saves: Saves,
 }
 
 fn ws_url() -> String {
@@ -91,6 +96,7 @@ impl Socket {
             chats: StoredValue::new_local(HashMap::new()),
             pending: StoredValue::new_local(HashMap::new()),
             next_request: StoredValue::new(1),
+            saves: Saves::new(),
         };
         socket.open();
         socket
@@ -281,8 +287,28 @@ impl Socket {
         }
     }
 
-    /// Run a command on a chat; `done` gets the server's answer.
+    /// Run a command on a chat; `done` gets the server's answer. One that
+    /// writes a reply waits for editors to save first, so the reply uses
+    /// every change; it doesn't run if a save fails.
     pub fn command(
+        self,
+        chat_id: ChatId,
+        command: ChatCommand,
+        done: impl FnOnce(Result<(), String>) + 'static,
+    ) {
+        if command.generates() {
+            spawn_local(async move {
+                match self.saves.flush_all().await {
+                    Ok(()) => self.send_command(chat_id, command, done),
+                    Err(e) => done(Err(format!("{e} The reply wasn't started."))),
+                }
+            });
+        } else {
+            self.send_command(chat_id, command, done);
+        }
+    }
+
+    fn send_command(
         self,
         chat_id: ChatId,
         command: ChatCommand,

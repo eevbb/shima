@@ -16,6 +16,7 @@ use crate::auth::AuthUser;
 use crate::error::{ApiErr, ApiResult};
 use crate::presets::PresetError;
 use crate::state::AppState;
+use crate::versions::{IfMatch, versioned};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -43,8 +44,8 @@ async fn get_one(
     AuthUser(_): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-) -> ApiResult<Json<Preset>> {
-    Ok(Json((*state.presets.get(id).await.ok_or(PresetError::NotFound)?).clone()))
+) -> ApiResult<Response> {
+    Ok(versioned(&*state.presets.get(id).await.ok_or(PresetError::NotFound)?))
 }
 
 async fn create(
@@ -92,11 +93,17 @@ async fn update(
     AuthUser(_): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    if_match: IfMatch,
     Json(preset): Json<Preset>,
-) -> ApiResult<Json<Preset>> {
+) -> ApiResult<Response> {
+    let _edit = state.edits.lock().await;
+    let current = state.presets.get(id).await.ok_or(PresetError::NotFound)?;
+    if let Err(conflict) = if_match.check(&*current) {
+        return Ok(conflict);
+    }
     let preset = state.presets.update(id, preset).await?;
     state.notify(Resource::Presets);
-    Ok(Json(preset))
+    Ok(versioned(&preset))
 }
 
 async fn remove(

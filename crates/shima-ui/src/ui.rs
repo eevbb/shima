@@ -151,20 +151,6 @@ pub fn PageHeader(
     }
 }
 
-/// "Saved." / an error / "Unsaved changes", next to an editor's Save button.
-#[component]
-pub fn SaveStatus(
-    status: RwSignal<Option<Result<&'static str, String>>>,
-    dirty: RwSignal<bool>,
-) -> impl IntoView {
-    move || match status.get() {
-        Some(Ok(m)) => view! { <span class="ok small">{m}</span> }.into_any(),
-        Some(Err(e)) => view! { <span class="error small">{e}</span> }.into_any(),
-        None if dirty.get() => view! { <span class="muted small">"Unsaved changes"</span> }.into_any(),
-        None => ().into_any(),
-    }
-}
-
 /// An (i) button that opens a dialog explaining a setting. `text` is plain
 /// text; blank lines separate paragraphs.
 #[component]

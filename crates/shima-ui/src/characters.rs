@@ -1,5 +1,6 @@
 //! The character library: browse, import, create, edit and export.
 
+use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::NavigateOptions;
@@ -8,7 +9,8 @@ use shima_protocol::characters::{CharacterDefaults, CharacterDetail, CharacterFi
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
-use crate::api;
+use crate::api::{self, Versioned};
+use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::chats::{Avatar, by_activity, character_avatar, chat_list, start_chat};
 use crate::lorebooks::LorebookPicker;
 use crate::socket::Socket;
@@ -102,19 +104,40 @@ pub fn CharactersPage() -> impl IntoView {
 #[component]
 pub fn NewCharacterPage() -> impl IntoView {
     let navigate = StoredValue::new(use_navigate());
-    let on_save = Callback::new(move |fields: CharacterFields| {
-        let navigate = navigate.get_value();
-        async move {
-            let c = api::create_character(&fields).await?;
-            navigate(&format!("/characters/{}", c.summary.id), NavigateOptions::default());
-            Ok(())
-        }
-    });
+    let form = FormState::new(&CharacterFields::default());
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let create = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let fields = form.read_untracked();
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::create_character(&fields).await {
+                Ok(c) => {
+                    navigate.get_value()(
+                        &format!("/characters/{}", c.summary.id),
+                        NavigateOptions::default(),
+                    );
+                }
+                Err(e) => {
+                    let _ = busy.try_set(false);
+                    let _ = error.try_set(Some(e));
+                }
+            }
+        });
+    };
     view! {
-        <div class="stack narrow">
-            <PageHeader back="/characters"><h1>"New character"</h1></PageHeader>
-            <CharacterForm fields=CharacterFields::default() on_save save_label="Create" />
-        </div>
+        <form class="stack narrow" on:submit=create>
+            <PageHeader back="/characters">
+                <h1>"New character"</h1>
+                <Actions slot>
+                    <button type="submit" disabled=busy>{move || if busy.get() { "Creating…" } else { "Create" }}</button>
+                </Actions>
+            </PageHeader>
+            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            <CharacterForm form />
+        </form>
     }
 }
 
@@ -131,26 +154,18 @@ pub fn CharacterPage() -> impl IntoView {
 #[component]
 fn CharacterScreen(id: Uuid) -> impl IntoView {
     let socket = expect_context::<Socket>();
-    let detail = LocalResource::new(move || {
+    // Loaded once, for the editor (which saves as it goes, and takes in
+    // changes made elsewhere); the rest of the page follows `live`.
+    let initial = LocalResource::new(move || api::character_versioned(id));
+    let live = LocalResource::new(move || {
         socket.version(Resource::Characters);
         api::character(id)
     });
-    // The page is rebuilt when the character changes, but not for its linked
-    // lorebooks or defaults: those update in place (rebuilding flickers, and
-    // loses state).
-    let shown = Memo::new(move |_| {
-        detail.get().map(|r| {
-            r.map(|d| CharacterDetail { lorebooks: Vec::new(), defaults: CharacterDefaults::default(), ..d })
-        })
-    });
-    let linked =
-        Signal::derive(move || detail.get().and_then(Result::ok).map(|d| d.lorebooks).unwrap_or_default());
-    let defaults =
-        Signal::derive(move || detail.get().and_then(Result::ok).map(|d| d.defaults).unwrap_or_default());
+    let live = Signal::derive(move || live.get().and_then(Result::ok));
     view! {
         <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
-            {move || shown.get().map(|r| match r {
-                Ok(detail) => view! { <CharacterDetailView detail linked defaults /> }.into_any(),
+            {move || initial.get().map(|r| match r {
+                Ok(v) => view! { <CharacterDetailView detail=v.value version=v.version live /> }.into_any(),
                 Err(e) => view! { <p class="error">{e}</p> }.into_any(),
             })}
         </Transition>
@@ -160,15 +175,42 @@ fn CharacterScreen(id: Uuid) -> impl IntoView {
 #[component]
 fn CharacterDetailView(
     detail: CharacterDetail,
-    linked: Signal<Vec<Uuid>>,
-    defaults: Signal<CharacterDefaults>,
+    version: Option<String>,
+    live: Signal<Option<CharacterDetail>>,
 ) -> impl IntoView {
     let socket = expect_context::<Socket>();
-    let s = detail.summary.clone();
-    let id = s.id;
+    let id = detail.summary.id;
+    let form = FormState::new(&detail.fields);
+    let auto = Autosave::new(Spec {
+        label: "the character".into(),
+        resource: Resource::Characters,
+        version,
+        read: Box::new(move || form.read()),
+        write: Box::new(move |f| form.write(&f)),
+        save: Box::new(move |f, version| {
+            async move {
+                api::update_character(id, &f, version.as_deref())
+                    .await
+                    .map(|d| Versioned { value: d.value.fields, version: d.version })
+            }
+            .boxed_local()
+        }),
+        load: Box::new(move || {
+            async move {
+                api::character_versioned(id)
+                    .await
+                    .map(|d| Versioned { value: d.value.fields, version: d.version })
+            }
+            .boxed_local()
+        }),
+    });
+    // The character as it is now (the page's copy until it's loaded again).
+    let first = StoredValue::new(detail);
+    let current = Memo::new(move |_| live.get().unwrap_or_else(|| first.get_value()));
+    let linked = Signal::derive(move || current.with(|d| d.lorebooks.clone()));
+    let defaults = Signal::derive(move || current.with(|d| d.defaults));
     let error = RwSignal::new(None::<String>);
     let navigate = StoredValue::new(use_navigate());
-    let editing = RwSignal::new(false);
     let chats = LocalResource::new(move || {
         socket.version(Resource::Chats);
         api::list_chats()
@@ -193,12 +235,6 @@ fn CharacterDetailView(
             }
         });
     };
-    let on_save = Callback::new(move |fields: CharacterFields| async move {
-        api::update_character(id, &fields).await?;
-        editing.set(false);
-        Ok(())
-    });
-    let title = s.name.clone();
     let set_linked = move |ids: Vec<Uuid>| {
         spawn_local(async move {
             if let Err(e) = api::set_character_lorebooks(id, &ids).await {
@@ -215,45 +251,49 @@ fn CharacterDetailView(
             }
         });
     };
-    let embedded = match detail.lorebook_entries {
+    let entries = move || current.with(|d| d.lorebook_entries);
+    let embedded = move || match entries() {
         0 => "This card has no lorebook of its own.".to_owned(),
         1 => "The card's own lorebook has 1 entry.".to_owned(),
         n => format!("The card's own lorebook has {n} entries."),
     };
-    let avatar = character_avatar(&s);
-    let f = detail.fields.clone();
-    let greetings = 1 + f.alternate_greetings.len();
-    let extras = [
-        (detail.lorebook_entries > 0)
-            .then(|| format!("lorebook with {}", plural(detail.lorebook_entries, "entry"))),
-        (detail.asset_count > 0).then(|| format!("{} assets", detail.asset_count)),
-        (!f.creator.is_empty()).then(|| format!("by {}", f.creator)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ");
+    let name = move || current.with(|d| d.summary.name.clone());
+    let avatar = move || current.with(|d| character_avatar(&d.summary));
+    let extras = move || {
+        current.with(|d| {
+            let f = &d.fields;
+            [
+                (d.lorebook_entries > 0)
+                    .then(|| format!("lorebook with {}", plural(d.lorebook_entries, "entry"))),
+                (d.asset_count > 0).then(|| format!("{} assets", d.asset_count)),
+                (!f.creator.is_empty()).then(|| format!("by {}", f.creator)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+        })
+    };
+    let greetings = move || current.with(|d| 1 + d.fields.alternate_greetings.len());
+    let updated = move || current.with(|d| d.summary.updated_at);
 
     view! {
         <div class="stack narrow">
-            <PageHeader back="/characters"><h1>{title}</h1></PageHeader>
+            <PageHeader back="/characters">
+                <h1>{name}</h1>
+                <Actions slot><AutosaveBar auto /></Actions>
+            </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
             <section class="card character-head">
                 <label class="avatar-upload" title="Change picture">
-                    <Avatar name=s.name.clone() url=avatar />
+                    {move || view! { <Avatar name=name() url=avatar() /> }}
                     <input type="file" accept="image/*" hidden on:change=upload_avatar />
                 </label>
                 <div class="stack grow">
                     <span class="muted small">{extras}</span>
-                    <span class="muted small">{move || format!("{} · updated {}", plural(greetings, "greeting"), ago(s.updated_at))}</span>
+                    <span class="muted small">{move || format!("{} · updated {}", plural(greetings(), "greeting"), ago(updated()))}</span>
                     <div class="row wrap">
-                        <button on:click={
-                            let name = s.name.clone();
-                            move |_| start_chat(navigate.get_value(), id, &name, error)
-                        }>"Start chat"</button>
-                        <button class="secondary" on:click=move |_| editing.update(|e| *e = !*e)>
-                            {move || if editing.get() { "Close editor" } else { "Edit" }}
-                        </button>
+                        <button on:click=move |_| start_chat(navigate.get_value(), id, &name(), error)>"Start chat"</button>
                         <details class="menu">
                             <summary class="button secondary">"Export"</summary>
                             <div class="menu-items">
@@ -267,25 +307,13 @@ fn CharacterDetailView(
                     </div>
                 </div>
             </section>
-            {move || if editing.get() {
-                view! { <CharacterForm fields=detail.fields.clone() on_save save_label="Save" /> }.into_any()
-            } else {
-                view! {
-                    {(!f.creator_notes.trim().is_empty()).then(|| view! {
-                        <section class="card"><h2>"Creator's notes"</h2><div class="text" inner_html=crate::markdown::to_html(&f.creator_notes)></div></section>
-                    })}
-                    {(!f.description.trim().is_empty()).then(|| view! {
-                        <section class="card"><h2>"Description"</h2><p class="prewrap">{f.description.clone()}</p></section>
-                    })}
-                }
-                .into_any()
-            }}
+            <CharacterForm form />
             <section class="card stack">
                 <h2>"Lorebooks"</h2>
                 <div class="row wrap">
                     <span class="grow">{embedded}</span>
                     <a class="button secondary" href=format!("/characters/{id}/lorebook")>
-                        {if detail.lorebook_entries > 0 { "Edit" } else { "Create one" }}
+                        {move || if entries() > 0 { "Edit" } else { "Create one" }}
                     </a>
                 </div>
                 <p class="hint">"Standalone lorebooks used in every chat with this character:"</p>
@@ -433,80 +461,131 @@ fn ChatDefaults(
     }
 }
 
-/// The card's text fields. `on_save` returns an error to show, if any.
-#[component]
-fn CharacterForm<F>(
-    fields: CharacterFields,
-    on_save: Callback<CharacterFields, F>,
-    save_label: &'static str,
-) -> impl IntoView
-where
-    F: Future<Output = Result<(), String>> + 'static,
-{
-    let name = RwSignal::new(fields.name.clone());
-    let nickname = RwSignal::new(fields.nickname.clone());
-    let description = RwSignal::new(fields.description.clone());
-    let personality = RwSignal::new(fields.personality.clone());
-    let scenario = RwSignal::new(fields.scenario.clone());
-    // The first message and the alternate greetings, as one list: the first
-    // is what new chats open with.
-    let greeting_list = RwSignal::new(
-        (!fields.first_mes.is_empty() || !fields.alternate_greetings.is_empty())
-            .then(|| fields.first_mes.clone())
-            .into_iter()
-            .chain(fields.alternate_greetings.iter().cloned())
-            .collect::<Vec<_>>(),
-    );
-    let mes_example = RwSignal::new(fields.mes_example.clone());
-    let system_prompt = RwSignal::new(fields.system_prompt.clone());
-    let post_history = RwSignal::new(fields.post_history_instructions.clone());
-    let creator_notes = RwSignal::new(fields.creator_notes.clone());
-    let creator = RwSignal::new(fields.creator.clone());
-    let version = RwSignal::new(fields.character_version.clone());
-    let tags = RwSignal::new(fields.tags.join(", "));
-    let error = RwSignal::new(None::<String>);
-    let busy = RwSignal::new(false);
+/// The card's text fields as the form edits them.
+#[derive(Clone, Copy)]
+struct FormState {
+    name: RwSignal<String>,
+    nickname: RwSignal<String>,
+    description: RwSignal<String>,
+    personality: RwSignal<String>,
+    scenario: RwSignal<String>,
+    /// The first message and the alternate greetings, as one list: the
+    /// first is what new chats open with.
+    greetings: RwSignal<Vec<String>>,
+    mes_example: RwSignal<String>,
+    system_prompt: RwSignal<String>,
+    post_history: RwSignal<String>,
+    creator_notes: RwSignal<String>,
+    creator: RwSignal<String>,
+    version: RwSignal<String>,
+    /// As typed: comma-separated.
+    tags: RwSignal<String>,
+}
 
-    let submit = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        let mut greetings = greeting_list
-            .get_untracked()
-            .into_iter()
-            .filter(|g| !g.trim().is_empty())
-            .collect::<Vec<_>>()
-            .into_iter();
-        let fields = CharacterFields {
-            name: name.get_untracked(),
-            nickname: nickname.get_untracked(),
-            description: description.get_untracked(),
-            personality: personality.get_untracked(),
-            scenario: scenario.get_untracked(),
+fn greeting_list(f: &CharacterFields) -> Vec<String> {
+    (!f.first_mes.is_empty() || !f.alternate_greetings.is_empty())
+        .then(|| f.first_mes.clone())
+        .into_iter()
+        .chain(f.alternate_greetings.iter().cloned())
+        .collect()
+}
+
+fn parse_tags(text: &str) -> Vec<String> {
+    text.split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect()
+}
+
+impl FormState {
+    fn new(f: &CharacterFields) -> Self {
+        Self {
+            name: RwSignal::new(f.name.clone()),
+            nickname: RwSignal::new(f.nickname.clone()),
+            description: RwSignal::new(f.description.clone()),
+            personality: RwSignal::new(f.personality.clone()),
+            scenario: RwSignal::new(f.scenario.clone()),
+            greetings: RwSignal::new(greeting_list(f)),
+            mes_example: RwSignal::new(f.mes_example.clone()),
+            system_prompt: RwSignal::new(f.system_prompt.clone()),
+            post_history: RwSignal::new(f.post_history_instructions.clone()),
+            creator_notes: RwSignal::new(f.creator_notes.clone()),
+            creator: RwSignal::new(f.creator.clone()),
+            version: RwSignal::new(f.character_version.clone()),
+            tags: RwSignal::new(f.tags.join(", ")),
+        }
+    }
+
+    /// The fields as typed (a tracked read). Empty greetings are kept: the
+    /// server leaves them out, and the form keeps showing them.
+    fn read(self) -> CharacterFields {
+        let mut greetings = self.greetings.get().into_iter();
+        CharacterFields {
+            name: self.name.get(),
+            nickname: self.nickname.get(),
+            description: self.description.get(),
+            personality: self.personality.get(),
+            scenario: self.scenario.get(),
             first_mes: greetings.next().unwrap_or_default(),
             alternate_greetings: greetings.collect(),
-            mes_example: mes_example.get_untracked(),
-            system_prompt: system_prompt.get_untracked(),
-            post_history_instructions: post_history.get_untracked(),
-            creator_notes: creator_notes.get_untracked(),
-            creator: creator.get_untracked(),
-            character_version: version.get_untracked(),
-            tags: tags
-                .get_untracked()
-                .split(',')
-                .map(|t| t.trim().to_owned())
-                .filter(|t| !t.is_empty())
-                .collect(),
-        };
-        busy.set(true);
-        error.set(None);
-        let saving = on_save.run(fields);
-        spawn_local(async move {
-            let result = saving.await;
-            let _ = busy.try_set(false);
-            if let Err(e) = result {
-                let _ = error.try_set(Some(e));
+            mes_example: self.mes_example.get(),
+            system_prompt: self.system_prompt.get(),
+            post_history_instructions: self.post_history.get(),
+            creator_notes: self.creator_notes.get(),
+            creator: self.creator.get(),
+            character_version: self.version.get(),
+            tags: parse_tags(&self.tags.get()),
+        }
+    }
+
+    fn read_untracked(self) -> CharacterFields {
+        untrack(|| self.read())
+    }
+
+    /// Show `f`, changing only what differs (so a field being typed in
+    /// isn't touched by a change elsewhere).
+    fn write(self, f: &CharacterFields) {
+        let set = |signal: RwSignal<String>, value: &String| {
+            if signal.try_with_untracked(|v| v != value).unwrap_or(false) {
+                let _ = signal.try_set(value.clone());
             }
-        });
-    };
+        };
+        set(self.name, &f.name);
+        set(self.nickname, &f.nickname);
+        set(self.description, &f.description);
+        set(self.personality, &f.personality);
+        set(self.scenario, &f.scenario);
+        let list = greeting_list(f);
+        if self.greetings.try_with_untracked(|g| *g != list).unwrap_or(false) {
+            let _ = self.greetings.try_set(list);
+        }
+        set(self.mes_example, &f.mes_example);
+        set(self.system_prompt, &f.system_prompt);
+        set(self.post_history, &f.post_history_instructions);
+        set(self.creator_notes, &f.creator_notes);
+        set(self.creator, &f.creator);
+        set(self.version, &f.character_version);
+        if self.tags.try_with_untracked(|t| parse_tags(t) != f.tags).unwrap_or(false) {
+            let _ = self.tags.try_set(f.tags.join(", "));
+        }
+    }
+}
+
+/// The card's text fields.
+#[component]
+fn CharacterForm(form: FormState) -> impl IntoView {
+    let FormState {
+        name,
+        nickname,
+        description,
+        personality,
+        scenario,
+        greetings: greeting_list,
+        mes_example,
+        system_prompt,
+        post_history,
+        creator_notes,
+        creator,
+        version,
+        tags,
+    } = form;
 
     let area = |label: &'static str, hint: &'static str, value: RwSignal<String>, rows: u32| {
         view! {
@@ -560,7 +639,7 @@ where
     };
 
     view! {
-        <form class="card stack" on:submit=submit>
+        <div class="card stack">
             <div class="fields two">
                 <Field label="Name"><input bind:value=name required /></Field>
                 <Field label="Nickname" hint="Used for {{char}} instead of the name, if set.">
@@ -587,10 +666,6 @@ where
                 <Field label="Version"><input bind:value=version /></Field>
                 <Field label="Tags" hint="Separated by commas."><input bind:value=tags /></Field>
             </div>
-            <div class="row">
-                <button type="submit" disabled=busy>{move || if busy.get() { "Saving…" } else { save_label }}</button>
-            </div>
-            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
-        </form>
+        </div>
     }
 }

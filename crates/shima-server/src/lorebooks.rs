@@ -51,6 +51,7 @@ fn summary(id: Uuid, e: &Entry) -> LorebookSummary {
 }
 
 fn tidy(mut book: Lorebook) -> Lorebook {
+    book.give_entries_ids();
     book.name = book.name.map(|n| n.trim().chars().take(120).collect()).filter(|n: &String| !n.is_empty());
     for entry in &mut book.entries {
         entry.keys.retain(|k| !k.trim().is_empty());
@@ -88,7 +89,8 @@ impl LorebookStore {
                 .context("reading")
                 .and_then(|b| parse_lorebook_file(&b).context("parsing"));
             match parsed {
-                Ok(book) => {
+                Ok(mut book) => {
+                    book.give_entries_ids();
                     books.insert(id, Entry { book: Arc::new(book), updated_at: modified_ms(&path) });
                 }
                 Err(e) => tracing::warn!("skipping lorebook {}: {e:#}", path.display()),

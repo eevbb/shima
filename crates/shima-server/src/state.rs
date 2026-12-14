@@ -26,6 +26,8 @@ pub struct Inner {
     pub presets: PresetStore,
     pub lorebooks: LorebookStore,
     pub chats: ChatHub,
+    /// Checks and applies saves of versioned things one at a time.
+    pub edits: crate::versions::EditLock,
     /// Shared HTTP client for provider requests (connection pooling).
     pub http: shima_providers::reqwest::Client,
     /// Tells every WebSocket when a list (characters, chats...) changed.

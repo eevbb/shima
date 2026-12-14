@@ -520,6 +520,13 @@ pub enum ChatCommand {
     },
 }
 
+impl ChatCommand {
+    /// Whether it writes a reply (so settings must be saved first).
+    pub fn generates(&self) -> bool {
+        matches!(self, Self::Send { .. } | Self::Generate | Self::Regenerate | Self::Continue)
+    }
+}
+
 /// Who a message can be said to be from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

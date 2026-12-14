@@ -766,8 +766,7 @@ def check_preset_editor(s, ids):
     f.check(w, page.locator("li.block.custom").count() == before + 1, "Custom block adds one")
     s.shot("preset-added", whole=False)
 
-    page.locator("button", has_text="Save").first.click()
-    page.wait_for_selector("text=Saved.", timeout=5000)
+    wait_saved(page)
     s.page_pass("preset-after", f"/presets/{ids['preset']}")
     names = block_names(page, nested=True)
     f.check(w, "Style guide 2" in names, "the new order was saved")
@@ -848,8 +847,7 @@ def check_personas(s, ids):
     new = page.locator(".persona.open")
     new.locator("label", has_text="Name").locator("input").fill("Vex")
     new.locator("label", has_text="Description").locator("textarea").fill("A thief.")
-    page.locator("button", has_text="Save").first.click()
-    page.wait_for_selector("text=Saved.", timeout=5000)
+    wait_saved(page)
     f.check(w, page.locator(".persona").count() == 3, "a new persona can be added")
     f.check(w, page.locator(".persona-row", has_text="Vex").locator("text=A thief.").count() == 1, "its line shows the description")
     preset = page.locator("button.choose-button[aria-label=Preset]").inner_text().strip()
@@ -1215,6 +1213,122 @@ def check_lore_panel(s, ids):
     s.no_errors("lore panel")
 
 
+def wait_saved(page):
+    """Wait for every open editor to have saved (autosave.rs)."""
+    page.wait_for_timeout(100)  # the editor notices a change on the next tick
+    page.wait_for_function(
+        "[...document.querySelectorAll('.autosave-state')].every(e => e.innerText.trim() === 'Saved')", timeout=8000)
+
+
+def go(page, path):
+    """Move within the app (no reload), as a link click does."""
+    page.evaluate("""path => {
+        const a = Object.assign(document.createElement('a'), {href: path});
+        document.body.append(a); a.click(); a.remove();
+    }""", path)
+
+
+def mock_last():
+    with urllib.request.urlopen(f"http://127.0.0.1:{MOCK_PORT}/last") as r:
+        return r.read().decode()
+
+
+def check_autosave(s, ids):
+    print(f"- {s.name} autosave")
+    page, f, w = s.page, s.failures, s.where("autosave")
+    api = s.context.request
+    preset_url = f"/api/presets/{ids['preset']}"
+    original = api.get(preset_url).json()
+    # The server refuses a save edited from an old version, sending the current one.
+    stale = api.put(preset_url, data={**original, "name": "Stale"}, headers={"if-match": '"0000000000000000"'})
+    f.check(w, stale.status == 409 and stale.json()["name"] == original["name"] and stale.headers.get("etag"),
+            f"a save of an old version is refused with the current one ({stale.status})")
+    s.goto(f"/presets/{ids['preset']}")
+    f.check(w, page.locator(".page-head button", has_text="Save").count() == 0, "editors have no Save button")
+    revert = page.locator(".autosave button", has_text="Revert")
+    f.check(w, revert.is_disabled() and "when opened" in revert.inner_text(), f"Revert starts disabled ({revert.inner_text()!r})")
+
+    # Revert goes back to when the editor opened; Checkpoint moves that.
+    name = page.locator("input[aria-label='Preset name']")
+    name.fill("Renamed once")
+    wait_saved(page)
+    f.check(w, api.get(preset_url).json()["name"] == "Renamed once", "a change saves by itself")
+    f.check(w, revert.is_enabled() and "name" in (revert.get_attribute("title") or ""),
+            f"Revert says what it undoes ({revert.get_attribute('title')!r})")
+    revert.click()
+    wait_saved(page)
+    f.check(w, api.get(preset_url).json()["name"] == original["name"] and name.input_value() == original["name"],
+            "Revert goes back to when the editor opened")
+    name.fill("Checkpointed")
+    wait_saved(page)
+    page.locator(".autosave button", has_text="Checkpoint").click()
+    f.check(w, "checkpoint" in revert.inner_text() and revert.is_disabled(), f"Checkpoint moves Revert's point ({revert.inner_text()!r})")
+    name.fill("After the checkpoint")
+    wait_saved(page)
+    revert.click()
+    wait_saved(page)
+    f.check(w, api.get(preset_url).json()["name"] == "Checkpointed", "Revert goes back to the checkpoint, not the opening")
+    name.fill(original["name"])
+    wait_saved(page)
+
+    # A reply right after a change uses it: the reply waits for the save.
+    mark = f"ZEBRA-{s.name}"
+    block = page.locator("li[data-row='b:00000000-0000-0000-0000-0000000000a1']")  # "Style guide"
+    block.locator(".block-name").click()
+    area = block.locator("textarea").first
+    area.fill(f"Write vividly. {mark}")
+    go(page, f"/chat/{ids['chat']}")  # at once, before the save's wait is over
+    page.wait_for_selector(".composer textarea")
+    page.locator(".composer textarea").fill("Hello")
+    page.locator(".composer button[type=submit]").click()
+    page.wait_for_selector(".composer button.danger", timeout=8000)
+    f.check(w, mark in mock_last(), "a reply sent right after an edit is written from the edit")
+    page.locator(".composer button.danger").click()
+    page.wait_for_selector(".composer button[type=submit]", timeout=8000)
+
+    # A change that can't be saved stops the reply, saying why.
+    page.route("**/api/presets/*", lambda route: route.fulfill(status=500, body='{"error":"disk full"}')
+               if route.request.method == "PUT" else route.continue_())
+    go(page, f"/presets/{ids['preset']}")
+    page.wait_for_selector("input[aria-label='Preset name']")
+    page.locator("input[aria-label='Preset name']").fill("Won't save")
+    page.wait_for_selector(".autosave .error", timeout=5000)
+    f.check(w, "disk full" in page.locator(".autosave .error").inner_text() and
+            page.locator(".autosave button", has_text="Retry").count() == 1, "a failed save says so, with Retry")
+    go(page, f"/chat/{ids['chat']}")
+    page.wait_for_selector(".composer textarea")
+    count = page.locator("article.msg").count()
+    page.locator(".composer textarea").fill("Again")
+    page.locator(".composer button[type=submit]").click()
+    page.wait_for_selector(".composer-wrap .error", timeout=8000)
+    err = page.locator(".composer-wrap .error").inner_text()
+    f.check(w, "Couldn't save the preset" in err and "wasn't started" in err, f"the reply isn't started ({err[:90]!r})")
+    f.check(w, page.locator("article.msg").count() == count, "and nothing was added to the chat")
+    page.unroute("**/api/presets/*")
+    f.check(w, api.get(preset_url).json()["name"] == original["name"], "the failed change isn't on the server")
+
+    # Two tabs editing different fields of one character: both are kept,
+    # and each tab shows the other's change.
+    other = s.context.new_page()
+    s.goto(f"/characters/{ids['aki']}")
+    other.goto(f"/characters/{ids['aki']}")
+    other.wait_for_selector(".page-head")
+    field = lambda pg, label: pg.locator("label", has=pg.locator(".field-label", has_text=label)).locator("textarea").first
+    before = api.get(f"/api/characters/{ids['aki']}").json()["fields"]
+    field(page, "Personality").fill("Tab one's personality.")
+    field(other, "Scenario").fill("Tab two's scenario.")
+    wait_saved(page)
+    wait_saved(other)
+    page.wait_for_timeout(800)
+    now = api.get(f"/api/characters/{ids['aki']}").json()["fields"]
+    f.check(w, now["personality"] == "Tab one's personality." and now["scenario"] == "Tab two's scenario.",
+            f"edits of different fields in two tabs are both kept ({now['personality'][:20]!r}, {now['scenario'][:20]!r})")
+    f.check(w, field(page, "Scenario").input_value() == "Tab two's scenario.", "a tab shows the other tab's change")
+    other.close()
+    api.put(f"/api/characters/{ids['aki']}", data=before)
+    s.no_errors("autosave")
+
+
 def avatar_shapes(page):
     """Each shown picture's width / height and corner radius."""
     return page.evaluate("""[...document.querySelectorAll('.avatar')].filter(a => a.offsetWidth > 0).map(a => {
@@ -1305,7 +1419,6 @@ def check_character_page(s, ids):
     page.wait_for_timeout(400)
     f.check(w, s.context.request.get(f"/api/characters/{ids['aki']}").json().get("persona_id") is None, "and it can be cleared")
     # The first message and the alternates are one list, in order.
-    page.locator("button", has_text="Edit").first.click()
     f.check(w, page.locator(".field-label", has_text="First message").count() == 0, "no separate first message field")
     rows = page.locator("[role=group][aria-label=Greetings] .row.top")
     first = rows.nth(0).locator("textarea").input_value()
@@ -1317,8 +1430,7 @@ def check_character_page(s, ids):
     order = [rows.nth(i).locator("textarea").input_value() for i in range(2)]
     f.check(w, order == ["Second", first], f"greetings move up ({[o[:12] for o in order]})")
     s.shot("character-greetings", whole=False)
-    page.locator("button[type=submit]", has_text="Save").click()
-    page.wait_for_timeout(500)
+    wait_saved(page)
     saved = s.context.request.get(f"/api/characters/{ids['aki']}").json()["fields"]
     f.check(w, saved["first_mes"] == "Second" and saved["alternate_greetings"] == [first],
             f"the first one saves as the first message ({saved['first_mes'][:12]!r}, {len(saved['alternate_greetings'])} others)")
@@ -1367,7 +1479,7 @@ def run_viewport(browser, name, opts, out, failures, ids, only):
     ]
     checks = [check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
               check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
-              check_character_page, check_importers, check_library]
+              check_character_page, check_importers, check_library, check_autosave]
     for label, path, prep in pages:
         if only and only not in label:
             continue

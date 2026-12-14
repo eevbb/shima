@@ -822,7 +822,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
 
     // Send asks for a reply; post only adds your message (even an empty one).
     let send_as = move |reply: bool| {
-        if generating() {
+        if generating() || ctx.socket.saves.flushing.get_untracked() {
             return;
         }
         let message = text.get_untracked();
@@ -909,7 +909,14 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                 {move || if generating() {
                     view! { <button type="button" class="danger" on:click=move |_| ctx.run(ChatCommand::Abort)>"Stop"</button> }.into_any()
                 } else {
-                    view! { <button type="submit">"Send"</button> }.into_any()
+                    // Replies wait for open editors to save (see `autosave`).
+                    let saving = ctx.socket.saves.flushing;
+                    view! {
+                        <button type="submit" disabled=saving>
+                            {move || if saving.get() { "Saving changes…" } else { "Send" }}
+                        </button>
+                    }
+                    .into_any()
                 }}
             </form>
             </div>

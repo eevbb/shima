@@ -1,6 +1,7 @@
 //! Lorebooks: the standalone library, and one editor for both standalone
 //! books and a character's embedded book.
 
+use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::NavigateOptions;
@@ -11,10 +12,11 @@ use shima_protocol::lorebooks::LorebookSummary;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
-use crate::api;
+use crate::api::{self, SaveError, Versioned};
+use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::socket::Socket;
 use crate::ui::{
-    Actions, Field, Ic, Icon, Lead, NumberField, PageHeader, ParsedInput, Pick, SaveStatus, SearchList, num,
+    Actions, Field, Ic, Icon, Lead, NumberField, PageHeader, ParsedInput, Pick, SearchList, num,
 };
 use crate::util::{chosen_file, confirm, plural};
 
@@ -129,13 +131,13 @@ pub fn LorebookPage() -> impl IntoView {
     let id = id_param();
     move || match id.get() {
         Some(id) => {
-            // Loaded once: the editor keeps its own working copy until saved.
+            // Loaded once: the editor keeps its own copy, saved as it changes.
             let book = LocalResource::new(move || api::lorebook(id));
             view! {
                 <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                     {move || book.get().map(|r| match r {
                         Ok(b) => view! {
-                            <LorebookEditor initial=b target=Target::Standalone(id) back="/lorebooks".to_owned() title=None />
+                            <LorebookEditor initial=b.value version=b.version target=Target::Standalone(id) back="/lorebooks".to_owned() title=None />
                         }.into_any(),
                         Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                     })}
@@ -162,7 +164,8 @@ pub fn CharacterLorebookPage() -> impl IntoView {
                     {move || loaded.get().map(|r| match r {
                         Ok((name, book)) => view! {
                             <LorebookEditor
-                                initial=book.unwrap_or_default()
+                                initial=book.value.unwrap_or_default()
+                                version=book.version
                                 target=Target::Character(id)
                                 back=format!("/characters/{id}")
                                 title=Some(format!("{name}'s lorebook"))
@@ -213,24 +216,24 @@ fn entry_title(e: &LorebookEntry) -> String {
 type EditEntry = fn(&mut LorebookEntry);
 
 #[component]
-fn LorebookEditor(initial: Lorebook, target: Target, back: String, title: Option<String>) -> impl IntoView {
+fn LorebookEditor(
+    initial: Lorebook,
+    version: Option<String>,
+    target: Target,
+    back: String,
+    title: Option<String>,
+) -> impl IntoView {
     let mut initial = initial;
     let initial_entries = std::mem::take(&mut initial.entries);
     let next_key = StoredValue::new(u32::try_from(initial_entries.len()).unwrap_or(u32::MAX));
     let entries =
         RwSignal::new(initial_entries.into_iter().zip(0..).map(|(e, i)| (i, e)).collect::<Vec<_>>());
     let meta = RwSignal::new(initial.clone());
-    let dirty = RwSignal::new(false);
-    let status = RwSignal::new(None::<Result<&'static str, String>>);
+    let error = RwSignal::new(None::<String>);
     let filter = RwSignal::new(String::new());
     let open_entry = RwSignal::new(None::<u32>);
-    let touched = move || {
-        dirty.set(true);
-        status.set(None);
-    };
     let edit_meta = move |f: &dyn Fn(&mut Lorebook)| {
         meta.update(|m| f(m));
-        touched();
     };
     let edit_entry = move |key: u32, f: &dyn Fn(&mut LorebookEntry)| {
         entries.update(|es| {
@@ -238,50 +241,109 @@ fn LorebookEditor(initial: Lorebook, target: Target, back: String, title: Option
                 f(e);
             }
         });
-        touched();
     };
 
     let navigate = StoredValue::new(use_navigate());
     let back = StoredValue::new(back);
-    let save = move |_| {
-        let mut book = meta.get_untracked();
-        book.entries = entries.get_untracked().into_iter().map(|(_, e)| e).collect();
-        spawn_local(async move {
-            let result = match target {
-                Target::Standalone(id) => api::update_lorebook(id, &book).await.map(drop),
-                Target::Character(id) => api::set_character_lorebook(id, Some(&book)).await.map(drop),
-            };
-            match result {
-                Ok(()) => {
-                    dirty.set(false);
-                    status.set(Some(Ok("Saved.")));
-                }
-                Err(e) => status.set(Some(Err(e))),
-            }
+    // The book as one value, for saving; merged changes are split back into
+    // the rows, each entry keeping its row (by its id).
+    let read = move || {
+        let mut book = meta.get();
+        book.entries = entries.get().into_iter().map(|(_, e)| e).collect();
+        book
+    };
+    let write = move |mut book: Lorebook| {
+        let list = std::mem::take(&mut book.entries);
+        let _ = meta.try_set(book);
+        let _ = entries.try_update(|es| {
+            let keys: Vec<_> = es.iter().map(|(k, e)| (e.id.clone(), *k)).collect();
+            *es = list
+                .into_iter()
+                .map(|e| {
+                    let key = keys.iter().find(|(id, _)| id.is_some() && *id == e.id).map_or_else(
+                        || {
+                            let k = next_key.get_value();
+                            next_key.set_value(k + 1);
+                            k
+                        },
+                        |(_, k)| *k,
+                    );
+                    (key, e)
+                })
+                .collect();
         });
     };
+    let auto = Autosave::new(Spec {
+        label: match target {
+            Target::Standalone(_) => "the lorebook".into(),
+            Target::Character(_) => "the character's lorebook".into(),
+        },
+        resource: match target {
+            Target::Standalone(_) => Resource::Lorebooks,
+            Target::Character(_) => Resource::Characters,
+        },
+        version,
+        read: Box::new(read),
+        write: Box::new(write),
+        save: Box::new(move |book, version| {
+            async move {
+                match target {
+                    Target::Standalone(id) => api::update_lorebook(id, &book, version.as_deref()).await,
+                    Target::Character(id) => api::set_character_lorebook(id, Some(&book), version.as_deref())
+                        .await
+                        .map(|v| Versioned { value: v.value.unwrap_or_default(), version: v.version })
+                        .map_err(|e| match e {
+                            SaveError::Conflict(v) => SaveError::Conflict(Box::new(Versioned {
+                                value: v.value.unwrap_or_default(),
+                                version: v.version,
+                            })),
+                            SaveError::Failed(e) => SaveError::Failed(e),
+                        }),
+                }
+            }
+            .boxed_local()
+        }),
+        load: Box::new(move || {
+            async move {
+                match target {
+                    Target::Standalone(id) => api::lorebook(id).await,
+                    Target::Character(id) => api::character_lorebook(id)
+                        .await
+                        .map(|v| Versioned { value: v.value.unwrap_or_default(), version: v.version }),
+                }
+            }
+            .boxed_local()
+        }),
+    });
     let remove_embedded = move |_| {
         let Target::Character(id) = target else { return };
         if confirm("Remove this character's lorebook? Its entries will be lost.") {
             spawn_local(async move {
-                match api::set_character_lorebook(id, None).await {
+                match api::set_character_lorebook(id, None, None).await {
                     Ok(_) => navigate.get_value()(&back.get_value(), NavigateOptions::default()),
-                    Err(e) => status.set(Some(Err(e))),
+                    Err(SaveError::Failed(e)) => error.set(Some(e)),
+                    Err(SaveError::Conflict(_)) => {}
                 }
             });
         }
+    };
+    // A new entry's id: after the largest numeric one, so changes to it
+    // can be told apart from changes to the others when merging.
+    let new_entry_id = move || {
+        let max = entries.with_untracked(|es| es.iter().filter_map(|(_, e)| e.id.as_ref()?.as_i64()).max());
+        Some(serde_json::Value::from(max.unwrap_or(0).max(0) + 1))
     };
     let add_entry = move |_| {
         let key = next_key.get_value();
         next_key.set_value(key + 1);
         let order =
             entries.with_untracked(|es| es.iter().map(|(_, e)| e.insertion_order).max().unwrap_or(90) + 10);
+        let id = new_entry_id();
         entries.update(|es| {
-            es.push((key, LorebookEntry { insertion_order: order, ..LorebookEntry::default() }));
+            es.push((key, LorebookEntry { id, insertion_order: order, ..LorebookEntry::default() }));
         });
         filter.set(String::new());
         open_entry.set(Some(key));
-        touched();
     };
     let duplicate = move |key: u32| {
         let new_key = next_key.get_value();
@@ -289,18 +351,20 @@ fn LorebookEditor(initial: Lorebook, target: Target, back: String, title: Option
         entries.update(|es| {
             if let Some(i) = es.iter().position(|(k, _)| *k == key) {
                 let mut copy = es[i].1.clone();
-                copy.id = None;
+                copy.id = es
+                    .iter()
+                    .filter_map(|(_, e)| e.id.as_ref()?.as_i64())
+                    .max()
+                    .map(|m| (m.max(0) + 1).into());
                 copy.name = Some(format!("{} (copy)", entry_title(&copy)));
                 es.insert(i + 1, (new_key, copy));
             }
         });
         open_entry.set(Some(new_key));
-        touched();
     };
     let remove = move |key: u32| {
         if confirm("Delete this entry?") {
             entries.update(|es| es.retain(|(k, _)| *k != key));
-            touched();
         }
     };
 
@@ -354,10 +418,10 @@ fn LorebookEditor(initial: Lorebook, target: Target, back: String, title: Option
                     }.into_any(),
                 }}
                 <Actions slot>
-                    <SaveStatus status dirty />
-                    <button on:click=save disabled=move || !dirty.get()>"Save"</button>
+                    <AutosaveBar auto />
                 </Actions>
             </PageHeader>
+            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
 
             <section class="card stack">
                 <Field label="Description">

@@ -243,7 +243,10 @@ impl CharacterStore {
     /// Replace the embedded lorebook (`None` removes it).
     pub async fn set_lorebook(&self, id: CharacterId, book: Option<Lorebook>) -> Result<(), CharacterError> {
         self.modify(id, |card, _| {
-            card.data.character_book = book;
+            card.data.character_book = book.map(|mut b| {
+                b.give_entries_ids();
+                b
+            });
             Ok(())
         })
         .await
@@ -293,6 +296,10 @@ impl CharacterStore {
         avatar: Option<&[u8]>,
         original: Option<(&[u8], String)>,
     ) -> anyhow::Result<CharacterId> {
+        let mut card = card;
+        if let Some(book) = &mut card.data.character_book {
+            book.give_entries_ids();
+        }
         let id = Uuid::new_v4();
         let dir = self.path(id);
         let now = now_ms();
@@ -438,7 +445,10 @@ fn charx_contents(
 fn load_entry(dir: &Path) -> anyhow::Result<Entry> {
     let card_json = std::fs::read(dir.join("card.json")).context("reading card.json")?;
     let value = serde_json::from_slice(&card_json).context("parsing card.json")?;
-    let (card, _) = card::from_value(value).context("reading card.json")?;
+    let (mut card, _) = card::from_value(value).context("reading card.json")?;
+    if let Some(book) = &mut card.data.character_book {
+        book.give_entries_ids();
+    }
     let meta: Meta =
         serde_json::from_slice(&std::fs::read(dir.join("meta.json")).context("reading meta.json")?)
             .context("parsing meta.json")?;

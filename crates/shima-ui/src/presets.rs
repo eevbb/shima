@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::NavigateOptions;
@@ -12,19 +13,19 @@ use leptos_router::hooks::{use_navigate, use_params_map};
 use shima_protocol::Role;
 use shima_protocol::connections::{ProviderKind, SamplingParam};
 use shima_protocol::presets::{BlockKind, Preset, PromptBlock};
-use shima_protocol::settings::UserSettings;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
 use crate::api;
+use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::block_order::{self, Layout, Row, Slot, is_history};
 use crate::chats::{chat_avatar, chat_list};
 use crate::inspector::PromptInspector;
 use crate::socket::Socket;
 use crate::ui::{
-    Actions, Choose, Field, FieldLabel, Hint, Ic, Icon, Lead, NumberField, PageHeader, Pick, SaveStatus,
-    Stepper, num, rich,
+    Actions, Choose, Field, FieldLabel, Hint, Ic, Icon, Lead, NumberField, PageHeader, Pick, Stepper, num,
+    rich,
 };
 use crate::util::{chosen_file, confirm, new_id, plural};
 use shima_core::prompt::estimate_tokens;
@@ -63,9 +64,8 @@ pub fn PresetsPage() -> impl IntoView {
         });
     };
     let use_preset = move |id: Uuid| {
-        let current = settings.get_untracked().and_then(Result::ok).unwrap_or_default();
         spawn_local(async move {
-            if let Err(e) = api::save_settings(&UserSettings { preset_id: Some(id), ..current }).await {
+            if let Err(e) = api::update_settings(|s| s.preset_id = Some(id)).await {
                 error.set(Some(e));
             }
         });
@@ -157,12 +157,13 @@ pub fn PresetPage() -> impl IntoView {
     let id = Memo::new(move |_| params.read().get("id").and_then(|s| Uuid::parse_str(&s).ok()));
     move || match id.get() {
         Some(id) => {
-            // Loaded once: the editor keeps its own working copy until saved.
+            // Loaded once: the editor keeps its own copy, saved as it changes
+            // (and changes made elsewhere are merged into it).
             let preset = LocalResource::new(move || api::preset(id));
             view! {
                 <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                     {move || preset.get().map(|r| match r {
-                        Ok(p) => view! { <PresetEditor initial=p /> }.into_any(),
+                        Ok(p) => view! { <PresetEditor initial=p.value version=p.version /> }.into_any(),
                         Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                     })}
                 </Transition>
@@ -213,8 +214,6 @@ struct DragCtx {
 #[derive(Clone, Copy)]
 struct Editor {
     preset: RwSignal<Preset>,
-    dirty: RwSignal<bool>,
-    status: RwSignal<Option<Result<&'static str, String>>>,
     expanded: RwSignal<HashSet<Uuid>>,
     layout: Memo<Layout>,
     chat_items: Memo<Vec<Item>>,
@@ -243,8 +242,6 @@ const DRAG_THRESHOLD: f64 = 5.0;
 impl Editor {
     fn edit(self, f: impl FnOnce(&mut Preset)) {
         self.preset.update(f);
-        self.dirty.set(true);
-        self.status.set(None);
     }
 
     fn edit_block(self, id: Uuid, f: impl FnOnce(&mut PromptBlock)) {
@@ -540,7 +537,7 @@ settings marked \"shared\" are sent to every provider.\n\nIt starts on the provi
 with. The settings are saved in the preset either way: switching connections later keeps them.";
 
 #[component]
-fn PresetEditor(mut initial: Preset) -> impl IntoView {
+fn PresetEditor(mut initial: Preset, version: Option<String>) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let id = initial.id;
     // The chat history has no switch: it's always sent.
@@ -589,8 +586,6 @@ fn PresetEditor(mut initial: Preset) -> impl IntoView {
     });
     let ed = Editor {
         preset,
-        dirty: RwSignal::new(false),
-        status: RwSignal::new(None),
         expanded: RwSignal::new(HashSet::new()),
         layout,
         chat_items,
@@ -623,19 +618,19 @@ fn PresetEditor(mut initial: Preset) -> impl IntoView {
         }
     });
 
-    let save = move |_| {
-        let current = preset.get_untracked();
-        spawn_local(async move {
-            match api::update_preset(id, &current).await {
-                Ok(saved) => {
-                    preset.set(saved);
-                    ed.dirty.set(false);
-                    ed.status.set(Some(Ok("Saved.")));
-                }
-                Err(e) => ed.status.set(Some(Err(e))),
-            }
-        });
-    };
+    let auto = Autosave::new(Spec {
+        label: "the preset".into(),
+        resource: Resource::Presets,
+        version,
+        read: Box::new(move || preset.get()),
+        write: Box::new(move |p| {
+            let _ = preset.try_set(p);
+        }),
+        save: Box::new(move |p, version| {
+            async move { api::update_preset(id, &p, version.as_deref()).await }.boxed_local()
+        }),
+        load: Box::new(move || api::preset(id).boxed_local()),
+    });
 
     let missing_markers = move || {
         preset.with(|p| {
@@ -705,8 +700,7 @@ fn PresetEditor(mut initial: Preset) -> impl IntoView {
                         }
                     />
                     <Actions slot>
-                        <SaveStatus status=ed.status dirty=ed.dirty />
-                        <button on:click=save disabled=move || !ed.dirty.get()>"Save"</button>
+                        <AutosaveBar auto />
                     </Actions>
                 </PageHeader>
 

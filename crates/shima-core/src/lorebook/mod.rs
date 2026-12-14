@@ -104,6 +104,25 @@ impl Default for LorebookEntry {
     }
 }
 
+impl Lorebook {
+    /// Give every entry an id no other entry has (a number after the
+    /// largest numeric id), so edits of one entry can be told apart from
+    /// another's. Entries that have a unique id keep it.
+    pub fn give_entries_ids(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        let mut next =
+            self.entries.iter().filter_map(|e| e.id.as_ref()?.as_i64()).max().unwrap_or(0).max(0) + 1;
+        for entry in &mut self.entries {
+            let unique = entry.id.as_ref().is_some_and(|id| !id.is_null() && seen.insert(id.to_string()));
+            if !unique {
+                entry.id = Some(Value::from(next));
+                seen.insert(next.to_string());
+                next += 1;
+            }
+        }
+    }
+}
+
 impl LorebookEntry {
     /// Split the content into its leading `@@decorators` and the text itself.
     pub fn parsed_content(&self) -> ParsedContent<'_> {
@@ -151,6 +170,18 @@ pub fn to_lorebook_file(book: &Lorebook) -> Vec<u8> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn entries_get_unique_ids() {
+        let entry = |id: Option<Value>| LorebookEntry { id, ..LorebookEntry::default() };
+        let mut book = Lorebook {
+            entries: vec![entry(Some(json!(4))), entry(None), entry(Some(json!(4))), entry(Some(json!("x")))],
+            ..Lorebook::default()
+        };
+        book.give_entries_ids();
+        let ids: Vec<_> = book.entries.iter().map(|e| e.id.clone().unwrap()).collect();
+        assert_eq!(ids, vec![json!(4), json!(5), json!(6), json!("x")]);
+    }
 
     #[test]
     fn spec_entry_round_trips_exactly() {

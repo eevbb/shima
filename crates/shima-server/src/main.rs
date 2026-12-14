@@ -23,6 +23,7 @@ mod settings;
 mod state;
 mod storage;
 mod users;
+mod versions;
 mod ws;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -136,6 +137,7 @@ async fn serve(
         presets,
         lorebooks,
         chats,
+        edits: versions::EditLock::default(),
         http,
         changes,
         shutdown: shutdown_rx,

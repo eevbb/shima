@@ -9,6 +9,7 @@ pub mod card;
 mod lenient;
 pub mod lorebook;
 pub mod macros;
+pub mod merge;
 pub mod prompt;
 pub mod sillytavern;
 

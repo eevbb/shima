@@ -14,6 +14,7 @@ use crate::auth::AuthUser;
 use crate::characters::image_type;
 use crate::error::{ApiErr, ApiResult};
 use crate::state::AppState;
+use crate::versions::{IfMatch, versioned};
 
 const MAX_AVATAR_BYTES: usize = 16 * 1024 * 1024;
 
@@ -77,16 +78,21 @@ async fn delete_avatar(
     Ok(Json(state.settings.get(user.id).await))
 }
 
-async fn get_settings(AuthUser(user): AuthUser, State(state): State<AppState>) -> Json<UserSettings> {
-    Json(state.settings.get(user.id).await)
+async fn get_settings(AuthUser(user): AuthUser, State(state): State<AppState>) -> Response {
+    versioned(&state.settings.get(user.id).await)
 }
 
 async fn put_settings(
     AuthUser(user): AuthUser,
     State(state): State<AppState>,
+    if_match: IfMatch,
     Json(settings): Json<UserSettings>,
-) -> ApiResult<Json<UserSettings>> {
+) -> ApiResult<Response> {
+    let _edit = state.edits.lock().await;
+    if let Err(conflict) = if_match.check(&state.settings.get(user.id).await) {
+        return Ok(conflict);
+    }
     let saved = state.settings.set(user.id, settings).await?;
     state.notify(Resource::Settings);
-    Ok(Json(saved))
+    Ok(versioned(&saved))
 }

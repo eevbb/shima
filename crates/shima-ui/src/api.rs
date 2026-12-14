@@ -49,6 +49,72 @@ async fn put_json<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> Res
     decode(req.send().await.map_err(network_error)?).await
 }
 
+/// A value and its version on the server (its `ETag`), for saving edits of
+/// it (see `autosave`).
+#[derive(Debug, Clone)]
+pub struct Versioned<T> {
+    pub value: T,
+    pub version: Option<String>,
+}
+
+/// Why a versioned save didn't apply.
+#[derive(Debug, Clone)]
+pub enum SaveError<T> {
+    /// It was edited from an older version; this is the current one.
+    Conflict(Box<Versioned<T>>),
+    Failed(String),
+}
+
+fn version_of(resp: &Response) -> Option<String> {
+    resp.headers().get("etag")
+}
+
+async fn get_versioned<T: DeserializeOwned>(url: &str) -> Result<Versioned<T>, String> {
+    let resp = Request::get(url).send().await.map_err(network_error)?;
+    let version = version_of(&resp);
+    Ok(Versioned { value: decode(resp).await?, version })
+}
+
+/// Save `body`, edited from `version`. The answer is `R`; a conflict sends
+/// the current `B`.
+async fn put_versioned<B: Serialize + DeserializeOwned, R: DeserializeOwned>(
+    url: &str,
+    body: &B,
+    version: Option<&str>,
+) -> Result<Versioned<R>, SaveError<B>> {
+    let mut req = Request::put(url);
+    if let Some(v) = version {
+        req = req.header("if-match", v);
+    }
+    let req = req.json(body).map_err(|e| SaveError::Failed(e.to_string()))?;
+    let resp = req.send().await.map_err(|e| SaveError::Failed(network_error(e)))?;
+    let version = version_of(&resp);
+    if resp.status() == 409 {
+        let value = decode(resp).await.map_err(SaveError::Failed)?;
+        return Err(SaveError::Conflict(Box::new(Versioned { value, version })));
+    }
+    Ok(Versioned { value: decode(resp).await.map_err(SaveError::Failed)?, version })
+}
+
+/// Change something versioned with `change`, from its current version:
+/// if it changes on the server meanwhile, `change` is made again to the new
+/// version. For small changes (a switch, a choice) made outside an editor.
+async fn update_versioned<T: Serialize + DeserializeOwned>(
+    url: &str,
+    change: impl Fn(&mut T),
+) -> Result<T, String> {
+    let Versioned { mut value, mut version } = get_versioned::<T>(url).await?;
+    for _ in 0..5 {
+        change(&mut value);
+        match put_versioned::<T, T>(url, &value, version.as_deref()).await {
+            Ok(saved) => return Ok(saved.value),
+            Err(SaveError::Conflict(current)) => (value, version) = (current.value, current.version),
+            Err(SaveError::Failed(e)) => return Err(e),
+        }
+    }
+    Err("it keeps changing elsewhere; try again".into())
+}
+
 /// For calls whose success has no body (or one we don't need).
 async fn expect_ok(resp: Response) -> Result<(), String> {
     if resp.ok() { Ok(()) } else { decode::<()>(resp).await }
@@ -147,12 +213,21 @@ pub async fn character(id: Uuid) -> Result<CharacterDetail, String> {
     get_json(&format!("/api/characters/{id}")).await
 }
 
+/// The character, versioned by its editable fields.
+pub async fn character_versioned(id: Uuid) -> Result<Versioned<CharacterDetail>, String> {
+    get_versioned(&format!("/api/characters/{id}")).await
+}
+
 pub async fn create_character(fields: &CharacterFields) -> Result<CharacterDetail, String> {
     post_json("/api/characters", fields).await
 }
 
-pub async fn update_character(id: Uuid, fields: &CharacterFields) -> Result<CharacterDetail, String> {
-    put_json(&format!("/api/characters/{id}"), fields).await
+pub async fn update_character(
+    id: Uuid,
+    fields: &CharacterFields,
+    version: Option<&str>,
+) -> Result<Versioned<CharacterDetail>, SaveError<CharacterFields>> {
+    put_versioned(&format!("/api/characters/{id}"), fields, version).await
 }
 
 pub async fn delete_character(id: Uuid) -> Result<(), String> {
@@ -212,8 +287,20 @@ pub async fn settings() -> Result<UserSettings, String> {
     get_json("/api/settings").await
 }
 
-pub async fn save_settings(settings: &UserSettings) -> Result<UserSettings, String> {
-    put_json("/api/settings", settings).await
+pub async fn settings_versioned() -> Result<Versioned<UserSettings>, String> {
+    get_versioned("/api/settings").await
+}
+
+pub async fn save_settings(
+    settings: &UserSettings,
+    version: Option<&str>,
+) -> Result<Versioned<UserSettings>, SaveError<UserSettings>> {
+    put_versioned("/api/settings", settings, version).await
+}
+
+/// Change one thing in the settings (see `update_versioned`).
+pub async fn update_settings(change: impl Fn(&mut UserSettings)) -> Result<UserSettings, String> {
+    update_versioned("/api/settings", change).await
 }
 
 pub async fn set_persona_avatar(id: Uuid, file: &web_sys::File) -> Result<UserSettings, String> {
@@ -233,8 +320,8 @@ pub async fn list_presets() -> Result<Vec<Preset>, String> {
     get_json("/api/presets").await
 }
 
-pub async fn preset(id: Uuid) -> Result<Preset, String> {
-    get_json(&format!("/api/presets/{id}")).await
+pub async fn preset(id: Uuid) -> Result<Versioned<Preset>, String> {
+    get_versioned(&format!("/api/presets/{id}")).await
 }
 
 pub async fn create_preset(preset: &Preset) -> Result<Preset, String> {
@@ -248,8 +335,12 @@ pub async fn import_preset(file: &web_sys::File) -> Result<Preset, String> {
     post_blob(&url, file, "application/json").await
 }
 
-pub async fn update_preset(id: Uuid, preset: &Preset) -> Result<Preset, String> {
-    put_json(&format!("/api/presets/{id}"), preset).await
+pub async fn update_preset(
+    id: Uuid,
+    preset: &Preset,
+    version: Option<&str>,
+) -> Result<Versioned<Preset>, SaveError<Preset>> {
+    put_versioned(&format!("/api/presets/{id}"), preset, version).await
 }
 
 pub async fn delete_preset(id: Uuid) -> Result<(), String> {
@@ -264,8 +355,8 @@ pub async fn list_lorebooks() -> Result<Vec<LorebookSummary>, String> {
     get_json("/api/lorebooks").await
 }
 
-pub async fn lorebook(id: Uuid) -> Result<Lorebook, String> {
-    get_json(&format!("/api/lorebooks/{id}")).await
+pub async fn lorebook(id: Uuid) -> Result<Versioned<Lorebook>, String> {
+    get_versioned(&format!("/api/lorebooks/{id}")).await
 }
 
 pub async fn create_lorebook(book: &Lorebook) -> Result<LorebookSummary, String> {
@@ -277,8 +368,12 @@ pub async fn import_lorebook(file: &web_sys::File) -> Result<LorebookSummary, St
     post_blob(&url, file, "application/json").await
 }
 
-pub async fn update_lorebook(id: Uuid, book: &Lorebook) -> Result<LorebookSummary, String> {
-    put_json(&format!("/api/lorebooks/{id}"), book).await
+pub async fn update_lorebook(
+    id: Uuid,
+    book: &Lorebook,
+    version: Option<&str>,
+) -> Result<Versioned<Lorebook>, SaveError<Lorebook>> {
+    put_versioned(&format!("/api/lorebooks/{id}"), book, version).await
 }
 
 pub async fn delete_lorebook(id: Uuid) -> Result<(), String> {
@@ -290,12 +385,16 @@ pub fn lorebook_export_url(id: Uuid) -> String {
 }
 
 /// A character's embedded lorebook (`None` if the card has none).
-pub async fn character_lorebook(id: Uuid) -> Result<Option<Lorebook>, String> {
-    get_json(&format!("/api/characters/{id}/lorebook")).await
+pub async fn character_lorebook(id: Uuid) -> Result<Versioned<Option<Lorebook>>, String> {
+    get_versioned(&format!("/api/characters/{id}/lorebook")).await
 }
 
-pub async fn set_character_lorebook(id: Uuid, book: Option<&Lorebook>) -> Result<CharacterDetail, String> {
-    put_json(&format!("/api/characters/{id}/lorebook"), &book).await
+pub async fn set_character_lorebook(
+    id: Uuid,
+    book: Option<&Lorebook>,
+    version: Option<&str>,
+) -> Result<Versioned<Option<Lorebook>>, SaveError<Option<Lorebook>>> {
+    put_versioned(&format!("/api/characters/{id}/lorebook"), &book.cloned(), version).await
 }
 
 pub async fn set_character_lorebooks(id: Uuid, ids: &[Uuid]) -> Result<CharacterDetail, String> {

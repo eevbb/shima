@@ -1,6 +1,7 @@
 //! The user's settings (personas, connection, preset, lorebooks), links to
 //! connections, and the server status.
 
+use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shima_protocol::UserInfo;
@@ -10,10 +11,11 @@ use uuid::Uuid;
 
 use crate::Logout;
 use crate::api;
+use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::chats::Avatar;
 use crate::lorebooks::LorebookPicker;
 use crate::socket::{ConnState, Socket};
-use crate::ui::{Actions, Choose, Field, Ic, Icon, Info, Lead, PageHeader, Pick, SaveStatus};
+use crate::ui::{Actions, Choose, Field, Ic, Icon, Info, Lead, PageHeader, Pick};
 use crate::util::{chosen_file, confirm, new_id};
 
 #[component]
@@ -21,13 +23,13 @@ pub fn SettingsPage() -> impl IntoView {
     let socket = expect_context::<Socket>();
     let user = expect_context::<UserInfo>();
     let Logout(logout) = expect_context::<Logout>();
-    // Loaded once: the form keeps its own copy until saved.
-    let settings = LocalResource::new(api::settings);
+    // Loaded once: the form keeps its own copy, saved as it changes.
+    let settings = LocalResource::new(api::settings_versioned);
     view! {
         <div class="stack narrow">
             <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || settings.get().map(|r| match r {
-                    Ok(s) => view! { <SettingsForm settings=s /> }.into_any(),
+                    Ok(s) => view! { <SettingsForm settings=s.value version=s.version /> }.into_any(),
                     Err(e) => view! {
                         <PageHeader><h1>"Settings"</h1></PageHeader>
                         <p class="error">{e}</p>
@@ -60,7 +62,7 @@ New chats use the default persona. Each chat can switch to another one next to t
 remembers it.";
 
 #[component]
-fn SettingsForm(settings: UserSettings) -> impl IntoView {
+fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let user = expect_context::<UserInfo>();
     let connections = LocalResource::new(move || {
@@ -71,31 +73,21 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
         socket.version(Resource::Presets);
         api::list_presets()
     });
-    // Ids the server knows: only those can have a picture uploaded.
-    let saved_ids = RwSignal::new(settings.personas.iter().map(|p| p.id).collect::<Vec<_>>());
     let form = RwSignal::new(settings);
-    let dirty = RwSignal::new(false);
-    let status = RwSignal::new(None::<Result<&'static str, String>>);
-    let edit = move |f: &dyn Fn(&mut UserSettings)| {
-        form.update(|s| f(s));
-        dirty.set(true);
-        status.set(None);
-    };
-
-    let save = move |_| {
-        let current = form.get_untracked();
-        spawn_local(async move {
-            match api::save_settings(&current).await {
-                Ok(saved) => {
-                    saved_ids.set(saved.personas.iter().map(|p| p.id).collect());
-                    form.set(saved);
-                    dirty.set(false);
-                    status.set(Some(Ok("Saved.")));
-                }
-                Err(e) => status.set(Some(Err(e))),
-            }
-        });
-    };
+    let edit = move |f: &dyn Fn(&mut UserSettings)| form.update(|s| f(s));
+    let auto = Autosave::new(Spec {
+        label: "your settings".into(),
+        resource: Resource::Settings,
+        version,
+        read: Box::new(move || form.get()),
+        write: Box::new(move |s| {
+            let _ = form.try_set(s);
+        }),
+        save: Box::new(|s, version| {
+            async move { api::save_settings(&s, version.as_deref()).await }.boxed_local()
+        }),
+        load: Box::new(|| api::settings_versioned().boxed_local()),
+    });
     // One persona is open for editing at a time; the rest are one line each.
     let open = RwSignal::new(None::<Uuid>);
     let filter = RwSignal::new(String::new());
@@ -174,8 +166,7 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
         <PageHeader>
             <h1>"Settings"</h1>
             <Actions slot>
-                <SaveStatus status dirty />
-                <button on:click=save disabled=move || !dirty.get()>"Save"</button>
+                <AutosaveBar auto />
             </Actions>
         </PageHeader>
 
@@ -201,7 +192,7 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
                     each=ids
                     key=|id| *id
                     children=move |id| view! {
-                        <PersonaEditor id form edit saved_ids open is_default=Signal::derive(move || default_id() == Some(id)) />
+                        <PersonaEditor id form edit open is_default=Signal::derive(move || default_id() == Some(id)) />
                     }
                 />
             </ul>
@@ -251,7 +242,6 @@ fn PersonaEditor(
     id: Uuid,
     form: RwSignal<UserSettings>,
     edit: impl Fn(&dyn Fn(&mut UserSettings)) + Copy + Send + Sync + 'static,
-    saved_ids: RwSignal<Vec<Uuid>>,
     open: RwSignal<Option<Uuid>>,
     is_default: Signal<bool>,
 ) -> impl IntoView {
@@ -268,7 +258,6 @@ fn PersonaEditor(
     };
     let user = expect_context::<UserInfo>();
     let error = RwSignal::new(None::<String>);
-    let saved = move || saved_ids.with(|ids| ids.contains(&id));
     // Picture changes are saved right away; only the version is taken into the form.
     let take_avatar = move |result: Result<UserSettings, String>| match result {
         Ok(s) => {
@@ -282,9 +271,16 @@ fn PersonaEditor(
         }
         Err(e) => error.set(Some(e)),
     };
+    // A new persona is saved first, so the server knows it.
+    let saves = expect_context::<Socket>().saves;
     let upload = move |ev: leptos::ev::Event| {
         let Some(file) = chosen_file(&ev) else { return };
-        spawn_local(async move { take_avatar(api::set_persona_avatar(id, &file).await) });
+        spawn_local(async move {
+            match saves.flush_all().await {
+                Ok(()) => take_avatar(api::set_persona_avatar(id, &file).await),
+                Err(e) => error.set(Some(e)),
+            }
+        });
     };
     let remove_avatar =
         move |_| spawn_local(async move { take_avatar(api::delete_persona_avatar(id).await) });
@@ -328,19 +324,13 @@ fn PersonaEditor(
             {move || is_open().then(|| view! {
                 <div class="persona-body stack">
                     <div class="row wrap">
-                        {move || if saved() {
-                            view! {
-                                <label class="button secondary small">
-                                    "Picture"
-                                    <input type="file" accept="image/*" hidden on:change=upload />
-                                </label>
-                                {move || has_avatar().then(|| view! {
-                                    <button class="secondary small" on:click=remove_avatar>"Remove picture"</button>
-                                })}
-                            }.into_any()
-                        } else {
-                            view! { <span class="hint">"Save to add a picture"</span> }.into_any()
-                        }}
+                        <label class="button secondary small">
+                            "Picture"
+                            <input type="file" accept="image/*" hidden on:change=upload />
+                        </label>
+                        {move || has_avatar().then(|| view! {
+                            <button class="secondary small" on:click=remove_avatar>"Remove picture"</button>
+                        })}
                     </div>
                     <Field label="Name">
                         <input

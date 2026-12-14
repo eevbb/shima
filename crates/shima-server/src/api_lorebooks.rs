@@ -16,6 +16,7 @@ use crate::auth::AuthUser;
 use crate::error::{ApiErr, ApiResult};
 use crate::lorebooks::{LorebookError, book_name};
 use crate::state::AppState;
+use crate::versions::{IfMatch, versioned};
 
 pub const MAX_BOOK_BYTES: usize = 32 * 1024 * 1024;
 
@@ -46,8 +47,8 @@ async fn get_one(
     AuthUser(_): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-) -> ApiResult<Json<Lorebook>> {
-    Ok(Json((*state.lorebooks.get(id).await.ok_or(LorebookError::NotFound)?).clone()))
+) -> ApiResult<Response> {
+    Ok(versioned(&*state.lorebooks.get(id).await.ok_or(LorebookError::NotFound)?))
 }
 
 async fn create(
@@ -81,11 +82,17 @@ async fn update(
     AuthUser(_): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    if_match: IfMatch,
     Json(book): Json<Lorebook>,
-) -> ApiResult<Json<LorebookSummary>> {
-    let summary = state.lorebooks.update(id, book).await?;
+) -> ApiResult<Response> {
+    let _edit = state.edits.lock().await;
+    let current = state.lorebooks.get(id).await.ok_or(LorebookError::NotFound)?;
+    if let Err(conflict) = if_match.check(&*current) {
+        return Ok(conflict);
+    }
+    state.lorebooks.update(id, book).await?;
     state.notify(Resource::Lorebooks);
-    Ok(Json(summary))
+    Ok(versioned(&*state.lorebooks.get(id).await.ok_or(LorebookError::NotFound)?))
 }
 
 async fn remove(

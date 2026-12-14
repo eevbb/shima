@@ -322,6 +322,11 @@ button.info:hover { color: var(--accent); }
   color: var(--muted); font-weight: 600; font-size: calc(var(--avatar) * 0.4);
 }
 
+/* Saving as you go (autosave.rs): status, Revert and Checkpoint. */
+.autosave { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; justify-content: flex-end; }
+.autosave-state { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.autosave .notice { display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--muted); }
+
 /* Lists */
 .list { list-style: none; padding: 0; }
 .list-item {

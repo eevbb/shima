@@ -18,6 +18,7 @@ use crate::auth::AuthUser;
 use crate::characters::{CharacterError, image_type};
 use crate::error::{ApiErr, ApiResult};
 use crate::state::AppState;
+use crate::versions::{IfMatch, etag, tagged, versioned};
 
 const MAX_CARD_BYTES: usize = 128 * 1024 * 1024;
 const MAX_AVATAR_BYTES: usize = 32 * 1024 * 1024;
@@ -44,8 +45,8 @@ async fn lorebook(
     AuthUser(_): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-) -> ApiResult<Json<Option<Lorebook>>> {
-    Ok(Json(state.characters.lorebook(id).await?))
+) -> ApiResult<Response> {
+    Ok(versioned(&state.characters.lorebook(id).await?))
 }
 
 /// Replace the embedded lorebook; `null` removes it.
@@ -53,11 +54,16 @@ async fn set_lorebook(
     AuthUser(_): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    if_match: IfMatch,
     Json(book): Json<Option<Lorebook>>,
-) -> ApiResult<Json<CharacterDetail>> {
+) -> ApiResult<Response> {
+    let _edit = state.edits.lock().await;
+    if let Err(conflict) = if_match.check(&state.characters.lorebook(id).await?) {
+        return Ok(conflict);
+    }
     state.characters.set_lorebook(id, book).await?;
     state.notify(Resource::Characters);
-    Ok(Json(state.characters.detail(id).await?))
+    Ok(versioned(&state.characters.lorebook(id).await?))
 }
 
 /// Link standalone lorebooks to the character (replacing the list).
@@ -111,8 +117,9 @@ async fn detail(
     AuthUser(_): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-) -> ApiResult<Json<CharacterDetail>> {
-    Ok(Json(state.characters.detail(id).await?))
+) -> ApiResult<Response> {
+    let detail = state.characters.detail(id).await?;
+    Ok(tagged(&detail, &etag(&detail.fields)))
 }
 
 async fn create(
@@ -146,11 +153,18 @@ async fn update(
     AuthUser(_): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    if_match: IfMatch,
     Json(fields): Json<CharacterFields>,
-) -> ApiResult<Json<CharacterDetail>> {
+) -> ApiResult<Response> {
+    let _edit = state.edits.lock().await;
+    // The version is the editable fields', and a conflict sends those.
+    if let Err(conflict) = if_match.check(&state.characters.detail(id).await?.fields) {
+        return Ok(conflict);
+    }
     state.characters.update(id, fields).await?;
     state.notify(Resource::Characters);
-    Ok(Json(state.characters.detail(id).await?))
+    let detail = state.characters.detail(id).await?;
+    Ok(tagged(&detail, &etag(&detail.fields)))
 }
 
 async fn remove(
