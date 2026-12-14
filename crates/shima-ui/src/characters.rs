@@ -11,7 +11,7 @@ use crate::api;
 use crate::chats::{Avatar, start_chat};
 use crate::lorebooks::LorebookPicker;
 use crate::socket::Socket;
-use crate::ui::{Actions, Field, Ic, Icon, PageHeader};
+use crate::ui::{Actions, Field, Hint, Ic, Icon, PageHeader};
 use crate::util::{ago, chosen_file, confirm, plural};
 
 #[component]
@@ -306,8 +306,15 @@ where
     let description = RwSignal::new(fields.description.clone());
     let personality = RwSignal::new(fields.personality.clone());
     let scenario = RwSignal::new(fields.scenario.clone());
-    let first_mes = RwSignal::new(fields.first_mes.clone());
-    let alternates = RwSignal::new(fields.alternate_greetings.clone());
+    // The first message and the alternate greetings, as one list: the first
+    // is what new chats open with.
+    let greeting_list = RwSignal::new(
+        (!fields.first_mes.is_empty() || !fields.alternate_greetings.is_empty())
+            .then(|| fields.first_mes.clone())
+            .into_iter()
+            .chain(fields.alternate_greetings.iter().cloned())
+            .collect::<Vec<_>>(),
+    );
     let mes_example = RwSignal::new(fields.mes_example.clone());
     let system_prompt = RwSignal::new(fields.system_prompt.clone());
     let post_history = RwSignal::new(fields.post_history_instructions.clone());
@@ -320,14 +327,20 @@ where
 
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        let mut greetings = greeting_list
+            .get_untracked()
+            .into_iter()
+            .filter(|g| !g.trim().is_empty())
+            .collect::<Vec<_>>()
+            .into_iter();
         let fields = CharacterFields {
             name: name.get_untracked(),
             nickname: nickname.get_untracked(),
             description: description.get_untracked(),
             personality: personality.get_untracked(),
             scenario: scenario.get_untracked(),
-            first_mes: first_mes.get_untracked(),
-            alternate_greetings: alternates.get_untracked(),
+            first_mes: greetings.next().unwrap_or_default(),
+            alternate_greetings: greetings.collect(),
             mes_example: mes_example.get_untracked(),
             system_prompt: system_prompt.get_untracked(),
             post_history_instructions: post_history.get_untracked(),
@@ -361,19 +374,19 @@ where
         }
     };
 
-    let alternate_indices = move || (0..alternates.with(Vec::len)).collect::<Vec<usize>>();
-    let alternate_row = move |i: usize| {
-        let value = move || alternates.with(|a| a.get(i).cloned().unwrap_or_default());
+    let greeting_indices = move || (0..greeting_list.with(Vec::len)).collect::<Vec<usize>>();
+    let greeting_row = move |i: usize| {
+        let value = move || greeting_list.with(|a| a.get(i).cloned().unwrap_or_default());
         let on_input = move |ev: leptos::ev::Event| {
             let v = event_target_value(&ev);
-            alternates.update(|a| {
+            greeting_list.update(|a| {
                 if let Some(s) = a.get_mut(i) {
                     *s = v;
                 }
             });
         };
         let remove = move |_| {
-            alternates.update(|a| {
+            greeting_list.update(|a| {
                 if i < a.len() {
                     a.remove(i);
                 }
@@ -381,16 +394,16 @@ where
         };
         // Rows are keyed by position: moving one swaps the texts.
         let swap = move |with: usize| {
-            alternates.update(|a| {
+            greeting_list.update(|a| {
                 if i < a.len() && with < a.len() {
                     a.swap(i, with);
                 }
             })
         };
-        let last = move || alternates.with(Vec::len).saturating_sub(1);
+        let last = move || greeting_list.with(Vec::len).saturating_sub(1);
         view! {
             <div class="row top">
-                <textarea class="grow" rows=3 prop:value=value on:input=on_input></textarea>
+                <textarea class="grow" rows=4 aria-label=format!("Greeting {}", i + 1) prop:value=value on:input=on_input></textarea>
                 <div class="icon-column">
                     <button type="button" class="icon" title="Remove" on:click=remove><Icon icon=Ic::Close /></button>
                     <button type="button" class="icon" title="Move up" disabled=i == 0 on:click=move |_| swap(i.wrapping_sub(1))>
@@ -415,13 +428,13 @@ where
             {area("Description", "", description, 8)}
             {area("Personality", "", personality, 3)}
             {area("Scenario", "", scenario, 3)}
-            {area("First message", "The character's greeting.", first_mes, 5)}
-            <div class="field">
-                <span class="field-head"><span class="field-label">"Alternate greetings"</span></span>
-                <For each=alternate_indices key=|i| *i children=alternate_row />
-                <button type="button" class="secondary small" on:click=move |_| alternates.update(|a| a.push(String::new()))>
+            <div class="field" role="group" aria-label="Greetings">
+                <span class="field-head"><span class="field-label">"Greetings"</span></span>
+                <For each=greeting_indices key=|i| *i children=greeting_row />
+                <button type="button" class="secondary small" on:click=move |_| greeting_list.update(|a| a.push(String::new()))>
                     "Add a greeting"
                 </button>
+                <Hint text="New chats open with the first; the others are there to swipe to. Empty ones are dropped." />
             </div>
             {area("Example dialogue", "Start each example with <START>.", mes_example, 6)}
             {area("System prompt", "Replaces the default main prompt; {{original}} inserts it.", system_prompt, 3)}

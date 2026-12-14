@@ -36,8 +36,10 @@ pub enum Ic {
     Settings,
     Plus,
     Chevron,
-    Compass,
+    Document,
     UserCircle,
+    /// An AI connection.
+    Plug,
 }
 
 impl Ic {
@@ -65,8 +67,9 @@ impl Ic {
             Ic::Presets => "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
             Ic::Plus => "M12 5v14M5 12h14",
             Ic::Chevron => "M6 9l6 6 6-6",
-            Ic::Compass => {
-                "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM16.24 7.76l-2.12 6.36-6.36 2.12 2.12-6.36z"
+            Ic::Plug => "M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z",
+            Ic::Document => {
+                "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8"
             }
             Ic::UserCircle => {
                 "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6.2 18.8a7 7 0 0 1 11.6 0"
@@ -228,20 +231,25 @@ pub fn Field(
     /// Extra classes: `wide` spans every column of a `.fields` grid.
     #[prop(optional)]
     class: &'static str,
+    /// A `div`, not a `label`: for a control that's a button with a popup
+    /// ([`Choose`]), which a label would click whenever its popup is.
+    #[prop(optional)]
+    group: bool,
     children: Children,
 ) -> impl IntoView {
     let explain = info.map(|text| view! { <Info title=label.clone() text /> });
     let hint = hint
         .map(|h| move || h.with(|t| (!t.is_empty()).then(|| view! { <span class="hint">{rich(t)}</span> })));
-    view! {
-        <label class=format!("field {class}")>
-            <span class="field-head">
-                <span class="field-label">{label}{explain}</span>
-                {badge.map(|b| b.run())}
-            </span>
-            {children()}
-            {hint}
-        </label>
+    let head = view! {
+        <span class="field-head">
+            <span class="field-label">{label}{explain}</span>
+            {badge.map(|b| b.run())}
+        </span>
+    };
+    if group {
+        view! { <div class=format!("field {class}") role="group">{head}{children()}{hint}</div> }.into_any()
+    } else {
+        view! { <label class=format!("field {class}")>{head}{children()}{hint}</label> }.into_any()
     }
 }
 
@@ -323,7 +331,7 @@ pub fn Combobox(
         options
             .get()
             .into_iter()
-            .map(|o| Pick { key: o.value.clone(), title: o.value, detail: o.label })
+            .map(|o| Pick { key: o.value.clone(), title: o.value, detail: o.label, lead: None })
             .collect()
     });
     view! {
@@ -372,13 +380,112 @@ pub fn Combobox(
     }
 }
 
-/// One item in a [`SearchList`].
-#[derive(Debug, Clone, PartialEq)]
+/// Choosing one of the things you've made (a persona, a preset, a
+/// connection...): a button showing the current one, which opens a
+/// [`SearchList`] of them. Every "pick one" in shima is this, so they look
+/// and work alike; picking several is a list with an "Add" [`SearchList`]
+/// (see `LorebookPicker`).
+#[component]
+pub fn Choose(
+    #[prop(into)] items: Signal<Vec<Pick>>,
+    /// The chosen item's key.
+    #[prop(into)]
+    current: Signal<Option<String>>,
+    on_pick: impl Fn(String) + Copy + Send + Sync + 'static,
+    /// Names the button for screen readers (and the browser checks).
+    label: &'static str,
+    /// The search box placeholder.
+    search: &'static str,
+    /// Shown on the button when nothing is chosen.
+    #[prop(default = "Choose…")]
+    none: &'static str,
+    #[prop(optional, into)] empty: Option<Signal<String>>,
+    /// `plain`: looks like text (a name above the message box) until hovered.
+    #[prop(optional)]
+    class: &'static str,
+    #[prop(optional, into)] title: Option<String>,
+) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let root = NodeRef::<html::Div>::new();
+    let chosen = Memo::new(move |_| {
+        let key = current.get()?;
+        items.with(|list| list.iter().find(|p| p.key == key).cloned())
+    });
+    let button = NodeRef::<html::Button>::new();
+    let close = move || {
+        open.set(false);
+        if let Some(b) = button.get_untracked() {
+            let _ = b.focus();
+        }
+    };
+    view! {
+        <div class=format!("choose {class}") node_ref=root>
+            <button
+                type="button"
+                class="choose-button"
+                node_ref=button
+                aria-label=label
+                title=title
+                aria-haspopup="listbox"
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|o| *o = !*o)
+            >
+                {move || match chosen.get() {
+                    Some(p) => view! {
+                        {lead_view(p.lead)}
+                        <span class="clamp grow">{p.title}</span>
+                    }.into_any(),
+                    None => view! { <span class="clamp grow muted">{none}</span> }.into_any(),
+                }}
+                <Icon icon=Ic::Chevron />
+            </button>
+            {move || open.get().then(|| view! {
+                <SearchList
+                    options=items
+                    current=Signal::derive(move || current.get().unwrap_or_default())
+                    placeholder=search
+                    empty=empty.unwrap_or_else(|| Signal::derive(|| "Nothing to choose from.".to_owned()))
+                    within=root
+                    on_pick=move |key| {
+                        on_pick(key);
+                        close();
+                    }
+                    on_close=close
+                />
+            })}
+        </div>
+    }
+}
+
+/// One item in a [`SearchList`] or [`Choose`].
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Pick {
     /// What picking it gives back.
     pub key: String,
     pub title: String,
     pub detail: Option<String>,
+    /// Shown before the title.
+    pub lead: Option<Lead>,
+}
+
+/// What a [`Pick`] shows before its title.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Lead {
+    Icon(Ic),
+    /// A picture (or the name's initial).
+    Avatar {
+        name: String,
+        url: Option<String>,
+    },
+}
+
+fn lead_view(lead: Option<Lead>) -> Option<AnyView> {
+    lead.map(|l| match l {
+        Lead::Icon(icon) => view! { <span class="lead"><Icon icon /></span> }.into_any(),
+        Lead::Avatar { name, url } => {
+            view! { <span class="lead"><crate::chats::Avatar name url /></span> }.into_any()
+        }
+    })
 }
 
 /// A dropdown with a search box and the items matching it (fuzzy), opened
@@ -423,9 +530,67 @@ pub fn SearchList(
     let shown = Memo::new(move |_| matches.with(|m| m.iter().take(limit).cloned().collect::<Vec<_>>()));
     let hidden = move || matches.with(Vec::len).saturating_sub(limit);
     let search = NodeRef::<html::Input>::new();
+    let pop = NodeRef::<html::Div>::new();
     Effect::new(move |_| {
         if let Some(el) = search.get() {
             let _ = el.focus();
+        }
+    });
+    // Over the page, next to what opened it: a scrolling panel it's in can't
+    // clip it (or grow scrollbars around it). Below, or above when there's
+    // more room there; kept in place as the page scrolls or resizes.
+    let place = move || {
+        let (Some(pop), Some(anchor)) = (pop.get_untracked(), within.get_untracked()) else { return };
+        let a = anchor.get_bounding_client_rect();
+        let win = window();
+        let vw = f64::from(document().document_element().map_or(0, |d| d.client_width()));
+        let vh = win
+            .visual_viewport()
+            .map(|v| v.height())
+            .or_else(|| win.inner_height().ok().and_then(|h| h.as_f64()))
+            .unwrap_or(600.0);
+        const MARGIN: f64 = 8.0;
+        let width = a.width().max(280.0).min(vw - 2.0 * MARGIN);
+        let left = a.left().min(vw - width - MARGIN).max(MARGIN);
+        let below = vh - a.bottom() - MARGIN;
+        let above = a.top() - MARGIN;
+        let style = web_sys::HtmlElement::style(&pop);
+        let _ = style.set_property("left", &format!("{left}px"));
+        let _ = style.set_property("width", &format!("{width}px"));
+        if below >= 260.0 || below >= above {
+            let _ = style.set_property("top", &format!("{}px", a.bottom() + 4.0));
+            let _ = style.remove_property("bottom");
+            let _ = style.set_property("max-height", &format!("{}px", below.max(120.0) - 4.0));
+        } else {
+            let _ = style.set_property("bottom", &format!("{}px", vh - a.top() + 4.0));
+            let _ = style.remove_property("top");
+            let _ = style.set_property("max-height", &format!("{}px", above.max(120.0) - 4.0));
+        }
+    };
+    Effect::new(move |_| {
+        if pop.get().is_some() {
+            place();
+        }
+    });
+    let follow = StoredValue::new_local(None::<wasm_bindgen::closure::Closure<dyn FnMut()>>);
+    {
+        let callback = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(place);
+        let f = callback.as_ref().unchecked_ref::<js_sys::Function>().clone();
+        let _ = document().add_event_listener_with_callback_and_bool("scroll", &f, true);
+        let _ = window().add_event_listener_with_callback("resize", &f);
+        if let Some(vv) = window().visual_viewport() {
+            let _ = vv.add_event_listener_with_callback("resize", &f);
+        }
+        follow.set_value(Some(callback));
+    }
+    on_cleanup(move || {
+        if let Some(Some(cb)) = follow.try_update_value(Option::take) {
+            let f = cb.as_ref().unchecked_ref::<js_sys::Function>();
+            let _ = document().remove_event_listener_with_callback_and_bool("scroll", f, true);
+            let _ = window().remove_event_listener_with_callback("resize", f);
+            if let Some(vv) = window().visual_viewport() {
+                let _ = vv.remove_event_listener_with_callback("resize", f);
+            }
         }
     });
     let outside = window_event_listener(leptos::ev::pointerdown, move |ev| {
@@ -469,7 +634,7 @@ pub fn SearchList(
         }
     };
     view! {
-        <div class="search-pop">
+        <div class="search-pop" node_ref=pop>
             <input
                 type="search"
                 node_ref=search
@@ -511,6 +676,7 @@ pub fn SearchList(
                                 {current.is_some().then(|| view! {
                                     <span class="check" class:on=checked>{checked.then(|| view! { <Icon icon=Ic::Check /> })}</span>
                                 })}
+                                {lead_view(o.lead.clone())}
                                 <span class="grow clamp" class:mono=mono>{o.title.clone()}</span>
                                 {o.detail.filter(|d| *d != o.title).map(|d| view! { <span class="muted small clamp">{d}</span> })}
                             </li>

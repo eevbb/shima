@@ -221,15 +221,36 @@ button.info:hover { color: var(--accent); }
   border-radius: 0 var(--radius) var(--radius) 0; background: var(--panel-2);
 }
 /* A dropdown with its own search box (SearchList). */
+/* Choose: picking one of the things you've made. Looks like a select. */
+.choose { position: relative; min-width: 0; }
+.choose-button {
+  width: 100%; justify-content: flex-start; gap: var(--sp-2); padding: 0 var(--sp-3);
+  background: var(--bg); color: var(--text); font-weight: 400; text-align: left;
+}
+.choose-button:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.choose-button > .ico { color: var(--muted); margin-left: auto; }
+.choose-button .lead { display: inline-flex; color: var(--muted); }
+.choose-button .lead .avatar { width: 24px; height: 24px; font-size: 0.7rem; }
+/* Plain: just the name and a chevron, until hovered. */
+.choose.plain { display: inline-flex; }
+.choose.plain .choose-button {
+  width: auto; min-height: 28px; padding: 0 6px; margin-left: -6px; border-color: transparent; background: transparent;
+  font-size: 0.85rem; font-weight: 600;
+}
+.choose.plain .choose-button:hover, .choose.plain .choose-button[aria-expanded="true"] { border-color: var(--border); background: var(--panel-2); }
+.choose.plain .choose-button .clamp { max-width: 16em; }
+/* Fixed over the page; placed by script next to what opened it. */
 .search-pop {
-  position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + var(--sp-1)); min-width: min(280px, calc(100vw - 2 * var(--sp-4)));
+  position: fixed; z-index: 60; max-height: 360px;
   display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-1);
   background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); color: var(--text); font-size: 0.95rem;
 }
 .search-pop > input { min-height: var(--control-sm); }
 .search-more { padding: 2px var(--sp-2) var(--sp-1); }
-.combobox-list { max-height: 300px; overflow-y: auto; list-style: none; padding: 0; margin: 0; }
+.combobox-list { flex: 1 1 auto; min-height: 0; max-height: 300px; overflow-y: auto; list-style: none; padding: 0; margin: 0; }
+.combobox-list .lead { display: inline-flex; color: var(--muted); }
+.combobox-list .lead .avatar { width: 24px; height: 24px; font-size: 0.7rem; }
 .combobox-list li { display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2); min-height: var(--control-sm); border-radius: 6px; cursor: pointer; }
 .combobox-list li:hover, .combobox-list li.highlight { background: var(--panel); }
 .combobox-list .combobox-empty { color: var(--muted); cursor: default; }
@@ -303,16 +324,8 @@ button.info:hover { color: var(--accent); }
 .persona.open .persona-row { background: var(--panel-2); }
 .persona.active .persona-row strong { color: var(--text); }
 .persona-body { padding: var(--sp-3); border-top: 1px solid var(--border); background: var(--bg); }
-/* Who you write as, above the message box: a name, or a menu of personas
-   that looks like one. */
-.persona-name, .persona-pick select { font-size: 0.85rem; font-weight: 600; color: var(--text); }
-.persona-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; line-height: 1.35; }
-.persona-pick { display: inline-flex; flex-direction: row; min-width: 0; }
-.persona-pick select {
-  width: auto; field-sizing: content; max-width: 16em; min-height: 28px; padding: 0 26px 0 6px; margin-left: -6px;
-  background-color: transparent; border-color: transparent; background-position: right 6px center;
-}
-.persona-pick select:hover, .persona-pick select:focus { border-color: var(--border); background-color: var(--panel-2); }
+/* Who you write as, above the message box: a name, or a plain Choose. */
+.persona-name { font-size: 0.85rem; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; line-height: 1.35; }
 .composer-avatar { display: flex; align-self: flex-end; padding-bottom: 2px; }
 .composer-avatar .avatar { width: 40px; height: 40px; font-size: 1rem; }
 /* Lorebooks in use, and the search to add more. */
@@ -322,7 +335,6 @@ button.info:hover { color: var(--accent); }
 .lore-pick + .lore-pick { border-top: 1px solid var(--border); }
 .lore-pick > .ico { color: var(--muted); width: 16px; height: 16px; }
 .lore-add { position: relative; align-self: flex-start; }
-.lore-add .search-pop { right: auto; width: min(360px, calc(100vw - 2 * var(--sp-4))); }
 .menu { position: relative; }
 .menu summary { list-style: none; }
 .menu summary::-webkit-details-marker { display: none; }

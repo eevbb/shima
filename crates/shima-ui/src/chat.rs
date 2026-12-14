@@ -15,10 +15,10 @@ use wasm_bindgen::closure::Closure;
 use crate::api;
 use crate::chats::{Avatar, character_avatar};
 use crate::inspector::PromptInspector;
-use crate::lorebooks::LorebookPicker;
+use crate::lorebooks::{Locked, LockedBook, LorebookPicker};
 use crate::markdown::to_html;
 use crate::socket::{ChatView, Socket};
-use crate::ui::{Ic, Icon};
+use crate::ui::{Choose, Ic, Icon, Lead, Pick};
 use crate::util::{ago, coarse_pointer, confirm, fit_textarea};
 
 #[component]
@@ -93,35 +93,39 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let chat_lorebooks = Signal::derive(move || {
         view.chat.with(|c| c.as_ref().map(|c| c.header.lorebooks.clone()).unwrap_or_default())
     });
-    // Lorebooks the chat uses from elsewhere: the character's, then yours.
+    // Lorebooks the chat uses from elsewhere, broadest first: yours, then
+    // the character's (its card's own, then linked ones).
     let other_lorebooks = Signal::derive(move || {
-        let mut books: Vec<(Uuid, &'static str)> = character
-            .with(|c| c.as_ref().map(|c| c.lorebooks.clone()).unwrap_or_default())
+        let mut books: Vec<Locked> = settings
+            .with(|s| s.as_ref().map(|s| s.lorebook_ids.clone()).unwrap_or_default())
             .into_iter()
-            .map(|id| (id, "character"))
+            .map(|id| Locked { book: LockedBook::Library(id), from: "global" })
             .collect();
-        for id in settings.with(|s| s.as_ref().map(|s| s.lorebook_ids.clone()).unwrap_or_default()) {
-            if !books.iter().any(|(b, _)| *b == id) {
-                books.push((id, "global"));
+        character.with(|c| {
+            let Some(c) = c else { return };
+            if c.lorebook_entries > 0 {
+                let name = format!("{}'s card lorebook", c.summary.name);
+                books.push(Locked {
+                    book: LockedBook::Card { name, entries: c.lorebook_entries },
+                    from: "character",
+                });
             }
-        }
+            for id in &c.lorebooks {
+                if !books.iter().any(|b| b.book == LockedBook::Library(*id)) {
+                    books.push(Locked { book: LockedBook::Library(*id), from: "character" });
+                }
+            }
+        });
         books
     });
-    let card_book = Signal::derive(move || {
-        character.with(|c| {
-            c.as_ref()
-                .filter(|c| c.lorebook_entries > 0)
-                .map(|c| (format!("{}'s card lorebook", c.summary.name), c.lorebook_entries))
-        })
-    });
     let lore_count = move || {
-        let mut ids = other_lorebooks.with(|o| o.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        let mut n = other_lorebooks.with(Vec::len);
         for id in chat_lorebooks.get() {
-            if !ids.contains(&id) {
-                ids.push(id);
+            if !other_lorebooks.with(|o| o.iter().any(|b| b.book == LockedBook::Library(id))) {
+                n += 1;
             }
         }
-        ids.len() + usize::from(card_book.with(Option::is_some))
+        n
     };
     // Rebuild the preview when the chat changes.
     let refresh = Signal::derive(move || view.chat.with(|c| c.as_ref().map_or(0, |c| c.seq)));
@@ -192,13 +196,13 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                     <LorebookPicker
                         selected=chat_lorebooks
                         locked=other_lorebooks
-                        card_book
                         on_change=move |ids| ctx.run(ChatCommand::SetLorebooks { ids })
                     />
                 </div>
             })}
             {move || view.closed.get().map(|reason| view! { <p class="error center">{reason}</p> })}
             <div class="messages" node_ref=scroll.scroller on:scroll=move |_| scroll.on_scroll()>
+                <div node_ref=scroll.content>
                 {move || view.chat.with(|c| c.is_none()).then(|| view! { <p class="muted center">"Loading…"</p> })}
                 {notes}
                 <For
@@ -212,6 +216,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 />
                 {move || streaming_id.get().map(|_| view! { <StreamingMessage view avatar /> })}
                 <div class="chat-spacer" node_ref=scroll.spacer></div>
+                </div>
             </div>
             <Composer ctx />
             {move || inspecting.get().then(|| view! {
@@ -489,28 +494,37 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         let url = p.as_ref().and_then(api::persona_avatar_url);
         view! { <Avatar name url /> }
     };
+    let many = Memo::new(move |_| personas().len() > 1);
+    let persona_items = Signal::derive(move || {
+        personas()
+            .into_iter()
+            .map(|p| Pick {
+                key: p.id.to_string(),
+                title: display(&p),
+                detail: Some(p.description.clone()).filter(|d| !d.trim().is_empty()),
+                lead: Some(Lead::Avatar { name: display(&p), url: api::persona_avatar_url(&p) }),
+            })
+            .collect::<Vec<_>>()
+    });
     let persona_picker = move || {
-        let list = personas();
-        if list.len() <= 1 {
-            let name = current().map_or_else(|| username.get_value(), |p| display(&p));
+        if !many.get() {
+            let name = move || current().map_or_else(|| username.get_value(), |p| display(&p));
             return view! { <span class="persona-name">{name}</span> }.into_any();
         }
         view! {
-                <label class="persona-pick" title="Who you write as in this chat">
-                    <select
-                        aria-label="Persona"
-                        on:change=move |ev| {
-                            let id = Uuid::parse_str(&event_target_value(&ev)).ok();
-                            ctx.run(ChatCommand::SetPersona { id });
-                        }
-                    >
-                        {list.into_iter().map(|p| {
-                            let id = p.id;
-                            let name = display(&p);
-                            view! { <option value=id.to_string() selected=move || playing() == Some(id)>{name}</option> }
-                        }).collect_view()}
-                    </select>
-                </label>
+            <Choose
+                class="plain"
+                label="Persona"
+                title="Who you write as in this chat"
+                search="Search personas"
+                items=persona_items
+                current=Signal::derive(move || playing().map(|id| id.to_string()))
+                on_pick=move |key| {
+                    if let Ok(id) = Uuid::parse_str(&key) {
+                        ctx.run(ChatCommand::SetPersona { id: Some(id) });
+                    }
+                }
+            />
         }
         .into_any()
     };
@@ -603,8 +617,15 @@ fn Composer(ctx: Ctx) -> impl IntoView {
 #[derive(Clone, Copy)]
 struct ChatScroll {
     scroller: NodeRef<html::Div>,
+    /// Everything in the list, to see it grow: images and fonts loading,
+    /// notes opening, a message re-rendering.
+    content: NodeRef<html::Div>,
     spacer: NodeRef<html::Div>,
     at_bottom: StoredValue<bool>,
+    /// Where `to_bottom` last put the list. The scroll event for it comes a
+    /// frame later, maybe after the content grew: that one isn't the user
+    /// scrolling up, so it mustn't stop the list following.
+    pinned: StoredValue<Option<i32>>,
     /// Top of the reply being written (or last written), in list coordinates.
     anchor: StoredValue<Option<i32>>,
 }
@@ -613,8 +634,10 @@ impl ChatScroll {
     fn new(view: ChatView) -> Self {
         let this = Self {
             scroller: NodeRef::new(),
+            content: NodeRef::new(),
             spacer: NodeRef::new(),
             at_bottom: StoredValue::new(true),
+            pinned: StoredValue::new(None),
             anchor: StoredValue::new(None),
         };
 
@@ -678,11 +701,12 @@ impl ChatScroll {
             after_render(move || this.fit());
         });
 
-        // The list changing size (the keyboard opening, the composer growing):
-        // stay at the bottom if you were there.
+        // The list or what's in it changing size (the keyboard opening, the
+        // composer growing, an avatar loading late): stay at the bottom if you
+        // were there. This is also what keeps a chat opened at the bottom.
         let observer = StoredValue::new_local(None::<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>);
         Effect::new(move |_| {
-            let Some(el) = this.scroller.get() else { return };
+            let (Some(el), Some(content)) = (this.scroller.get(), this.content.get()) else { return };
             if observer.with_value(Option::is_some) {
                 return;
             }
@@ -694,6 +718,7 @@ impl ChatScroll {
             });
             if let Ok(ro) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
                 ro.observe(&el);
+                ro.observe(&content);
                 observer.set_value(Some((ro, callback)));
             }
         });
@@ -707,6 +732,10 @@ impl ChatScroll {
 
     fn on_scroll(self) {
         if let Some(el) = self.scroller.get_untracked() {
+            if self.pinned.get_value() == Some(el.scroll_top()) {
+                return;
+            }
+            self.pinned.set_value(None);
             self.at_bottom.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
         }
     }
@@ -714,6 +743,8 @@ impl ChatScroll {
     fn to_bottom(self) {
         if let Some(el) = self.scroller.get_untracked() {
             el.set_scroll_top(el.scroll_height());
+            self.pinned.set_value(Some(el.scroll_top()));
+            self.at_bottom.set_value(true);
         }
     }
 

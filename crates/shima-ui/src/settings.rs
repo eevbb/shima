@@ -13,7 +13,7 @@ use crate::api;
 use crate::chats::Avatar;
 use crate::lorebooks::LorebookPicker;
 use crate::socket::{ConnState, Socket};
-use crate::ui::{Actions, Field, Ic, Icon, Info, PageHeader, SaveStatus};
+use crate::ui::{Actions, Choose, Field, Ic, Icon, Info, Lead, PageHeader, Pick, SaveStatus};
 use crate::util::{chosen_file, confirm, new_id};
 
 #[component]
@@ -128,12 +128,47 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
     };
     let many = move || form.with(|s| s.personas.len() > 5);
 
-    let choose = move |set: fn(&mut UserSettings, Option<Uuid>)| {
-        move |ev: leptos::ev::Event| {
-            let id = Uuid::parse_str(&event_target_value(&ev)).ok();
-            edit(&|s| set(s, id));
-        }
+    let choose = move |key: &str, set: fn(&mut UserSettings, Option<Uuid>)| {
+        let id = Uuid::parse_str(key).ok();
+        edit(&|s| set(s, id));
     };
+    let connection_items = Signal::derive(move || {
+        connections
+            .get()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| Pick {
+                key: c.id.to_string(),
+                title: c.name,
+                detail: Some(c.model).filter(|m| !m.is_empty()),
+                lead: Some(Lead::Icon(Ic::Plug)),
+            })
+            .collect::<Vec<_>>()
+    });
+    let preset_list = Memo::new(move |_| presets.get().and_then(Result::ok).unwrap_or_default());
+    let preset_items = Signal::derive(move || {
+        preset_list
+            .get()
+            .into_iter()
+            .map(|p| Pick {
+                key: p.id.to_string(),
+                title: p.name,
+                detail: None,
+                lead: Some(Lead::Icon(Ic::Presets)),
+            })
+            .collect::<Vec<_>>()
+    });
+    // With none chosen (or it was deleted), replies use the first by name:
+    // show that one.
+    let current_preset = Signal::derive(move || {
+        preset_list.with(|list| {
+            let chosen = form.with(|s| s.preset_id).filter(|id| list.iter().any(|p| p.id == *id));
+            chosen
+                .or_else(|| list.iter().min_by_key(|p| p.name.to_lowercase()).map(|p| p.id))
+                .map(|id| id.to_string())
+        })
+    });
 
     view! {
         <PageHeader>
@@ -176,43 +211,25 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
         <section class="card stack">
             <h2>"Replies"</h2>
             <div class="fields two">
-                <Field label="Connection">
-                    <select on:change=choose(|s, id| s.connection_id = id)>
-                        <option value="">"(choose one)"</option>
-                        <Transition fallback=|| ()>
-                            {move || connections.get().and_then(Result::ok).map(|list| {
-                                list.into_iter().map(|c| {
-                                    let label = if c.model.is_empty() { c.name.clone() } else { format!("{} · {}", c.name, c.model) };
-                                    let id = c.id;
-                                    view! {
-                                        <option value=id.to_string() selected=move || form.with(|s| s.connection_id == Some(id))>{label}</option>
-                                    }
-                                }).collect_view()
-                            })}
-                        </Transition>
-                    </select>
+                <Field label="Connection" group=true>
+                    <Choose
+                        label="Connection"
+                        search="Search connections"
+                        none="Choose a connection"
+                        items=connection_items
+                        current=Signal::derive(move || form.with(|s| s.connection_id).map(|id| id.to_string()))
+                        on_pick=move |key| choose(&key, |s, id| s.connection_id = id)
+                        empty=Signal::derive(|| "No connections yet: add one under AI connections.".to_owned())
+                    />
                 </Field>
-                <Field label="Preset" hint="How prompts are put together, and sampling settings.">
-                    <select on:change=choose(|s, id| s.preset_id = id)>
-                        <Transition fallback=|| ()>
-                            {move || presets.get().and_then(Result::ok).map(|list| {
-                                // With none chosen (or it was deleted), replies use the
-                                // first by name: show that one.
-                                let fallback = list.iter().min_by_key(|p| p.name.to_lowercase()).map(|p| p.id);
-                                let ids: Vec<Uuid> = list.iter().map(|p| p.id).collect();
-                                let current = move || {
-                                    form.with(|s| s.preset_id).filter(|id| ids.contains(id)).or(fallback)
-                                };
-                                let current = Signal::derive(current);
-                                list.into_iter().map(|p| {
-                                    let id = p.id;
-                                    view! {
-                                        <option value=id.to_string() selected=move || current.get() == Some(id)>{p.name}</option>
-                                    }
-                                }).collect_view()
-                            })}
-                        </Transition>
-                    </select>
+                <Field label="Preset" hint="How prompts are put together, and sampling settings." group=true>
+                    <Choose
+                        label="Preset"
+                        search="Search presets"
+                        items=preset_items
+                        current=current_preset
+                        on_pick=move |key| choose(&key, |s, id| s.preset_id = id)
+                    />
                 </Field>
             </div>
             <div class="row"><a class="button secondary" href="/presets">"Edit presets"</a></div>

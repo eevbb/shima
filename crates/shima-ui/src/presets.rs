@@ -21,7 +21,8 @@ use crate::block_order::{self, Layout, Row, Slot, is_history};
 use crate::inspector::PromptInspector;
 use crate::socket::Socket;
 use crate::ui::{
-    Actions, Field, FieldLabel, Hint, Ic, Icon, NumberField, PageHeader, SaveStatus, Stepper, num, rich,
+    Actions, Choose, Field, FieldLabel, Hint, Ic, Icon, Lead, NumberField, PageHeader, Pick, SaveStatus,
+    Stepper, num, rich,
 };
 use crate::util::{chosen_file, confirm, new_id, plural};
 use shima_core::prompt::estimate_tokens;
@@ -477,7 +478,7 @@ impl Editor {
 fn kind_icon(kind: BlockKind) -> Ic {
     match kind {
         // The preset's own instructions, which a card can replace.
-        BlockKind::MainPrompt | BlockKind::PostHistory => Ic::Compass,
+        BlockKind::MainPrompt | BlockKind::PostHistory => Ic::Document,
         // The character's fields.
         BlockKind::Description
         | BlockKind::Personality
@@ -790,24 +791,23 @@ fn PresetEditor(mut initial: Preset) -> impl IntoView {
             </div>
 
             <aside class="card stack preset-preview">
-                <Field label="Preview with">
-                    <select on:change=move |ev| preview_chat.set(Uuid::parse_str(&event_target_value(&ev)).ok())>
-                        <Transition fallback=|| ()>
-                            {move || chats.get().and_then(Result::ok).map(|list| {
-                                if list.is_empty() {
-                                    return view! { <option value="">"(no chats yet)"</option> }.into_any();
-                                }
-                                list.into_iter().map(|c| {
-                                    let selected = preview_chat.get_untracked() == Some(c.id);
-                                    view! {
-                                        <option value=c.id.to_string() selected=selected>
-                                            {format!("{} · {}", c.title, c.character_name)}
-                                        </option>
-                                    }
-                                }).collect_view().into_any()
-                            })}
-                        </Transition>
-                    </select>
+                <Field label="Preview with" group=true>
+                    <Choose
+                        label="Preview with"
+                        search="Search chats"
+                        none="Choose a chat"
+                        items=Signal::derive(move || {
+                            chats.get().and_then(Result::ok).unwrap_or_default().into_iter().map(|c| Pick {
+                                key: c.id.to_string(),
+                                detail: Some(c.character_name.clone()),
+                                lead: Some(Lead::Avatar { name: c.character_name, url: None }),
+                                title: c.title,
+                            }).collect::<Vec<_>>()
+                        })
+                        current=Signal::derive(move || preview_chat.get().map(|id| id.to_string()))
+                        on_pick=move |key: String| preview_chat.set(Uuid::parse_str(&key).ok())
+                        empty=Signal::derive(|| "No chats yet.".to_owned())
+                    />
                 </Field>
                 <PromptInspector chat=preview_chat preset=Signal::derive(move || preset.get()) />
             </aside>

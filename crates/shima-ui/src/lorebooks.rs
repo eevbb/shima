@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::api;
 use crate::socket::Socket;
 use crate::ui::{
-    Actions, Field, Ic, Icon, NumberField, PageHeader, ParsedInput, Pick, SaveStatus, SearchList, num,
+    Actions, Field, Ic, Icon, Lead, NumberField, PageHeader, ParsedInput, Pick, SaveStatus, SearchList, num,
 };
 use crate::util::{chosen_file, confirm, plural};
 
@@ -623,12 +623,32 @@ fn EntryDetails(
 /// global ones): they're listed with where they come from, and can't be
 /// removed here. `card_book` is the character's own embedded book (name,
 /// entries), shown the same way.
+/// A book [`LorebookPicker`] shows as used from elsewhere.
+#[derive(Clone, PartialEq)]
+pub struct Locked {
+    pub book: LockedBook,
+    /// Where it comes from: "global", "character".
+    pub from: &'static str,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum LockedBook {
+    Library(Uuid),
+    /// The one embedded in a character's card.
+    Card {
+        name: String,
+        entries: usize,
+    },
+}
+
 #[component]
 pub fn LorebookPicker(
     #[prop(into)] selected: Signal<Vec<Uuid>>,
     on_change: impl Fn(Vec<Uuid>) + Copy + Send + Sync + 'static,
-    #[prop(optional, into)] locked: Signal<Vec<(Uuid, &'static str)>>,
-    #[prop(optional, into)] card_book: Signal<Option<(String, usize)>>,
+    /// Books used from elsewhere, shown first and in this order, tagged with
+    /// where they come from; they can't be removed here.
+    #[prop(optional, into)]
+    locked: Signal<Vec<Locked>>,
 ) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let books = LocalResource::new(move || {
@@ -638,18 +658,27 @@ pub fn LorebookPicker(
     let books = Memo::new(move |_| books.get().and_then(Result::ok));
     let adding = RwSignal::new(false);
     let root = NodeRef::<leptos::html::Div>::new();
-    let source = move |id: Uuid| locked.with(|l| l.iter().find(|(b, _)| *b == id).map(|(_, s)| *s));
-    // The books in use, in order: from elsewhere first, then the chosen ones.
+    let source = move |id: Uuid| {
+        locked.with(|l| l.iter().any(|b| matches!(b.book, LockedBook::Library(x) if x == id)))
+    };
+    // The books in use, in order: from elsewhere first, then the chosen
+    // ones: (name, entries, tag, removable id).
     let rows = move || {
         let all = books.get().unwrap_or_default();
-        let find = |id: Uuid| all.iter().find(|b| b.id == id).cloned();
-        let mut rows: Vec<(LorebookSummary, Option<&'static str>)> =
-            locked.get().into_iter().filter_map(|(id, from)| find(id).map(|b| (b, Some(from)))).collect();
+        let find = |id: Uuid| all.iter().find(|b| b.id == id);
+        let mut rows: Vec<(String, usize, Option<&'static str>, Option<Uuid>)> = locked
+            .get()
+            .into_iter()
+            .filter_map(|l| match l.book {
+                LockedBook::Library(id) => find(id).map(|b| (b.name.clone(), b.entries, Some(l.from), None)),
+                LockedBook::Card { name, entries } => Some((name, entries, Some(l.from), None)),
+            })
+            .collect();
         for id in selected.get() {
-            if source(id).is_none()
+            if !source(id)
                 && let Some(b) = find(id)
             {
-                rows.push((b, None));
+                rows.push((b.name.clone(), b.entries, None, Some(id)));
             }
         }
         rows
@@ -659,8 +688,13 @@ pub fn LorebookPicker(
             .get()
             .unwrap_or_default()
             .into_iter()
-            .filter(|b| source(b.id).is_none() && !selected.with(|s| s.contains(&b.id)))
-            .map(|b| Pick { key: b.id.to_string(), title: b.name, detail: Some(plural(b.entries, "entry")) })
+            .filter(|b| !source(b.id) && !selected.with(|s| s.contains(&b.id)))
+            .map(|b| Pick {
+                key: b.id.to_string(),
+                title: b.name,
+                detail: Some(plural(b.entries, "entry")),
+                lead: Some(Lead::Icon(Ic::Lorebooks)),
+            })
             .collect::<Vec<_>>()
     });
     let add = move |key: String| {
@@ -695,17 +729,12 @@ pub fn LorebookPicker(
     view! {
         <div class="stack tight lore-picker">
             {move || {
-                let card = card_book.get().map(|(name, entries)| row(name, entries, Some("character"), None));
                 let list = rows();
-                let empty = card.is_none() && list.is_empty();
+                let empty = list.is_empty();
                 view! {
                     {empty.then(|| view! { <p class="muted small">"None yet."</p> })}
                     <ul class="lore-picked">
-                        {card}
-                        {list.into_iter().map(|(b, from)| {
-                            let id = b.id;
-                            row(b.name, b.entries, from, from.is_none().then_some(id))
-                        }).collect_view()}
+                        {list.into_iter().map(|(name, entries, from, remove)| row(name, entries, from, remove)).collect_view()}
                     </ul>
                 }
             }}

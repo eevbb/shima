@@ -418,6 +418,16 @@ def check_chat_scroll(s, ids):
     s.goto(f"/chat/{ids['chat']}")
     page, f, w = s.page, s.failures, s.where("chat")
     scroller = page.locator(".messages")
+    gap = "e => e.scrollHeight - e.scrollTop - e.clientHeight"
+    page.wait_for_selector("article.msg")
+    page.wait_for_timeout(800)  # late layout: avatars, fonts
+    f.check(w, scroller.evaluate(gap) <= 4, f"a chat opens at the bottom ({scroller.evaluate(gap)}px left)")
+    # Also when opened from the list, inside the app.
+    s.goto("/")
+    page.locator("a[href='/chat/%s']" % ids["chat"]).first.click()
+    page.wait_for_selector("article.msg")
+    page.wait_for_timeout(800)
+    f.check(w, scroller.evaluate(gap) <= 4, f"and when opened from the chat list ({scroller.evaluate(gap)}px left)")
     before = page.locator("article.msg").count()
     box = page.locator(".composer textarea")
     box.fill("Hello there. Which road should we take?")
@@ -613,10 +623,19 @@ def check_preset_editor(s, ids):
         page.mouse.move(40, vh - 12)
         page.wait_for_timeout(16)
     f.check(w, bar and bar["y"] < vh - 60, "holding a block at the edge scrolls the list")
-    target = bar["y"] + bar["height"] + 4
+    # Aim at the bar as it is now, each step: the list may still be
+    # scrolling while the pointer leaves the edge.
+    y = vh - 12
     for i in range(1, 9):
-        page.mouse.move(40, (vh - 12) + (target - (vh - 12)) * i / 8)
+        live = bar_loc.bounding_box() or bar
+        target = live["y"] + live["height"] + 4
+        y = y + (target - y) * i / 8 if i < 8 else target
+        page.mouse.move(40, y)
         page.wait_for_timeout(16)
+    for _ in range(5):  # settle on it once the list has stopped
+        live = bar_loc.bounding_box() or bar
+        page.mouse.move(40, live["y"] + live["height"] + 4)
+        page.wait_for_timeout(32)
     page.mouse.up()
     page.wait_for_timeout(200)
     nested = block_names(page, nested=True)
@@ -762,8 +781,12 @@ def check_personas(s, ids):
     page.wait_for_selector("text=Saved.", timeout=5000)
     f.check(w, page.locator(".persona").count() == 3, "a new persona can be added")
     f.check(w, page.locator(".persona-row", has_text="Vex").locator("text=A thief.").count() == 1, "its line shows the description")
-    preset = page.locator("label", has_text="Preset").locator("select option:checked").inner_text()
-    f.check(w, preset and "first one" not in preset, f"the preset select names the preset ({preset!r})")
+    preset = page.locator("button.choose-button[aria-label=Preset]").inner_text().strip()
+    f.check(w, preset and "Choose" not in preset, f"the preset picker names the preset ({preset!r})")
+    connection = page.locator("button.choose-button[aria-label=Connection]")
+    connection.click()
+    f.check(w, page.locator(".search-pop li[role=option]").count() >= 1, "connections are picked from a list")
+    page.keyboard.press("Escape")
     f.check(w, page.locator("h2", has_text="Global lorebooks").count() == 1, "global lorebooks are called that")
     account = page.locator("section", has=page.locator("h2", has_text="Account")).inner_text()
     f.check(w, "tester admin" in account, "a space before the admin tag")
@@ -774,17 +797,20 @@ def check_personas(s, ids):
     f.check(w, page.locator(".composer .composer-avatar .avatar").count() == 1, "your persona's picture is beside the message box")
     tools = page.locator(".composer-wrap .tools")
     order = tools.evaluate("t => [...t.children].map(c => c.className || c.tagName)")
-    f.check(w, "persona" in order[0] and any("secondary" in c for c in order[-1:]), f"name on the left, actions on the right ({order})")
-    picker = page.locator("select[aria-label=Persona]")
+    f.check(w, "choose" in order[0] and any("secondary" in c for c in order[-1:]), f"name on the left, actions on the right ({order})")
+    picker = page.locator("button.choose-button[aria-label=Persona]")
     f.check(w, picker.count() == 1, "the chat has a persona picker")
-    if picker.count():
-        picker.select_option(label="Sir Reginald")
+    def choose(name):
+        picker.click()
+        page.locator(".search-pop li[role=option]", has_text=name).click()
         page.wait_for_timeout(300)
+    if picker.count():
+        choose("Sir Reginald")
+        f.check(w, "Sir Reginald" in picker.inner_text(), "the picker shows the chosen persona")
         prompt = s.context.request.post(f"/api/chats/{ids['chat']}/prompt", data={}).json()
         text = json.dumps(prompt)
         f.check(w, "A knight." in text and "Sir Reginald" in text, "the prompt uses the chosen persona")
-        picker.select_option(label="Mo")
-        page.wait_for_timeout(300)
+        choose("Mo")
     s.no_errors("personas")
 
 
@@ -804,15 +830,25 @@ def check_lore_panel(s, ids):
     f.check(w, "character" in row("World"), "a book linked to the character")
     f.check(w, "global" in row("Willowmere"), "a global book")
     f.check(w, not row("Old magic"), "books not in use aren't listed")
+    at = lambda name: next((i for i, t in enumerate(texts) if name in t), -1)
+    f.check(w, 0 <= at("Willowmere") < at("card lorebook") < at("World"), f"global first, then the character's ({texts})")
     f.check(w, panel.locator(".lore-pick button[title=Remove]").count() == 0, "books from elsewhere can't be removed here")
     f.check(w, panel.locator("p.hint").count() == 0, "no explanation paragraph")
     panel.locator("button", has_text="Add lorebook").click()
     found = panel.locator(".search-pop li[role=option]").all_inner_texts()
     f.check(w, len(found) == 1 and "Old magic" in found[0], f"the search offers only books not in use ({found})")
+    pop = page.locator(".search-pop").bounding_box()
+    vw, vh = page.viewport_size["width"], page.viewport_size["height"]
+    f.check(w, pop and pop["x"] >= 0 and pop["x"] + pop["width"] <= vw and pop["y"] >= 0 and pop["y"] + pop["height"] <= vh,
+            f"the search list fits on screen ({pop})")
+    scrollbars = panel.evaluate("p => [p, ...p.querySelectorAll('*')].filter(e => !e.closest('.search-pop') && e.scrollHeight > e.clientHeight + 1 && getComputedStyle(e).overflowY !== 'visible').length")
+    f.check(w, scrollbars == 0, f"opening it doesn't make the panel scroll ({scrollbars})")
     panel.locator(".search-pop input").fill("magic")
     panel.locator(".search-pop input").press("Enter")
     page.wait_for_timeout(300)
     f.check(w, button.inner_text().strip() == "Lore · 4", "adding one adds it to the chat")
+    texts = [t.replace("\n", " ") for t in panel.locator(".lore-pick").all_inner_texts()]
+    f.check(w, "Old magic" in texts[-1], f"the chat's own books come last ({texts})")
     s.shot("lore-panel", whole=False)
     panel.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
     page.wait_for_timeout(300)
@@ -834,19 +870,24 @@ def check_character_page(s, ids):
     page.wait_for_timeout(500)
     f.check(w, page.evaluate("document.querySelector('.page h1')?.dataset.mark") == "kept", "linking a lorebook doesn't rebuild the page")
     page.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
-    # Greetings can be reordered.
+    # The first message and the alternates are one list, in order.
     page.locator("button", has_text="Edit").first.click()
-    add = page.locator("button", has_text="Add a greeting")
-    add.click()
-    add.click()
-    rows = page.locator(".field", has=page.locator(".field-label", has_text="Alternate greetings")).locator(".row.top")
-    rows.nth(0).locator("textarea").fill("First")
+    f.check(w, page.locator(".field-label", has_text="First message").count() == 0, "no separate first message field")
+    rows = page.locator("[role=group][aria-label=Greetings] .row.top")
+    first = rows.nth(0).locator("textarea").input_value()
+    f.check(w, rows.count() == 1 and first.startswith(GREETING[:20]), f"the card's greeting is the first ({rows.count()} rows)")
+    page.locator("button", has_text="Add a greeting").click()
     rows.nth(1).locator("textarea").fill("Second")
     f.check(w, rows.nth(0).locator("button[title='Move up']").is_disabled(), "the first greeting can't move up")
-    rows.nth(0).locator("button[title='Move down']").click()
+    rows.nth(1).locator("button[title='Move up']").click()
     order = [rows.nth(i).locator("textarea").input_value() for i in range(2)]
-    f.check(w, order == ["Second", "First"], f"greetings move down ({order})")
+    f.check(w, order == ["Second", first], f"greetings move up ({[o[:12] for o in order]})")
     s.shot("character-greetings", whole=False)
+    page.locator("button[type=submit]", has_text="Save").click()
+    page.wait_for_timeout(500)
+    saved = s.context.request.get(f"/api/characters/{ids['aki']}").json()["fields"]
+    f.check(w, saved["first_mes"] == "Second" and saved["alternate_greetings"] == [first],
+            f"the first one saves as the first message ({saved['first_mes'][:12]!r}, {len(saved['alternate_greetings'])} others)")
     s.no_errors("character page")
 
 
@@ -917,7 +958,7 @@ def main():
     args = ap.parse_args()
     out = Path(args.out)
     shutil.rmtree(out, ignore_errors=True)
-    out.mkdir(parents=True)
+    out.mkdir(parents=True, exist_ok=True)
 
     exe = ROOT / "target" / "debug" / ("shima.exe" if os.name == "nt" else "shima")
     if not args.no_build:
