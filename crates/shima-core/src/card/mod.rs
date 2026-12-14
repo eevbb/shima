@@ -338,11 +338,11 @@ pub fn from_value(value: Value) -> Result<(CharacterCard, SpecVersion), CardErro
         let data: CardData = serde_json::from_value(data)?;
         return Ok((CharacterCard { data, extra: obj }, spec));
     }
-    from_v1(obj).map(|card| (card, SpecVersion::V1))
+    from_v1(&obj).map(|card| (card, SpecVersion::V1))
 }
 
-/// V1 (TavernAI) cards, plus the older Pygmalion/Gradio field names.
-fn from_v1(obj: Map<String, Value>) -> Result<CharacterCard, CardError> {
+/// V1 (`TavernAI`) cards, plus the older Pygmalion/Gradio field names.
+fn from_v1(obj: &Map<String, Value>) -> Result<CharacterCard, CardError> {
     let text = |keys: &[&str]| {
         keys.iter().find_map(|k| obj.get(*k).and_then(Value::as_str)).map(str::to_owned).unwrap_or_default()
     };

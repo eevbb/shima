@@ -20,3 +20,6 @@ uuid = { workspace = true }
 leptos_router = "0.8.17"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 emojis = "0.9.1"
+
+[lints]
+workspace = true

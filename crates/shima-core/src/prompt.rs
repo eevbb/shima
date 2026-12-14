@@ -112,7 +112,6 @@ fn render_block(
     };
     let has = |s: &str| !s.trim().is_empty();
     match block.kind {
-        BlockKind::ChatHistory => Vec::new(),
         BlockKind::Custom => render_part(&block.content, block, env).into_iter().collect(),
         BlockKind::MainPrompt => with_card_override(&d.system_prompt, env).into_iter().collect(),
         BlockKind::PostHistory => with_card_override(&d.post_history_instructions, env).into_iter().collect(),
@@ -138,7 +137,8 @@ fn render_block(
             .into_iter()
             .filter_map(|ex| with_value("example", ex, env))
             .collect(),
-        // A marker whose source is empty adds nothing.
+        // Chat history is placed by the caller, and a marker whose source is
+        // empty adds nothing.
         _ => Vec::new(),
     }
 }
@@ -314,7 +314,7 @@ mod tests {
                 post_history_instructions: "Be brief. {{original}}".into(),
                 ..CardData::default()
             },
-            extra: Default::default(),
+            extra: serde_json::Map::default(),
         }
     }
 
@@ -418,7 +418,7 @@ mod tests {
     fn drops_oldest_history_over_budget_but_keeps_the_newest() {
         let card = CharacterCard {
             data: CardData { name: "A".into(), ..Default::default() },
-            extra: Default::default(),
+            extra: serde_json::Map::default(),
         };
         let long = "x".repeat(700); // ~200 tokens
         let history: Vec<_> = (0..10).map(|_| h(Role::User, &long)).collect();

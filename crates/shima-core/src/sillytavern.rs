@@ -29,9 +29,16 @@ fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
+// `as` saturates, which is what a lenient reader wants for out-of-range floats.
+#[allow(clippy::cast_possible_truncation)]
 fn int_of(v: &Value, key: &str) -> Option<i64> {
     let v = v.get(key)?;
     v.as_i64().or_else(|| v.as_f64().map(|f| f.round() as i64)).or_else(|| v.as_str()?.trim().parse().ok())
+}
+
+/// A positive count, if there is one that fits.
+fn count_of(v: &Value, key: &str) -> Option<u32> {
+    int_of(v, key).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)
 }
 
 fn bool_of(v: &Value, key: &str) -> Option<bool> {
@@ -190,7 +197,7 @@ pub fn preset(value: &Value, name: &str) -> Result<Preset, ImportError> {
         return Err(format("not a SillyTavern preset: expected a `prompts` list"));
     };
     let by_id = |id: &str| prompts.iter().find(|p| str_of(p, "identifier") == Some(id));
-    // The order for "all characters" (100001), else the first one.
+    // The order for "all characters" (100_001), else the first one.
     let orders = value.get("prompt_order").and_then(Value::as_array).cloned().unwrap_or_default();
     let order = orders
         .iter()
@@ -230,14 +237,14 @@ pub fn preset(value: &Value, name: &str) -> Result<Preset, ImportError> {
     let float = |key: &str| value.get(key).and_then(Value::as_f64);
     s.temperature = float("temperature");
     s.top_p = float("top_p");
-    s.top_k = int_of(value, "top_k").filter(|k| *k > 0).map(|k| k as u32);
+    s.top_k = count_of(value, "top_k");
     s.frequency_penalty = float("frequency_penalty");
     s.presence_penalty = float("presence_penalty");
-    if let Some(n) = int_of(value, "openai_max_context").filter(|n| *n > 0) {
-        s.context_tokens = n as u32;
+    if let Some(n) = count_of(value, "openai_max_context") {
+        s.context_tokens = n;
     }
-    if let Some(n) = int_of(value, "openai_max_tokens").filter(|n| *n > 0) {
-        s.max_tokens = n as u32;
+    if let Some(n) = count_of(value, "openai_max_tokens") {
+        s.max_tokens = n;
     }
     Ok(preset)
 }
@@ -264,12 +271,12 @@ fn preset_block(p: &Value, enabled: bool, so_far: &[PromptBlock]) -> Option<Prom
     let mut block = PromptBlock::new(kind);
     block.enabled = enabled;
     if let Some(name) = str_of(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
-        block.name = name.to_owned();
+        name.clone_into(&mut block.name);
     }
     // Markers have no text in SillyTavern: keep shima's template for them.
     let content = str_of(p, "content").unwrap_or_default();
     if !bool_of(p, "marker").unwrap_or(false) || kind == BlockKind::Custom {
-        block.content = content.to_owned();
+        content.clone_into(&mut block.content);
     }
     block.role = match str_of(p, "role") {
         Some("user") => Role::User,
@@ -277,7 +284,8 @@ fn preset_block(p: &Value, enabled: bool, so_far: &[PromptBlock]) -> Option<Prom
         _ => Role::System,
     };
     if kind != BlockKind::ChatHistory && int_of(p, "injection_position") == Some(1) {
-        block.depth = Some(int_of(p, "injection_depth").unwrap_or(4).max(0) as u32);
+        block.depth =
+            Some(int_of(p, "injection_depth").map_or(4, |d| u32::try_from(d.max(0)).unwrap_or(u32::MAX)));
     }
     block.allow_card_override = !bool_of(p, "forbid_overrides").unwrap_or(false);
     Some(block)
@@ -346,7 +354,7 @@ pub fn chat(text: &str, now: u64) -> Result<Chat, ImportError> {
         let reasoning = m.get("extra").and_then(|x| str_of(x, "reasoning")).unwrap_or_default();
         let infos = m.get("swipe_info").and_then(Value::as_array);
         let mut swipes: Vec<Swipe> = match m.get("swipes").and_then(Value::as_array) {
-            Some(list) if !list.is_empty() => list
+            Some(found) if !found.is_empty() => found
                 .iter()
                 .enumerate()
                 .map(|(j, s)| {
@@ -371,10 +379,11 @@ pub fn chat(text: &str, now: u64) -> Result<Chat, ImportError> {
                 gen_info: None,
             }],
         };
-        let active = int_of(&m, "swipe_id").unwrap_or(0).clamp(0, swipes.len() as i64 - 1) as usize;
+        let active =
+            int_of(&m, "swipe_id").and_then(|i| usize::try_from(i).ok()).unwrap_or(0).min(swipes.len() - 1);
         // The message text is what was shown: trust it over a stale swipe.
         if swipes[active].text != text {
-            swipes[active].text = text.to_owned();
+            text.clone_into(&mut swipes[active].text);
         }
         chat.messages.push(ChatMessage {
             speaker,
@@ -389,6 +398,8 @@ pub fn chat(text: &str, now: u64) -> Result<Chat, ImportError> {
 
 /// SillyTavern has written dates as milliseconds, ISO 8601, and
 /// `"January 2, 2024 3:04pm"` (local time; read as UTC here).
+// Positive milliseconds; dropping the fraction is intended.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn parse_time(v: &Value) -> Option<u64> {
     match v {
         Value::Number(n) => n.as_f64().filter(|f| *f > 0.0).map(|f| f as u64),
@@ -431,22 +442,22 @@ fn to_ms(y: i64, mo: u32, d: u32, h: u32, mi: u32, s: u32, ms: u32) -> Option<u6
 fn parse_iso(s: &str) -> Option<u64> {
     let num = |t: &str| t.parse::<u32>().ok();
     let (date, time) = s.split_once(['T', ' ']).unwrap_or((s, ""));
-    let mut d = date.split('-');
-    let (y, mo, day) = (d.next()?.parse::<i64>().ok()?, num(d.next()?)?, num(d.next()?)?);
+    let mut ymd = date.split('-');
+    let (year, mo, day) = (ymd.next()?.parse::<i64>().ok()?, num(ymd.next()?)?, num(ymd.next()?)?);
     let time = time.trim_end_matches('Z');
     let time = time.split(['+', 'Z']).next().unwrap_or_default();
     let (mut h, mut mi, mut sec, mut ms) = (0, 0, 0, 0);
     if !time.is_empty() {
-        let mut t = time.split(':');
-        h = num(t.next()?)?;
-        mi = num(t.next()?)?;
-        if let Some(rest) = t.next() {
+        let mut hms = time.split(':');
+        h = num(hms.next()?)?;
+        mi = num(hms.next()?)?;
+        if let Some(rest) = hms.next() {
             let (whole, frac) = rest.split_once('.').unwrap_or((rest, ""));
             sec = num(whole)?;
             ms = frac.get(..3.min(frac.len())).and_then(|f| format!("{f:0<3}").parse().ok()).unwrap_or(0);
         }
     }
-    to_ms(y, mo, day, h, mi, sec, ms)
+    to_ms(year, mo, day, h, mi, sec, ms)
 }
 
 /// `January 2, 2024 3:04pm` or `January 2, 2024 15:04`.
@@ -455,7 +466,7 @@ fn parse_human(s: &str) -> Option<u64> {
         ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
     let mut parts = s.split_whitespace();
     let month = parts.next()?.to_ascii_lowercase();
-    let mo = MONTHS.iter().position(|m| month.starts_with(m))? as u32 + 1;
+    let mo: u32 = (1..).zip(MONTHS).find(|(_, m)| month.starts_with(m))?.0;
     let day = parts.next()?.trim_end_matches(',').parse().ok()?;
     let year = parts.next()?.parse().ok()?;
     let (mut h, mut mi) = (0, 0);
@@ -539,8 +550,8 @@ mod tests {
                 {"identifier": "unused", "name": "Spare", "role": "system", "content": "Spare text."}
             ],
             "prompt_order": [
-                {"character_id": 100000, "order": [{"identifier": "main", "enabled": true}]},
-                {"character_id": 100001, "order": [
+                {"character_id": 100_000, "order": [{"identifier": "main", "enabled": true}]},
+                {"character_id": 100_001, "order": [
                     {"identifier": "main", "enabled": true},
                     {"identifier": "charDescription", "enabled": true},
                     {"identifier": "abc-123", "enabled": true},

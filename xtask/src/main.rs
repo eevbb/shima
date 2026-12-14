@@ -1,5 +1,7 @@
 //! Build helper: `cargo xtask <command>`. Keeps everything in Rust/cargo, no make/just/node.
 
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
 
@@ -14,7 +16,7 @@ commands:
   check   fmt --check, clippy (native + wasm) and tests";
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_owned()
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask sits in the workspace root").to_owned()
 }
 
 fn ui_dir() -> PathBuf {
@@ -23,8 +25,8 @@ fn ui_dir() -> PathBuf {
 
 fn run(cmd: &mut Command) -> Result<(), String> {
     eprintln!("$ {cmd:?}");
-    let status = cmd.status().map_err(|e| format!("failed to start {:?}: {e}", cmd.get_program()))?;
-    if status.success() { Ok(()) } else { Err(format!("{:?} failed ({status})", cmd.get_program())) }
+    let status = cmd.status().map_err(|e| format!("failed to start {}: {e}", cmd.get_program().display()))?;
+    if status.success() { Ok(()) } else { Err(format!("{} failed ({status})", cmd.get_program().display())) }
 }
 
 fn cargo() -> Command {
@@ -197,11 +199,11 @@ mod tests {
 
     #[test]
     fn finds_unbraced_comparisons_in_markup() {
-        assert!(unbraced_comparison(r#"<button disabled=move || i >= last() on:click=x>"#).is_some());
-        assert!(unbraced_comparison(r#"    disabled=move || a + 1 >= count || busy()"#).is_some());
-        assert!(unbraced_comparison(r#"<button disabled={move || i >= last()}>"#).is_none());
-        assert!(unbraced_comparison(r#"    let ok = move || a >= b;"#).is_none());
-        assert!(unbraced_comparison(r#"<button disabled=move || i == 0>"#).is_none());
-        assert!(unbraced_comparison(r#"if x == y && a > b {"#).is_none());
+        assert!(unbraced_comparison(r"<button disabled=move || i >= last() on:click=x>").is_some());
+        assert!(unbraced_comparison(r"    disabled=move || a + 1 >= count || busy()").is_some());
+        assert!(unbraced_comparison(r"<button disabled={move || i >= last()}>").is_none());
+        assert!(unbraced_comparison(r"    let ok = move || a >= b;").is_none());
+        assert!(unbraced_comparison(r"<button disabled=move || i == 0>").is_none());
+        assert!(unbraced_comparison(r"if x == y && a > b {").is_none());
     }
 }

@@ -18,9 +18,25 @@ uuid = { version = "1.29.3", features = ["serde"] }
 anyhow = "1.0.105"
 thiserror = "2.0.21"
 
-[profile.release]
-lto = "thin"
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+# Pedantic lints that only fit published libraries: nothing outside this
+# workspace calls these crates, so `#[must_use]` on every getter and
+# `# Errors` / `# Panics` doc sections would be noise.
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Leptos components are one function per view; their length is mostly markup.
+too_many_lines = "allow"
 
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+# The UI ships over the network, so it is built for size; LTO and
+# codegen-units come from the release profile above.
 [profile.release.package.shima-ui]
 opt-level = "z"
-codegen-units = 1

@@ -37,7 +37,7 @@ fn finite_in(v: Option<f64>, lo: f64, hi: f64) -> Option<f64> {
 
 /// Check a preset and tidy it up (ids, names, ranges).
 fn validate(mut p: Preset) -> Result<Preset, PresetError> {
-    p.name = p.name.trim().to_owned();
+    p.name = String::from(p.name.trim());
     if p.name.is_empty() || p.name.chars().count() > 80 {
         return Err(invalid("give the preset a name (up to 80 characters)"));
     }
@@ -57,7 +57,7 @@ fn validate(mut p: Preset) -> Result<Preset, PresetError> {
             _ => String::new(),
         };
         if block.name.is_empty() {
-            block.name = block.kind.label().to_owned();
+            block.kind.label().clone_into(&mut block.name);
         }
         block.depth = match block.kind {
             BlockKind::ChatHistory => None,

@@ -3,6 +3,8 @@
 //! Pure Rust with no IO, so it compiles for both the server and the
 //! browser (wasm32).
 
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
 pub mod card;
 mod lenient;
 pub mod lorebook;

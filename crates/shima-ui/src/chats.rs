@@ -15,6 +15,7 @@ use crate::ui::{Actions, Ic, Icon, PageHeader};
 use crate::util::{ago, chosen_file, confirm, initial, when};
 
 #[component]
+#[allow(clippy::needless_pass_by_value)] // component props are owned
 pub fn Avatar(name: String, url: Option<String>) -> impl IntoView {
     match url {
         Some(url) => view! { <img class="avatar" src=url alt="" loading="lazy" /> }.into_any(),
@@ -27,15 +28,31 @@ pub fn character_avatar(characters: &[CharacterSummary], id: Option<Uuid>) -> Op
     c.has_avatar.then(|| api::avatar_url(c.id, c.updated_at))
 }
 
+/// A new chat's title: "Chat with Aki - 2026/12/14 18:05:09", in local time.
+pub fn new_chat_title(name: &str) -> String {
+    let d = js_sys::Date::new_0();
+    format!(
+        "Chat with {name} - {}/{:02}/{:02} {:02}:{:02}:{:02}",
+        d.get_full_year(),
+        d.get_month() + 1,
+        d.get_date(),
+        d.get_hours(),
+        d.get_minutes(),
+        d.get_seconds()
+    )
+}
+
 /// Start a chat with a character and open it.
 pub fn start_chat(
     navigate: impl Fn(&str, NavigateOptions) + 'static,
     character_id: Uuid,
+    name: &str,
     error: RwSignal<Option<String>>,
 ) {
+    let title = Some(new_chat_title(name));
     spawn_local(async move {
-        match api::create_chat(&NewChat { character_id, title: None }).await {
-            Ok(chat) => navigate(&format!("/chat/{}", chat.id), Default::default()),
+        match api::create_chat(&NewChat { character_id, title }).await {
+            Ok(chat) => navigate(&format!("/chat/{}", chat.id), NavigateOptions::default()),
             Err(e) => error.set(Some(e)),
         }
     });
@@ -60,7 +77,7 @@ pub fn ChatsPage() -> impl IntoView {
         let Some(file) = chosen_file(&ev) else { return };
         spawn_local(async move {
             match api::import_chat(&file, None).await {
-                Ok(chat) => navigate.get_value()(&format!("/chat/{}", chat.id), Default::default()),
+                Ok(chat) => navigate.get_value()(&format!("/chat/{}", chat.id), NavigateOptions::default()),
                 Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
             }
         });
@@ -87,10 +104,11 @@ pub fn ChatsPage() -> impl IntoView {
                                 <ul class="list">
                                     {list.into_iter().map(|c| {
                                         let id = c.id;
+                                        let name = c.name.clone();
                                         let url = c.has_avatar.then(|| api::avatar_url(c.id, c.updated_at));
                                         view! {
                                             <li>
-                                                <button class="list-item" on:click=move |_| start_chat(navigate.get_value(), id, error)>
+                                                <button class="list-item" on:click=move |_| start_chat(navigate.get_value(), id, &name, error)>
                                                     <Avatar name=c.name.clone() url />
                                                     <span class="grow">
                                                         <strong>{c.name.clone()}</strong>

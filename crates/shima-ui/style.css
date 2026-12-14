@@ -231,9 +231,8 @@ button.info:hover { color: var(--accent); }
   display: flex; align-items: center; gap: var(--sp-2); width: 100%; justify-content: flex-start;
   background: transparent; border: none; color: var(--text); padding: 8px 10px; min-height: var(--control-h); font-weight: 400;
 }
-.action-menu button:hover:not(:disabled), .action-menu button:focus-visible { background: var(--panel-2); }
+.action-menu button:hover, .action-menu button:focus-visible { background: var(--panel-2); }
 .action-menu button.danger { color: var(--error); }
-.action-menu button:disabled { opacity: 0.45; cursor: default; }
 /* A secret with a show/hide button attached. */
 .secret-input { display: flex; width: 100%; }
 .secret-input > input { flex: 1; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
@@ -460,17 +459,17 @@ button.info:hover { color: var(--accent); }
 }
 .swipe-count:hover:not(:disabled) { border-color: var(--border); color: var(--text); }
 .swipe-count:disabled { opacity: 1; cursor: default; }
-/* A message's versions (Versions). */
-.versions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
-.version { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-2) var(--sp-3); }
-.version-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-1) var(--sp-2); }
-.version-title { display: flex; align-items: center; gap: var(--sp-2); white-space: nowrap; }
-.version-actions { display: flex; gap: 2px; margin-left: auto; }
-.version.shown { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
-.version-text {
+/* A message's swipes (SwipeList). */
+.swipe-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.swipe-item { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-2) var(--sp-3); }
+.swipe-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-1) var(--sp-2); }
+.swipe-title { display: flex; align-items: center; gap: var(--sp-2); white-space: nowrap; }
+.swipe-actions { display: flex; gap: 2px; margin-left: auto; }
+.swipe-item.shown { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+.swipe-text {
   max-height: 9.5em; overflow: hidden; position: relative; font-size: 0.92rem;
 }
-.version-text.long { mask-image: linear-gradient(to bottom, #000 calc(100% - 2.5em), transparent); }
+.swipe-text.long { mask-image: linear-gradient(to bottom, #000 calc(100% - 2.5em), transparent); }
 .typing { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.3; } }
 .composer-wrap {

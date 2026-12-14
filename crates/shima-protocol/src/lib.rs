@@ -3,6 +3,8 @@
 //! Everything here must compile for both native and `wasm32-unknown-unknown`,
 //! so keep it to plain serde types with no IO.
 
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
 pub mod chat;
 pub mod presets;
 
@@ -45,7 +47,7 @@ pub struct UserInfo {
 }
 
 pub mod auth {
-    use super::*;
+    use super::{Deserialize, Serialize, UserInfo};
 
     /// `GET /api/auth/status`
     #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,7 +80,7 @@ pub mod connections {
     //! in a keyring of named keys that connections point to. They're
     //! write-only: the server never sends a key back, only a hint of it.
 
-    use super::*;
+    use super::{Deserialize, Serialize, Uuid};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -171,7 +173,7 @@ pub mod connections {
         /// Whether requests to this provider carry `param`. The adapters and
         /// the preset editor both go by this.
         pub fn supports(self, param: SamplingParam) -> bool {
-            use SamplingParam::*;
+            use SamplingParam::{FrequencyPenalty, PresencePenalty, Stop, Temperature, TopK, TopP};
             match param {
                 Temperature | TopP | Stop => true,
                 TopK => matches!(self, Self::Anthropic | Self::Gemini | Self::OpenRouter | Self::Custom),
@@ -316,7 +318,7 @@ pub mod connections {
 pub mod characters {
     //! The character library.
 
-    use super::*;
+    use super::{Deserialize, Serialize, Uuid};
     use crate::chat::CharacterId;
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -391,7 +393,7 @@ pub mod characters {
 }
 
 pub mod settings {
-    use super::*;
+    use super::{Deserialize, Serialize, Uuid};
 
     /// Who the user plays as: the name characters call them (`{{user}}`) and
     /// a description added to the prompt (`{{persona}}`).
@@ -503,7 +505,7 @@ pub mod settings {
 pub mod lorebooks {
     //! Standalone lorebooks (the books themselves are `shima_core::lorebook::Lorebook`).
 
-    use super::*;
+    use super::{Deserialize, Serialize, Uuid};
 
     /// `GET /api/lorebooks`
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -517,7 +519,7 @@ pub mod lorebooks {
 }
 
 pub mod ws {
-    use super::*;
+    use super::{Deserialize, Serialize, UserInfo, Uuid};
     use crate::chat::{Chat, ChatCommand, ChatEvent, ChatId, Generation, GenerationOutcome};
 
     /// Messages sent by the browser over `/api/ws`.

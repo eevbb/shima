@@ -121,7 +121,8 @@ fn roll(spec: &str, env: &mut dyn MacroEnv) -> Option<i64> {
     if sides == 0 || dice == 0 || dice > 100 || sides > 1_000_000 {
         return None;
     }
-    let total: i64 = (0..dice).map(|_| env.random_index(sides as usize) as i64 + 1).sum();
+    let total: i64 =
+        (0..dice).map(|_| i64::try_from(env.random_index(sides as usize)).unwrap_or(0) + 1).sum();
     Some(total + modifier)
 }
 
@@ -134,15 +135,12 @@ fn replace_legacy_placeholders(text: &str, env: &mut dyn MacroEnv, out: &mut Str
         let lookup = [("<user>", "user"), ("<bot>", "char"), ("<char>", "char")]
             .into_iter()
             .find(|(tag, _)| tail.get(..tag.len()).is_some_and(|t| t.eq_ignore_ascii_case(tag)));
-        match lookup.and_then(|(tag, name)| env.value(name).map(|v| (tag.len(), v))) {
-            Some((len, value)) => {
-                out.push_str(&value);
-                rest = &tail[len..];
-            }
-            None => {
-                out.push('<');
-                rest = &tail[1..];
-            }
+        if let Some((len, value)) = lookup.and_then(|(tag, name)| env.value(name).map(|v| (tag.len(), v))) {
+            out.push_str(&value);
+            rest = &tail[len..];
+        } else {
+            out.push('<');
+            rest = &tail[1..];
         }
     }
     out.push_str(rest);

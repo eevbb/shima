@@ -230,7 +230,7 @@ impl Actor {
         self.chat.id()
     }
 
-    fn broadcast(&mut self, msg: ServerMsg) {
+    fn broadcast(&mut self, msg: &ServerMsg) {
         self.subs.retain(|_, outbox| outbox.send(msg.clone()).is_ok());
     }
 
@@ -239,7 +239,7 @@ impl Actor {
             running.task.abort();
         }
         let chat_id = self.id();
-        self.broadcast(ServerMsg::ChatClosed { chat_id, reason: reason.to_owned() });
+        self.broadcast(&ServerMsg::ChatClosed { chat_id, reason: reason.to_owned() });
         self.subs.clear();
     }
 
@@ -319,7 +319,7 @@ impl Actor {
             self.recent.push_back(event.clone());
         }
         let chat_id = self.id();
-        self.broadcast(ServerMsg::Events { chat_id, events });
+        self.broadcast(&ServerMsg::Events { chat_id, events });
         self.save_summary().await;
         Ok(())
     }
@@ -363,22 +363,24 @@ impl Actor {
                 self.check_idle()?;
                 let prepared = self.prepare(user).await?;
                 if !text.trim().is_empty() {
-                    let op = self.user_message(user, &prepared.prompt.playing, text);
+                    let op = Self::user_message(user, &prepared.prompt.playing, text);
                     self.commit(vec![op], by).await?;
                 }
-                self.start(prepared, user, GenerationKind::New)
+                self.start(prepared, user, GenerationKind::New);
+                Ok(())
             }
             ChatCommand::Post { text } => {
                 self.check_idle()?;
                 let settings = self.state.settings.get(user.id).await;
                 let op =
-                    self.user_message(user, &playing(user, &settings, self.persona_choice().await), text);
+                    Self::user_message(user, &playing(user, &settings, self.persona_choice().await), text);
                 self.commit(vec![op], by).await
             }
             ChatCommand::Generate => {
                 self.check_idle()?;
                 let prepared = self.prepare(user).await?;
-                self.start(prepared, user, GenerationKind::New)
+                self.start(prepared, user, GenerationKind::New);
+                Ok(())
             }
             ChatCommand::Regenerate => {
                 self.check_idle()?;
@@ -388,7 +390,8 @@ impl Actor {
                     Some(m) if m.author.is_character() => GenerationKind::Swipe,
                     _ => GenerationKind::New,
                 };
-                self.start(prepared, user, kind)
+                self.start(prepared, user, kind);
+                Ok(())
             }
             ChatCommand::Continue => {
                 self.check_idle()?;
@@ -397,7 +400,8 @@ impl Actor {
                     _ => return Err("Only a character's last message can be continued.".into()),
                 }
                 let prepared = self.prepare(user).await?;
-                self.start(prepared, user, GenerationKind::Continue)
+                self.start(prepared, user, GenerationKind::Continue);
+                Ok(())
             }
             ChatCommand::Abort => {
                 if self.running.is_some() {
@@ -498,6 +502,12 @@ impl Actor {
                 };
                 self.commit(vec![ChatOp::AuthorSet { message_id, author }], by).await
             }
+            ChatCommand::AddSwipe { message_id } => {
+                self.check_not_generating_into(message_id)?;
+                self.message(message_id)?;
+                let swipe = Swipe::new("", now_ms());
+                self.commit(vec![ChatOp::SwipeAdded { message_id, swipe }], by).await
+            }
             ChatCommand::MoveSwipe { message_id, from, to } => {
                 self.check_not_generating_into(message_id)?;
                 self.commit(vec![ChatOp::SwipeMoved { message_id, from, to }], by).await
@@ -521,7 +531,7 @@ impl Actor {
         }
     }
 
-    fn user_message(&self, user: &UserInfo, playing: &Playing, text: String) -> ChatOp {
+    fn user_message(user: &UserInfo, playing: &Playing, text: String) -> ChatOp {
         let author =
             Author::User { user_id: user.id, name: playing.name.clone(), persona_id: playing.persona_id };
         ChatOp::MessageAdded { message: Message::new(Uuid::new_v4(), author, Swipe::new(text, now_ms())) }
@@ -624,7 +634,7 @@ impl Actor {
         })
     }
 
-    fn start(&mut self, p: Prepared, user: &UserInfo, kind: GenerationKind) -> Result<(), String> {
+    fn start(&mut self, p: Prepared, user: &UserInfo, kind: GenerationKind) {
         let prompt = self.assemble(&p.prompt, kind);
         let s = &p.prompt.preset.sampling;
         let request = ChatRequest {
@@ -683,7 +693,7 @@ impl Actor {
         });
         tracing::debug!(chat = %self.id(), model = %p.model, ?kind, "generation started");
         let chat_id = self.id();
-        self.broadcast(ServerMsg::GenerationStarted { chat_id, generation: generation.clone() });
+        self.broadcast(&ServerMsg::GenerationStarted { chat_id, generation: generation.clone() });
         self.running = Some(Running {
             generation,
             rx,
@@ -695,7 +705,6 @@ impl Actor {
             base_text,
             base_reasoning,
         });
-        Ok(())
     }
 
     async fn on_gen_msg(&mut self, msg: GenMsg) {
@@ -719,7 +728,7 @@ impl Actor {
             running.generation.text.push_str(&text);
             running.generation.reasoning.push_str(&reasoning);
             let (chat_id, id) = (self.chat.id(), running.generation.id);
-            self.broadcast(ServerMsg::GenerationDelta { chat_id, id, text, reasoning });
+            self.broadcast(&ServerMsg::GenerationDelta { chat_id, id, text, reasoning });
         }
         if let Some(result) = done {
             self.finish(Some(result)).await;
@@ -733,14 +742,14 @@ impl Actor {
         let g = &running.generation;
         let (finish_reason, usage) = match &result {
             Some(Ok(c)) => (c.finish_reason.clone(), c.usage),
-            _ => (None, Default::default()),
+            _ => (None, shima_protocol::connections::Usage::default()),
         };
         let gen_info = GenInfo {
             connection: running.connection.clone(),
             model: running.model.clone(),
             finish_reason: finish_reason.clone(),
             usage,
-            elapsed_ms: running.started.elapsed().as_millis() as u64,
+            elapsed_ms: u64::try_from(running.started.elapsed().as_millis()).unwrap_or(u64::MAX),
         };
         let aborted = result.is_none();
         let outcome = match result {
@@ -784,6 +793,6 @@ impl Actor {
         };
         tracing::debug!(chat = %self.id(), ?outcome, "generation ended");
         let (chat_id, id) = (self.id(), running.generation.id);
-        self.broadcast(ServerMsg::GenerationEnded { chat_id, id, outcome });
+        self.broadcast(&ServerMsg::GenerationEnded { chat_id, id, outcome });
     }
 }

@@ -5,6 +5,8 @@
 //! OpenAI-compatible chat completions, Anthropic Messages and Google Gemini.
 //! Cancel a generation by dropping the [`stream_chat`] future.
 
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
 mod anthropic;
 mod gemini;
 mod normalize;
@@ -43,6 +45,7 @@ pub struct Sampling {
 
 impl Sampling {
     /// Only the settings `provider` takes (see `ProviderKind::supports`).
+    #[must_use]
     pub fn for_provider(&self, provider: ProviderKind) -> Sampling {
         use shima_protocol::connections::SamplingParam as P;
         let keep = |p: P| provider.supports(p);
@@ -156,7 +159,7 @@ impl Endpoint {
             };
             match auth {
                 AuthHeader::Bearer | AuthHeader::ProviderDefault => {
-                    insert("authorization", &format!("Bearer {}", credential.trim()))?
+                    insert("authorization", &format!("Bearer {}", credential.trim()))?;
                 }
                 AuthHeader::Header { name } => insert(&name, credential)?,
                 AuthHeader::None => {}

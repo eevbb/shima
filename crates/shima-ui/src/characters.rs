@@ -2,6 +2,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::NavigateOptions;
 use leptos_router::hooks::{use_navigate, use_params_map};
 use shima_protocol::characters::{CharacterDefaults, CharacterDetail, CharacterFields};
 use shima_protocol::ws::Resource;
@@ -34,7 +35,12 @@ pub fn CharactersPage() -> impl IntoView {
             let result = api::import_character(&file).await;
             busy.set(false);
             match result {
-                Ok(c) => navigate.get_value()(&format!("/characters/{}", c.summary.id), Default::default()),
+                Ok(c) => {
+                    navigate.get_value()(
+                        &format!("/characters/{}", c.summary.id),
+                        NavigateOptions::default(),
+                    );
+                }
                 Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
             }
         });
@@ -100,7 +106,7 @@ pub fn NewCharacterPage() -> impl IntoView {
         let navigate = navigate.get_value();
         async move {
             let c = api::create_character(&fields).await?;
-            navigate(&format!("/characters/{}", c.summary.id), Default::default());
+            navigate(&format!("/characters/{}", c.summary.id), NavigateOptions::default());
             Ok(())
         }
     });
@@ -133,9 +139,9 @@ fn CharacterScreen(id: Uuid) -> impl IntoView {
     // lorebooks or defaults: those update in place (rebuilding flickers, and
     // loses state).
     let shown = Memo::new(move |_| {
-        detail
-            .get()
-            .map(|r| r.map(|d| CharacterDetail { lorebooks: Vec::new(), defaults: Default::default(), ..d }))
+        detail.get().map(|r| {
+            r.map(|d| CharacterDetail { lorebooks: Vec::new(), defaults: CharacterDefaults::default(), ..d })
+        })
     });
     let linked =
         Signal::derive(move || detail.get().and_then(Result::ok).map(|d| d.lorebooks).unwrap_or_default());
@@ -182,7 +188,7 @@ fn CharacterDetailView(
         }
         spawn_local(async move {
             match api::delete_character(id).await {
-                Ok(()) => navigate.get_value()("/characters", Default::default()),
+                Ok(()) => navigate.get_value()("/characters", NavigateOptions::default()),
                 Err(e) => error.set(Some(e)),
             }
         });
@@ -204,7 +210,7 @@ fn CharacterDetailView(
         let Some(file) = chosen_file(&ev) else { return };
         spawn_local(async move {
             match api::import_chat(&file, Some(id)).await {
-                Ok(chat) => navigate.get_value()(&format!("/chat/{}", chat.id), Default::default()),
+                Ok(chat) => navigate.get_value()(&format!("/chat/{}", chat.id), NavigateOptions::default()),
                 Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
             }
         });
@@ -241,7 +247,10 @@ fn CharacterDetailView(
                     <span class="muted small">{extras}</span>
                     <span class="muted small">{move || format!("{} · updated {}", plural(greetings, "greeting"), ago(s.updated_at))}</span>
                     <div class="row wrap">
-                        <button on:click=move |_| start_chat(navigate.get_value(), id, error)>"Start chat"</button>
+                        <button on:click={
+                            let name = s.name.clone();
+                            move |_| start_chat(navigate.get_value(), id, &name, error)
+                        }>"Start chat"</button>
                         <button class="secondary" on:click=move |_| editing.update(|e| *e = !*e)>
                             {move || if editing.get() { "Close editor" } else { "Edit" }}
                         </button>
@@ -523,7 +532,7 @@ where
                 if i < a.len() {
                     a.remove(i);
                 }
-            })
+            });
         };
         // Rows are keyed by position: moving one swaps the texts.
         let swap = move |with: usize| {
@@ -531,7 +540,7 @@ where
                 if i < a.len() && with < a.len() {
                     a.swap(i, with);
                 }
-            })
+            });
         };
         let last = move || greeting_list.with(Vec::len).saturating_sub(1);
         view! {

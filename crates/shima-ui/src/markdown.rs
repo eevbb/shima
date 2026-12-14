@@ -7,6 +7,8 @@
 //! (dialogue in roleplay), and fenced code blocks are highlighted and get a
 //! Copy button (handled by [`install_copy_buttons`]).
 
+use std::fmt::Write as _;
+
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd, TextMergeStream, html};
 use wasm_bindgen::JsCast;
 
@@ -196,19 +198,16 @@ fn parse_tag(s: &str) -> Option<(RawTag, usize)> {
             while i < b.len() && b[i].is_ascii_whitespace() {
                 i += 1;
             }
-            match b.get(i)? {
-                q @ (b'"' | b'\'') => {
-                    let end = i + 1 + s[i + 1..].find(*q as char)?;
-                    value = s[i + 1..end].to_owned();
-                    i = end + 1;
+            if let q @ (b'"' | b'\'') = b.get(i)? {
+                let end = i + 1 + s[i + 1..].find(*q as char)?;
+                s[i + 1..end].clone_into(&mut value);
+                i = end + 1;
+            } else {
+                let start = i;
+                while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
+                    i += 1;
                 }
-                _ => {
-                    let start = i;
-                    while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
-                        i += 1;
-                    }
-                    value = s[start..i].to_owned();
-                }
+                s[start..i].clone_into(&mut value);
             }
         }
         if !attr.is_empty() {
@@ -240,19 +239,16 @@ impl RawHtml {
                 rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
                 continue;
             }
-            match parse_tag(tail) {
-                Some((tag, len)) => {
-                    match self.allow(&tag) {
-                        Some(html) if !html.is_empty() => out.push(Event::InlineHtml(html.into())),
-                        Some(_) => {}
-                        None => quotes.text(&tail[..len], out),
-                    }
-                    rest = &tail[len..];
+            if let Some((tag, len)) = parse_tag(tail) {
+                match self.allow(&tag) {
+                    Some(html) if !html.is_empty() => out.push(Event::InlineHtml(html.into())),
+                    Some(_) => {}
+                    None => quotes.text(&tail[..len], out),
                 }
-                None => {
-                    quotes.text("<", out);
-                    rest = &tail[1..];
-                }
+                rest = &tail[len..];
+            } else {
+                quotes.text("<", out);
+                rest = &tail[1..];
             }
         }
     }
@@ -263,12 +259,17 @@ impl RawHtml {
         let name = *ALLOWED_TAGS.iter().find(|t| **t == tag.name)?;
         if tag.closing {
             let Some(pos) = self.open.iter().rposition(|t| t == name) else { return Some(String::new()) };
-            return Some(self.open.drain(pos..).rev().map(|t| format!("</{t}>")).collect());
+            return Some(self.open.drain(pos..).rev().fold(String::new(), |mut out, t| {
+                let _ = write!(out, "</{t}>");
+                out
+            }));
         }
         let mut html = format!("<{name}");
         for (attr, value) in &tag.attrs {
             match attr.as_str() {
-                "title" => html.push_str(&format!(" title=\"{}\"", escape(value))),
+                "title" => {
+                    let _ = write!(html, " title=\"{}\"", escape(value));
+                }
                 "open" if name == "details" => html.push_str(" open"),
                 _ => {}
             }
@@ -284,7 +285,10 @@ impl RawHtml {
 
     /// Close whatever the message left open.
     fn finish(self, out: &mut Vec<Event<'static>>) {
-        let close: String = self.open.iter().rev().map(|t| format!("</{t}>")).collect();
+        let close = self.open.iter().rev().fold(String::new(), |mut out, t| {
+            let _ = write!(out, "</{t}>");
+            out
+        });
         if !close.is_empty() {
             out.push(Event::InlineHtml(close.into()));
         }

@@ -8,6 +8,8 @@
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
+// `as` saturates, which is what a lenient reader wants for out-of-range floats.
+#[allow(clippy::cast_possible_truncation)]
 fn to_int(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f.round() as i64)),

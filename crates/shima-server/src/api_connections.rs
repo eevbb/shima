@@ -189,6 +189,6 @@ async fn test(
         reasoning: completion.reasoning,
         finish_reason: completion.finish_reason,
         usage: completion.usage,
-        elapsed_ms: started.elapsed().as_millis() as u64,
+        elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     }))
 }

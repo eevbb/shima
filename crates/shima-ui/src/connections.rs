@@ -74,7 +74,7 @@ pub fn ConnectionsPage() -> impl IntoView {
                                 .into_iter()
                                 .map(|c| {
                                     let on_edit = Callback::new(move |c: ConnectionInfo| {
-                                        editing.set(Editing::Existing(c))
+                                        editing.set(Editing::Existing(c));
                                     });
                                     view! { <ConnectionCard connection=c keys on_edit on_deleted=reload /> }
                                 })
@@ -221,7 +221,7 @@ fn KeyEditor(
 }
 
 fn describe_test(result: &TestResult) -> String {
-    let mut parts = vec![format!("{:.1}s", result.elapsed_ms as f64 / 1000.0)];
+    let mut parts = vec![format!("{:.1}s", crate::util::ms_to_js(result.elapsed_ms) / 1000.0)];
     if let Some(reason) = &result.finish_reason {
         parts.push(format!("stop: {reason}"));
     }
@@ -359,7 +359,7 @@ fn ConnectionForm(
 ) -> impl IntoView {
     let existing_id = existing.as_ref().map(|c| c.id);
     let initial = existing.unwrap_or(ConnectionInfo {
-        id: Default::default(),
+        id: Uuid::default(),
         name: String::new(),
         provider: ProviderKind::OpenAi,
         model: String::new(),

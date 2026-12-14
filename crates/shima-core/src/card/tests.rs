@@ -50,8 +50,8 @@ fn v3_fixture() -> Value {
             "creator_notes_multilingual": {"ja": "優しくして"},
             "source": ["https://example.com/sera"],
             "group_only_greetings": ["Hi all."],
-            "creation_date": 1700000000,
-            "modification_date": 1700000500,
+            "creation_date": 1_700_000_000,
+            "modification_date": 1_700_000_500,
             "x_unknown_data_field": 42
         }
     })

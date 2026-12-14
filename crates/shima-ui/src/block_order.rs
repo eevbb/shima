@@ -174,7 +174,7 @@ pub fn step(blocks: &[PromptBlock], id: Uuid, dir: isize) -> Option<Vec<PromptBl
     let lay = layout(blocks);
     let slots = slots(blocks, &lay, is_history(moving));
     let current = current_slot(&lay, id)?;
-    let mut pos = slots.iter().position(|s| *s == current)? as isize;
+    let mut pos = slots.iter().position(|s| *s == current)?.cast_signed();
     let unchanged = canonical(blocks);
     // Below itself is the same place as above itself.
     if dir > 0 {

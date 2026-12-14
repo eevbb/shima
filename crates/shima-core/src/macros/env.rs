@@ -26,6 +26,7 @@ impl MapEnv {
         Self { values: HashMap::new(), seed, state: splitmix(seed ^ 0x9e37_79b9_7f4a_7c15) }
     }
 
+    #[must_use]
     pub fn with(mut self, name: &str, value: impl Into<String>) -> Self {
         self.set(name, value);
         self
@@ -50,10 +51,11 @@ impl MacroEnv for MapEnv {
 
     fn random_index(&mut self, len: usize) -> usize {
         self.state = splitmix(self.state);
-        (self.state % len as u64) as usize
+        // The remainder is below `len`, so it fits back into usize.
+        usize::try_from(self.state % len as u64).unwrap_or(0)
     }
 
     fn pick_index(&mut self, len: usize, key: u64) -> usize {
-        (splitmix(self.seed ^ key) % len as u64) as usize
+        usize::try_from(splitmix(self.seed ^ key) % len as u64).unwrap_or(0)
     }
 }

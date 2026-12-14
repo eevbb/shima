@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use serde_json::{Value, json};
 use shima_core::Role;
 use shima_protocol::connections::{AuthHeader, ProviderKind};
@@ -28,7 +30,10 @@ fn request(model: &str) -> ChatRequest {
 }
 
 fn sse(events: &[&str]) -> String {
-    events.iter().map(|e| format!("data: {e}\n\n")).collect()
+    events.iter().fold(String::new(), |mut out, e| {
+        let _ = write!(out, "data: {e}\n\n");
+        out
+    })
 }
 
 fn sse_response(body: String) -> ResponseTemplate {
@@ -279,8 +284,10 @@ async fn anthropic_stream_and_request_shape() {
         ("message_stop", r#"{"type":"message_stop"}"#),
     ]
     .iter()
-    .map(|(event, data)| format!("event: {event}\ndata: {data}\n\n"))
-    .collect::<String>();
+    .fold(String::new(), |mut out, (event, data)| {
+        let _ = write!(out, "event: {event}\ndata: {data}\n\n");
+        out
+    });
     let run = run_mock(
         endpoint(ProviderKind::Anthropic, &server, "/v1"),
         "/v1/messages",

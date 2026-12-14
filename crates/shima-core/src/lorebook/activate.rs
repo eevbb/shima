@@ -64,6 +64,7 @@ pub struct ScanInput<'a> {
 }
 
 /// An entry's options, with decorators applied.
+#[allow(clippy::struct_excessive_bools)] // independent per-entry flags
 struct Prepared<'a> {
     source: usize,
     entry: &'a LorebookEntry,
@@ -142,11 +143,11 @@ fn prepare(source: usize, index: usize, entry: &LorebookEntry) -> Prepared<'_> {
             DecoratorKind::DontActivateAfterMatch => p.dont_after_match = true,
             DecoratorKind::Depth(n) | DecoratorKind::InstructDepth(n) => depth = Some((n, false)),
             DecoratorKind::ReverseDepth(n) | DecoratorKind::ReverseInstructDepth(n) => {
-                depth = Some((n, true))
+                depth = Some((n, true));
             }
             DecoratorKind::Role(r) => role = r,
             DecoratorKind::ScanDepth(n) | DecoratorKind::InstructScanDepth(n) => {
-                p.scan_depth = Some(n as usize)
+                p.scan_depth = Some(n as usize);
             }
             DecoratorKind::IsGreeting(n) => p.greeting = Some(n),
             DecoratorKind::Position(pos) => p.placement = placement_of(Some(&pos)),
@@ -209,12 +210,22 @@ struct Matcher {
     errors: Vec<String>,
 }
 
+/// How a key is matched.
+enum KeyMatch<'a> {
+    /// Plain text.
+    Text,
+    /// A regex key.
+    Regex(&'a Regex),
+    /// A regex key that doesn't compile: it never matches.
+    Invalid,
+}
+
 impl Matcher {
-    fn regex(&mut self, key: &str, forced: bool, case_sensitive: bool) -> Option<Option<&Regex>> {
+    fn regex(&mut self, key: &str, forced: bool, case_sensitive: bool) -> KeyMatch<'_> {
         let (pattern, flags) = match js_regex(key.trim()) {
             Some((pattern, flags)) => (pattern.to_owned(), flags.to_owned()),
             None if forced => (key.to_owned(), String::new()),
-            None => return None,
+            None => return KeyMatch::Text,
         };
         let entry = self.cache.entry((key.to_owned(), case_sensitive)).or_insert_with(|| {
             // `/x/flags` keys bring their own flags; bare regex keys follow
@@ -232,16 +243,16 @@ impl Matcher {
                 }
             }
         });
-        Some(entry.as_ref())
+        entry.as_ref().map_or(KeyMatch::Invalid, KeyMatch::Regex)
     }
 
     /// The first key that matches `text`.
     fn first_match<'k>(&mut self, keys: &'k [String], text: &str, p: &Prepared<'_>) -> Option<&'k str> {
         keys.iter()
             .find(|key| match self.regex(key, p.regex, p.case_sensitive) {
-                Some(Some(re)) => re.is_match(text).unwrap_or(false),
-                Some(None) => false,
-                None => plain_match(key, text, p.case_sensitive),
+                KeyMatch::Regex(re) => re.is_match(text).unwrap_or(false),
+                KeyMatch::Invalid => false,
+                KeyMatch::Text => plain_match(key, text, p.case_sensitive),
             })
             .map(String::as_str)
     }
@@ -261,10 +272,14 @@ pub fn activate(
             src.book.entries.iter().enumerate().filter(|(_, e)| e.enabled).map(move |(i, e)| prepare(s, i, e))
         })
         .collect();
-    let message_count = input.history.len() as u32;
+    let message_count = u32::try_from(input.history.len()).unwrap_or(u32::MAX);
     let window = |depth: usize| input.history[input.history.len().saturating_sub(depth)..].join("\n");
     let book_depth = |s: usize| {
-        sources[s].book.scan_depth.filter(|d| *d >= 0).map_or(settings.scan_depth as usize, |d| d as usize)
+        sources[s]
+            .book
+            .scan_depth
+            .filter(|d| *d >= 0)
+            .map_or(settings.scan_depth as usize, |d| d.try_into().unwrap_or(usize::MAX))
     };
     let book_recursive = |s: usize| sources[s].book.recursive_scanning.unwrap_or(settings.recursive);
     let whole_chat = window(usize::MAX);
@@ -338,7 +353,8 @@ pub fn activate(
     let mut out = Vec::new();
     for (i, reason, tokens) in chosen {
         let p = &prepared[i];
-        let book_budget = sources[p.source].book.token_budget.filter(|b| *b > 0).map(|b| b as usize);
+        let book_budget =
+            sources[p.source].book.token_budget.and_then(|b| usize::try_from(b).ok()).filter(|b| *b > 0);
         let book_left = book_left.entry(p.source).or_insert(book_budget.unwrap_or(usize::MAX));
         let included = tokens <= left && tokens <= *book_left;
         if included {

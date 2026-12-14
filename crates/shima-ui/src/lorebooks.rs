@@ -3,6 +3,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::NavigateOptions;
 use leptos_router::hooks::{use_navigate, use_params_map};
 use shima_core::lorebook::{Lorebook, LorebookEntry};
 use shima_core::prompt::estimate_tokens;
@@ -26,8 +27,9 @@ pub fn LorebooksPage() -> impl IntoView {
     });
     let error = RwSignal::new(None::<String>);
     let navigate = StoredValue::new(use_navigate());
-    let open =
-        move |s: LorebookSummary| navigate.get_value()(&format!("/lorebooks/{}", s.id), Default::default());
+    let open = move |s: LorebookSummary| {
+        navigate.get_value()(&format!("/lorebooks/{}", s.id), NavigateOptions::default());
+    };
 
     let create = move |_| {
         let book = Lorebook { name: Some("New lorebook".into()), ..Lorebook::default() };
@@ -214,10 +216,9 @@ type EditEntry = fn(&mut LorebookEntry);
 fn LorebookEditor(initial: Lorebook, target: Target, back: String, title: Option<String>) -> impl IntoView {
     let mut initial = initial;
     let initial_entries = std::mem::take(&mut initial.entries);
-    let next_key = StoredValue::new(initial_entries.len() as u32);
-    let entries = RwSignal::new(
-        initial_entries.into_iter().enumerate().map(|(i, e)| (i as u32, e)).collect::<Vec<_>>(),
-    );
+    let next_key = StoredValue::new(u32::try_from(initial_entries.len()).unwrap_or(u32::MAX));
+    let entries =
+        RwSignal::new(initial_entries.into_iter().zip(0..).map(|(e, i)| (i, e)).collect::<Vec<_>>());
     let meta = RwSignal::new(initial.clone());
     let dirty = RwSignal::new(false);
     let status = RwSignal::new(None::<Result<&'static str, String>>);
@@ -264,7 +265,7 @@ fn LorebookEditor(initial: Lorebook, target: Target, back: String, title: Option
         if confirm("Remove this character's lorebook? Its entries will be lost.") {
             spawn_local(async move {
                 match api::set_character_lorebook(id, None).await {
-                    Ok(_) => navigate.get_value()(&back.get_value(), Default::default()),
+                    Ok(_) => navigate.get_value()(&back.get_value(), NavigateOptions::default()),
                     Err(e) => status.set(Some(Err(e))),
                 }
             });
@@ -276,7 +277,7 @@ fn LorebookEditor(initial: Lorebook, target: Target, back: String, title: Option
         let order =
             entries.with_untracked(|es| es.iter().map(|(_, e)| e.insertion_order).max().unwrap_or(90) + 10);
         entries.update(|es| {
-            es.push((key, LorebookEntry { insertion_order: order, ..LorebookEntry::default() }))
+            es.push((key, LorebookEntry { insertion_order: order, ..LorebookEntry::default() }));
         });
         filter.set(String::new());
         open_entry.set(Some(key));
@@ -488,6 +489,7 @@ fn join_keys(keys: &Vec<String>) -> String {
     keys.join(", ")
 }
 
+#[allow(clippy::unnecessary_wraps)] // the `parse` prop can fail; this one never does
 fn parse_keys(text: &str) -> Result<Vec<String>, ()> {
     Ok(split_keys(text))
 }
@@ -559,7 +561,7 @@ fn EntryDetails(
                     value=Signal::derive(move || entry.with(|e| e.as_ref().map(|e| e.keys.clone()).unwrap_or_default()))
                     format=join_keys
                     parse=parse_keys
-                    on_change={move |keys: Vec<String>| update(&|e| e.keys = keys.clone())}
+                    on_change={move |keys: Vec<String>| update(&|e| e.keys.clone_from(&keys))}
                 />
             </Field>
             <Field label="And also one of" info=INFO_SECONDARY>
@@ -576,7 +578,7 @@ fn EntryDetails(
             <Field label="Content" info=INFO_DECORATORS hint="Macros work. Lines starting with @@ at the top are decorators.">
                 <textarea rows=6 prop:value=get(|e| e.content.clone()) on:input=move |ev| {
                     let v = event_target_value(&ev);
-                    update(&|e| e.content = v.clone());
+                    update(&|e| e.content.clone_from(&v));
                 }></textarea>
             </Field>
             <div class="fields">

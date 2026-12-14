@@ -75,17 +75,14 @@ impl SettingsStore {
             return Ok(false);
         };
         let path = self.avatars.join(persona.to_string());
-        match image {
-            Some(image) => {
-                tokio::fs::create_dir_all(&self.avatars).await?;
-                storage::write_atomic(&path, image).await?;
-                // A new version, so the browser's cached copy isn't used.
-                p.avatar = p.avatar.max(crate::users::now_ms()) + 1;
-            }
-            None => {
-                let _ = tokio::fs::remove_file(&path).await;
-                p.avatar = 0;
-            }
+        if let Some(image) = image {
+            tokio::fs::create_dir_all(&self.avatars).await?;
+            storage::write_atomic(&path, image).await?;
+            // A new version, so the browser's cached copy isn't used.
+            p.avatar = p.avatar.max(crate::users::now_ms()) + 1;
+        } else {
+            let _ = tokio::fs::remove_file(&path).await;
+            p.avatar = 0;
         }
         storage::write_json(&self.path, &*file).await?;
         Ok(true)

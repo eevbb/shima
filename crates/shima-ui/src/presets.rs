@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::NavigateOptions;
 use leptos_router::hooks::{use_navigate, use_params_map};
 use shima_protocol::Role;
 use shima_protocol::connections::{ProviderKind, SamplingParam};
@@ -40,7 +41,8 @@ pub fn PresetsPage() -> impl IntoView {
     });
     let error = RwSignal::new(None::<String>);
     let navigate = StoredValue::new(use_navigate());
-    let open = move |p: Preset| navigate.get_value()(&format!("/presets/{}", p.id), Default::default());
+    let open =
+        move |p: Preset| navigate.get_value()(&format!("/presets/{}", p.id), NavigateOptions::default());
 
     let create = move |_| {
         spawn_local(async move {
@@ -396,10 +398,10 @@ impl Editor {
     }
 
     fn auto_scroll(self) {
+        const EDGE: f64 = 56.0;
         let Some(y) = self.ctx.with_value(|c| c.as_ref().map(|c| c.last_y)) else { return };
         let Some(page) = document().query_selector(".page").ok().flatten() else { return };
         let rect = page.get_bounding_client_rect();
-        const EDGE: f64 = 56.0;
         let speed = if y < rect.top() + EDGE {
             -(rect.top() + EDGE - y).min(EDGE) / 3.0
         } else if y > rect.bottom() - EDGE {
@@ -603,7 +605,7 @@ fn PresetEditor(mut initial: Preset) -> impl IntoView {
 
     let handles = [
         window_event_listener(leptos::ev::pointermove, move |ev| {
-            ed.pointer_move(f64::from(ev.client_x()), f64::from(ev.client_y()))
+            ed.pointer_move(f64::from(ev.client_x()), f64::from(ev.client_y()));
         }),
         window_event_listener(leptos::ev::pointerup, move |_| ed.end_drag(true)),
         window_event_listener(leptos::ev::pointercancel, move |_| ed.end_drag(false)),
@@ -860,7 +862,7 @@ fn BlockRow(id: Uuid) -> impl IntoView {
             if !s.remove(&id) {
                 s.insert(id);
             }
-        })
+        });
     };
     let enabled = move || block.with(|b| b.as_ref().is_some_and(|b| b.enabled));
     // Standard blocks show what they are (an icon and their kind, in a
@@ -971,10 +973,9 @@ fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
     // The depth to use when the block goes into the chat.
     let last_depth = RwSignal::new(depth().unwrap_or(4));
     let hint = match kind {
-        BlockKind::MainPrompt | BlockKind::PostHistory => "",
+        BlockKind::MainPrompt | BlockKind::PostHistory | BlockKind::Custom => "",
         BlockKind::ExampleDialogue => "Sent once per example dialogue, as {{example}}.",
         BlockKind::LoreBefore | BlockKind::LoreAfter => "Activated lorebook entries, as {{lore}}.",
-        BlockKind::Custom => "",
         _ => "Left out when the character (or persona) has nothing for it.",
     };
     let role_now = move || block.with(|b| b.as_ref().map(|b| b.role).unwrap_or_default());

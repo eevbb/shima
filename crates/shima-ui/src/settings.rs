@@ -240,7 +240,7 @@ fn SettingsForm(settings: UserSettings) -> impl IntoView {
             <p class="hint">"Used in every chat, along with the character's own and each chat's."</p>
             <LorebookPicker
                 selected=Signal::derive(move || form.with(|s| s.lorebook_ids.clone()))
-                on_change={move |ids: Vec<Uuid>| edit(&|s| s.lorebook_ids = ids.clone())}
+                on_change={move |ids: Vec<Uuid>| edit(&|s| s.lorebook_ids.clone_from(&ids))}
             />
         </section>
     }
@@ -264,7 +264,7 @@ fn PersonaEditor(
             if let Some(p) = s.personas.iter_mut().find(|p| p.id == id) {
                 f(p);
             }
-        })
+        });
     };
     let user = expect_context::<UserInfo>();
     let error = RwSignal::new(None::<String>);
@@ -348,7 +348,7 @@ fn PersonaEditor(
                             prop:value=get(|p| p.name.clone())
                             on:input=move |ev| {
                                 let v = event_target_value(&ev);
-                                update(&|p| p.name = v.clone());
+                                update(&|p| p.name.clone_from(&v));
                             }
                         />
                     </Field>
@@ -358,7 +358,7 @@ fn PersonaEditor(
                             prop:value=get(|p| p.description.clone())
                             on:input=move |ev| {
                                 let v = event_target_value(&ev);
-                                update(&|p| p.description = v.clone());
+                                update(&|p| p.description.clone_from(&v));
                             }
                         ></textarea>
                     </Field>

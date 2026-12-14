@@ -5,6 +5,7 @@
 use std::fmt::Write;
 
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // independent per-language switches
 struct Lang {
     keywords: &'static [&'static str],
     /// Words that are always types (besides Capitalized ones, if `caps_are_types`).
@@ -368,38 +369,38 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn code_html(code: &str, l: &Lang) -> String {
+fn code_html(code: &str, lang: &Lang) -> String {
     let mut out = String::with_capacity(code.len() * 2);
     let bytes = code.as_bytes();
     let mut i = 0;
     let rest = |i: usize| &code[i..];
     while i < code.len() {
-        let r = rest(i);
-        let c = r.chars().next().expect("not at the end");
+        let tail = rest(i);
+        let c = tail.chars().next().expect("not at the end");
         // Comments.
-        if let Some(prefix) = l.line_comments.iter().find(|p| r.starts_with(**p)) {
+        if let Some(prefix) = lang.line_comments.iter().find(|p| tail.starts_with(**p)) {
             // `#` only starts a comment at a word boundary (not in `a#b` or `#{...}` in CSS).
             let boundary = i == 0 || !is_ident(code[..i].chars().next_back().unwrap_or(' '));
             if *prefix != "#" || boundary {
-                let end = r.find('\n').map_or(code.len(), |n| i + n);
+                let end = tail.find('\n').map_or(code.len(), |n| i + n);
                 span(&mut out, "com", &code[i..end]);
                 i = end;
                 continue;
             }
         }
-        if let Some((open, close)) = l.block_comment
-            && r.starts_with(open)
+        if let Some((open, close)) = lang.block_comment
+            && tail.starts_with(open)
         {
-            let end = r[open.len()..].find(close).map_or(code.len(), |n| i + open.len() + n + close.len());
+            let end = tail[open.len()..].find(close).map_or(code.len(), |n| i + open.len() + n + close.len());
             span(&mut out, "com", &code[i..end]);
             i = end;
             continue;
         }
         // Strings.
-        if l.quotes.contains(c) {
+        if lang.quotes.contains(c) {
             let triple: String = std::iter::repeat_n(c, 3).collect();
-            let end = if l.triple_quotes && r.starts_with(&triple) {
-                r[3..].find(&triple).map_or(code.len(), |n| i + 3 + n + 3)
+            let end = if lang.triple_quotes && tail.starts_with(&triple) {
+                tail[3..].find(&triple).map_or(code.len(), |n| i + 3 + n + 3)
             } else {
                 let mut j = i + c.len_utf8();
                 let mut escaped = false;
@@ -439,7 +440,7 @@ fn code_html(code: &str, l: &Lang) -> String {
             }
         }
         // Variables like $x and ${x} in shells, --custom in CSS.
-        if l.dollar_vars && c == '$' {
+        if lang.dollar_vars && c == '$' {
             let mut j = i + 1;
             while j < code.len()
                 && (is_ident(code[j..].chars().next().unwrap_or(' ')) || bytes[j] == b'{' || bytes[j] == b'}')
@@ -454,23 +455,23 @@ fn code_html(code: &str, l: &Lang) -> String {
         }
         // Words.
         if is_ident_start(c) {
-            let len = r.find(|ch: char| !is_ident(ch)).unwrap_or(r.len());
-            let word = &r[..len];
-            let after = r[len..].trim_start_matches([' ', '\t']);
-            let is_kw = if l.case_insensitive {
-                l.keywords.iter().any(|k| k.eq_ignore_ascii_case(word))
+            let len = tail.find(|ch: char| !is_ident(ch)).unwrap_or(tail.len());
+            let word = &tail[..len];
+            let after = tail[len..].trim_start_matches([' ', '\t']);
+            let is_kw = if lang.case_insensitive {
+                lang.keywords.iter().any(|k| k.eq_ignore_ascii_case(word))
             } else {
-                l.keywords.contains(&word)
+                lang.keywords.contains(&word)
             };
             let class = if is_kw {
                 Some("kw")
-            } else if l.types.contains(&word)
-                || (l.caps_are_types && word.starts_with(char::is_uppercase) && word.len() > 1)
+            } else if lang.types.contains(&word)
+                || (lang.caps_are_types && word.starts_with(char::is_uppercase) && word.len() > 1)
             {
                 Some("ty")
-            } else if after.starts_with('(') || after.starts_with('!') && l.keywords.contains(&"fn") {
+            } else if after.starts_with('(') || after.starts_with('!') && lang.keywords.contains(&"fn") {
                 Some("fn")
-            } else if l.colon_keys
+            } else if lang.colon_keys
                 && (after.starts_with(':') || after.starts_with('='))
                 && !after.starts_with("::")
             {

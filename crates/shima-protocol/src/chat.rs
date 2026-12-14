@@ -499,6 +499,10 @@ pub enum ChatCommand {
         from: usize,
         to: usize,
     },
+    /// Add an empty swipe at the end of a message, and show it.
+    AddSwipe {
+        message_id: MessageId,
+    },
     /// Attach these standalone lorebooks to the chat (replacing the list).
     SetLorebooks {
         ids: Vec<Uuid>,

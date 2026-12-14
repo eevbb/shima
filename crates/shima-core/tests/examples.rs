@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 //! The files in `examples/` must stay importable.
 
 use shima_core::card;

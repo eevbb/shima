@@ -1,0 +1,2 @@
+allow-unwrap-in-tests = true
+doc-valid-idents = ["SillyTavern", "OpenAI", "OpenRouter", "DeepSeek", "WebSocket", "WebSockets", "JavaScript", "TypeScript", "..", "CCv2", "CCv3", "KoboldCpp"]

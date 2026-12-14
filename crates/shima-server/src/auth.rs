@@ -102,17 +102,14 @@ async fn login(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(creds): Json<Credentials>,
 ) -> ApiResult<Response> {
-    match state.users.verify(creds.username.trim(), &creds.password).await {
-        Some(user) => {
-            tracing::info!("{:?} logged in from {}", user.username, peer.ip());
-            start_session(&state, user).await
-        }
-        None => {
-            tracing::warn!("failed login for {:?} from {}", creds.username, peer.ip());
-            // Slow down password guessing.
-            tokio::time::sleep(Duration::from_millis(750)).await;
-            Err(ApiErr::new(axum::http::StatusCode::UNAUTHORIZED, "wrong username or password"))
-        }
+    if let Some(user) = state.users.verify(creds.username.trim(), &creds.password).await {
+        tracing::info!("{:?} logged in from {}", user.username, peer.ip());
+        start_session(&state, user).await
+    } else {
+        tracing::warn!("failed login for {:?} from {}", creds.username, peer.ip());
+        // Slow down password guessing.
+        tokio::time::sleep(Duration::from_millis(750)).await;
+        Err(ApiErr::new(axum::http::StatusCode::UNAUTHORIZED, "wrong username or password"))
     }
 }
 

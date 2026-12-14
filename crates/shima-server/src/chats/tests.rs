@@ -1,12 +1,13 @@
 //! Chat actors end to end: two connections watching one chat, a streamed
 //! generation from a mock provider, stale edits and catch-up replay.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use shima_protocol::UserInfo;
 use shima_protocol::characters::CharacterFields;
 use shima_protocol::chat::{ChatCommand, ChatOp, GenerationOutcome};
-use shima_protocol::connections::{ConnectionInput, ProviderKind};
+use shima_protocol::connections::{AuthHeader, ConnectionInput, ProviderKind};
 use shima_protocol::settings::{Persona, UserSettings};
 use shima_protocol::ws::{ChatSync, ServerMsg};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -78,7 +79,7 @@ async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
             provider: ProviderKind::Custom,
             model: "m".into(),
             base_url: Some(provider_url.to_owned()),
-            auth_header: Default::default(),
+            auth_header: AuthHeader::default(),
             extra_headers: vec![],
             api_version: None,
             key_id: None,
@@ -99,9 +100,10 @@ fn sse(chunks: &[&str]) -> String {
     for (i, chunk) in chunks.iter().enumerate() {
         let finish = if i + 1 == chunks.len() { r#""stop""# } else { "null" };
         let content = serde_json::to_string(chunk).unwrap();
-        body.push_str(&format!(
+        let _ = write!(
+            body,
             "data: {{\"choices\":[{{\"delta\":{{\"content\":{content}}},\"finish_reason\":{finish}}}]}}\n\n"
-        ));
+        );
     }
     body.push_str("data: [DONE]\n\n");
     body

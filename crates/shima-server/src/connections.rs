@@ -233,19 +233,18 @@ impl ConnectionStore {
         if !secrets.credentials.is_empty() {
             for c in &mut connections.connections {
                 let Some(value) = secrets.credentials.remove(&c.id) else { continue };
-                let id = match secrets.keys.iter().find(|k| k.value == value) {
-                    Some(k) => k.id,
-                    None => {
-                        let key = StoredKey {
-                            id: Uuid::new_v4(),
-                            name: format!("{} key", c.name),
-                            value,
-                            created_at: now_unix(),
-                        };
-                        let id = key.id;
-                        secrets.keys.push(key);
-                        id
-                    }
+                let id = if let Some(k) = secrets.keys.iter().find(|k| k.value == value) {
+                    k.id
+                } else {
+                    let key = StoredKey {
+                        id: Uuid::new_v4(),
+                        name: format!("{} key", c.name),
+                        value,
+                        created_at: now_unix(),
+                    };
+                    let id = key.id;
+                    secrets.keys.push(key);
+                    id
                 };
                 c.key_id = Some(id);
             }
@@ -450,7 +449,7 @@ mod tests {
             model: "m".into(),
             base_url: Some(" https://proxy.example/v1 ".into()),
             auth_header: AuthHeader::ProviderDefault,
-            extra_headers: vec![HeaderPair { name: "".into(), value: "".into() }],
+            extra_headers: vec![HeaderPair { name: String::new(), value: String::new() }],
             api_version: None,
             key_id,
         }

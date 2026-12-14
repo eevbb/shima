@@ -1,5 +1,7 @@
 //! REST calls to the shima server. Errors are user-facing strings.
 
+use std::fmt::Write as _;
+
 use gloo_net::http::{Request, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -28,6 +30,7 @@ async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T, String> {
     }
 }
 
+#[allow(clippy::needless_pass_by_value)] // shaped for `map_err`
 fn network_error(e: gloo_net::Error) -> String {
     format!("couldn't reach the shima server: {e}")
 }
@@ -181,7 +184,7 @@ pub async fn list_chats() -> Result<Vec<ChatSummary>, String> {
 pub async fn import_chat(file: &web_sys::File, character: Option<Uuid>) -> Result<ChatSummary, String> {
     let mut url = format!("/api/chats/import?filename={}", encode_query(&file.name()));
     if let Some(id) = character {
-        url.push_str(&format!("&character_id={id}"));
+        let _ = write!(url, "&character_id={id}");
     }
     post_blob(&url, file, "application/octet-stream").await
 }

@@ -10,7 +10,7 @@ pub mod log;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -79,19 +79,19 @@ impl ChatHub {
     }
 
     pub fn summary(&self, id: ChatId) -> Option<ChatSummary> {
-        self.index.read().unwrap().get(&id).cloned()
+        self.index.read().unwrap_or_else(PoisonError::into_inner).get(&id).cloned()
     }
 
     /// The chats `user` can open, most recently changed first.
     pub fn list(&self, user: &UserInfo) -> Vec<ChatSummary> {
-        let index = self.index.read().unwrap();
+        let index = self.index.read().unwrap_or_else(PoisonError::into_inner);
         let mut list: Vec<_> = index.values().filter(|s| s.owner == user.id).cloned().collect();
         list.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         list
     }
 
     pub(crate) fn set_summary(&self, summary: ChatSummary) {
-        let mut index = self.index.write().unwrap();
+        let mut index = self.index.write().unwrap_or_else(PoisonError::into_inner);
         // A deleted chat stays deleted.
         if let Some(slot) = index.get_mut(&summary.id) {
             *slot = summary;
@@ -101,12 +101,12 @@ impl ChatHub {
     /// Deliver a message to a chat's actor, starting it if needed. Gives the
     /// message back if there is no such chat.
     pub fn send(&self, state: &AppState, id: ChatId, msg: ActorMsg) -> Result<(), ActorMsg> {
-        if !self.index.read().unwrap().contains_key(&id) {
+        if !self.index.read().unwrap_or_else(PoisonError::into_inner).contains_key(&id) {
             return Err(msg);
         }
         // Holding the lock while sending means an actor that is retiring
         // (which takes the same lock) either sees this message or is gone.
-        let mut actors = self.actors.lock().unwrap();
+        let mut actors = self.actors.lock().unwrap_or_else(PoisonError::into_inner);
         let msg = match actors.get(&id) {
             Some(tx) => match tx.send(msg) {
                 Ok(()) => return Ok(()),
@@ -123,14 +123,14 @@ impl ChatHub {
 
     /// Deliver a message only if the chat's actor is running.
     pub fn send_if_running(&self, id: ChatId, msg: ActorMsg) {
-        if let Some(tx) = self.actors.lock().unwrap().get(&id) {
+        if let Some(tx) = self.actors.lock().unwrap_or_else(PoisonError::into_inner).get(&id) {
             let _ = tx.send(msg);
         }
     }
 
     /// Called by an idle actor: stop it, unless messages arrived meanwhile.
     pub(crate) fn try_retire(&self, id: ChatId, rx: &mpsc::UnboundedReceiver<ActorMsg>) -> bool {
-        let mut actors = self.actors.lock().unwrap();
+        let mut actors = self.actors.lock().unwrap_or_else(PoisonError::into_inner);
         if !rx.is_empty() {
             return false;
         }
@@ -140,7 +140,7 @@ impl ChatHub {
 
     /// Called by an actor that is stopping for good (chat deleted or unreadable).
     pub(crate) fn retire(&self, id: ChatId) {
-        self.actors.lock().unwrap().remove(&id);
+        self.actors.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
     }
 
     /// The current state of a chat, from its actor.
@@ -166,7 +166,7 @@ impl ChatHub {
         log::create(&self.log_path(header.id), &header, &events).await?;
         let summary = ChatSummary::of(&chat, character_name);
         log::write_summary(&self.summary_path(header.id), &summary).await?;
-        self.index.write().unwrap().insert(header.id, summary.clone());
+        self.index.write().unwrap_or_else(PoisonError::into_inner).insert(header.id, summary.clone());
         Ok(summary)
     }
 
@@ -204,7 +204,9 @@ impl ChatHub {
             id: Uuid::new_v4(),
             owner: user.id,
             character_id: Some(character_id),
-            title: title.unwrap_or_else(|| card.data.name.clone()),
+            // The UI sends "Chat with <name> - <its local time>"; the server has no
+            // time zone to write one in.
+            title: title.unwrap_or_else(|| format!("Chat with {}", card.data.name)),
             created_at: now,
             branched_from: None,
             lorebooks: Vec::new(),
@@ -226,32 +228,31 @@ impl ChatHub {
         use shima_core::sillytavern::{self, Speaker};
         let now = now_ms();
         let st = sillytavern::chat(text, now).map_err(|e| ChatError::Invalid(e.to_string()))?;
-        let character_id = match character_id {
-            Some(id) => id,
-            None => {
-                let wanted = st.character_name.trim().to_lowercase();
-                let matches: Vec<_> = state
-                    .characters
-                    .list()
-                    .await
-                    .into_iter()
-                    .filter(|c| c.name.trim().to_lowercase() == wanted)
-                    .collect();
-                match &matches[..] {
-                    [one] => one.id,
-                    [] => {
-                        return Err(ChatError::Invalid(format!(
-                            "there's no character named \"{}\": import the character first, or import the chat \
-                             from the character's page",
-                            st.character_name
-                        )));
-                    }
-                    _ => {
-                        return Err(ChatError::Invalid(format!(
-                            "several characters are named \"{}\": import the chat from the right one's page",
-                            st.character_name
-                        )));
-                    }
+        let character_id = if let Some(id) = character_id {
+            id
+        } else {
+            let wanted = st.character_name.trim().to_lowercase();
+            let matches: Vec<_> = state
+                .characters
+                .list()
+                .await
+                .into_iter()
+                .filter(|c| c.name.trim().to_lowercase() == wanted)
+                .collect();
+            match &matches[..] {
+                [one] => one.id,
+                [] => {
+                    return Err(ChatError::Invalid(format!(
+                        "there's no character named \"{}\": import the character first, or import the chat \
+                         from the character's page",
+                        st.character_name
+                    )));
+                }
+                _ => {
+                    return Err(ChatError::Invalid(format!(
+                        "several characters are named \"{}\": import the chat from the right one's page",
+                        st.character_name
+                    )));
                 }
             }
         };
@@ -329,8 +330,8 @@ impl ChatHub {
 
     pub async fn delete(&self, user: &UserInfo, id: ChatId) -> Result<(), ChatError> {
         {
-            let mut index = self.index.write().unwrap();
-            if !index.get(&id).is_some_and(|s| s.owner == user.id) {
+            let mut index = self.index.write().unwrap_or_else(PoisonError::into_inner);
+            if index.get(&id).is_none_or(|s| s.owner != user.id) {
                 return Err(ChatError::NotFound);
             }
             index.remove(&id);

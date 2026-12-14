@@ -129,7 +129,7 @@ fn apply_fields(card: &mut CardData, f: CharacterFields) -> Result<(), Character
     if name.is_empty() {
         return Err(CharacterError::Invalid("the character needs a name".into()));
     }
-    card.name = name.to_owned();
+    name.clone_into(&mut card.name);
     card.nickname = Some(f.nickname.trim().to_owned()).filter(|n| !n.is_empty());
     card.description = f.description;
     card.personality = f.personality;
@@ -140,8 +140,8 @@ fn apply_fields(card: &mut CardData, f: CharacterFields) -> Result<(), Character
     card.system_prompt = f.system_prompt;
     card.post_history_instructions = f.post_history_instructions;
     card.creator_notes = f.creator_notes;
-    card.creator = f.creator.trim().to_owned();
-    card.character_version = f.character_version.trim().to_owned();
+    f.creator.trim().clone_into(&mut card.creator);
+    f.character_version.trim().clone_into(&mut card.character_version);
     card.tags = f.tags.into_iter().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect();
     Ok(())
 }
@@ -320,13 +320,13 @@ impl CharacterStore {
     ) -> Result<CharacterId, CharacterError> {
         let imported =
             card::import(bytes).map_err(|e| CharacterError::Invalid(format!("not a card: {e}")))?;
-        let avatar = imported.avatar().filter(|a| image_type(a).is_some()).map(|a| a.into_owned());
+        let avatar = imported.avatar().filter(|a| image_type(a).is_some()).map(std::borrow::Cow::into_owned);
         let name = file_name.unwrap_or_else(|| "card".into());
         Ok(self.insert(imported.card, avatar.as_deref(), Some((bytes, name))).await?)
     }
 
     pub async fn create(&self, fields: CharacterFields) -> Result<CharacterId, CharacterError> {
-        let mut card = CharacterCard { data: CardData::default(), extra: Default::default() };
+        let mut card = CharacterCard { data: CardData::default(), extra: serde_json::Map::default() };
         apply_fields(&mut card.data, fields)?;
         Ok(self.insert(card, None, None).await?)
     }
@@ -455,7 +455,7 @@ mod tests {
         let store = CharacterStore::load(dir.clone()).unwrap();
         let card = CharacterCard {
             data: CardData { name: "Aki".into(), first_mes: "Hi".into(), ..Default::default() },
-            extra: Default::default(),
+            extra: serde_json::Map::default(),
         };
         let png = card::to_png(&card, &card::png::blank_png(), &[]).unwrap();
         let id = store.import(&png, Some("aki.png".into())).await.unwrap();

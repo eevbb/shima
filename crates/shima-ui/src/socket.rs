@@ -104,9 +104,9 @@ impl Socket {
         if self.is_stopped() {
             return;
         }
-        let ws = match WebSocket::new(&ws_url()) {
-            Ok(ws) => ws,
-            Err(_) => return self.schedule_reconnect(),
+        let Ok(ws) = WebSocket::new(&ws_url()) else {
+            self.schedule_reconnect();
+            return;
         };
         self.state.set(ConnState::Connecting);
 
@@ -146,7 +146,7 @@ impl Socket {
                 }
             }
             ServerMsg::Pong { nonce } => {
-                self.rtt_ms.set(Some(js_sys::Date::now() - nonce as f64));
+                self.rtt_ms.set(Some(js_sys::Date::now() - crate::util::ms_to_js(nonce)));
             }
             ServerMsg::Error { message } => leptos::logging::warn!("server: {message}"),
             ServerMsg::Subscribed { chat_id, sync, generation } => {
@@ -346,13 +346,13 @@ impl Socket {
     }
 
     pub fn ping(self) {
-        self.send(&ClientMsg::Ping { nonce: js_sys::Date::now() as u64 });
+        self.send(&ClientMsg::Ping { nonce: crate::util::js_to_ms(js_sys::Date::now()) });
     }
 
     /// Close for good (on logout / unmount); no reconnects afterwards.
     pub fn close(self) {
         let _ = self.stopped.try_set_value(true);
-        if let Some(Some(conn)) = self.conn.try_update_value(|c| c.take()) {
+        if let Some(Some(conn)) = self.conn.try_update_value(std::option::Option::take) {
             conn.ws.set_onclose(None);
             let _ = conn.ws.close();
         }

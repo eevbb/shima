@@ -1,5 +1,7 @@
 //! shima: a self-hosted AI roleplay frontend.
 
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
 mod api_characters;
 mod api_chats;
 mod api_connections;
@@ -179,9 +181,10 @@ fn print_urls(addr: SocketAddr, needs_setup: bool) {
     if addr.ip().is_loopback() {
         tracing::info!("shima is running at {local} (this PC only; use --host 0.0.0.0 for LAN access)");
     } else if addr.ip().is_unspecified() {
-        match lan_ip() {
-            Some(ip) => tracing::info!("shima is running at {local}, and on your LAN at http://{ip}:{port}"),
-            None => tracing::info!("shima is running at {local}, and on your LAN on port {port}"),
+        if let Some(ip) = lan_ip() {
+            tracing::info!("shima is running at {local}, and on your LAN at http://{ip}:{port}");
+        } else {
+            tracing::info!("shima is running at {local}, and on your LAN on port {port}");
         }
     } else {
         tracing::info!("shima is running at http://{addr}");

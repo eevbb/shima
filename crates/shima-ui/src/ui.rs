@@ -51,7 +51,7 @@ pub enum Ic {
     /// Add a message above this one.
     InsertAbove,
     /// A new swipe.
-    Sparkle,
+    Regenerate,
 }
 
 impl Ic {
@@ -88,7 +88,10 @@ impl Ic {
             Ic::More => "M12 12h.01M19 12h.01M5 12h.01",
             Ic::Post => "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM12 7v6M9 10h6",
             Ic::InsertAbove => "M12 3v7M8.5 6.5h7M4 14h16M4 19h16",
-            Ic::Sparkle => "M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2zM19 3v4M21 5h-4",
+            // Two arrows chasing round a circle.
+            Ic::Regenerate => {
+                "M3 12a9 9 0 0 1 15.36-6.36L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16M3 21v-5h5"
+            }
             Ic::Document => {
                 "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8"
             }
@@ -317,7 +320,7 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
         }
         prev = Some(*c);
     }
-    (qi == query.len()).then_some(score - text.len() as i32 / 8)
+    (qi == query.len()).then_some(score - i32::try_from(text.len() / 8).unwrap_or(i32::MAX))
 }
 
 /// One suggestion in a [`Combobox`].
@@ -435,13 +438,16 @@ pub fn Choose(
     #[prop(default = "Choose…")]
     none: &'static str,
     #[prop(optional, into)] empty: Option<Signal<String>>,
-    /// `plain`: looks like text (a name above the message box) until hovered.
+    /// `plain`: looks like text (a name beside a picture that's already
+    /// shown, like a message's author) until hovered, so the button leaves
+    /// out the chosen item's picture; the list still shows them.
     #[prop(optional)]
     class: &'static str,
     #[prop(optional, into)] title: Option<String>,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let root = NodeRef::<html::Div>::new();
+    let show_lead = !class.split_whitespace().any(|c| c == "plain");
     let chosen = Memo::new(move |_| {
         let key = current.get()?;
         items.with(|list| list.iter().find(|p| p.key == key).cloned())
@@ -467,7 +473,7 @@ pub fn Choose(
             >
                 {move || match chosen.get() {
                     Some(p) => view! {
-                        {lead_view(p.lead)}
+                        {show_lead.then(|| lead_view(p.lead))}
                         <span class="clamp grow">{p.title}</span>
                     }.into_any(),
                     None => view! { <span class="clamp grow muted">{none}</span> }.into_any(),
@@ -529,31 +535,16 @@ pub struct MenuItem {
     pub label: String,
     pub icon: Ic,
     pub danger: bool,
-    /// Shown greyed out, with this reason as its tooltip.
-    pub disabled: Option<&'static str>,
     pub action: Callback<()>,
 }
 
 impl MenuItem {
     pub fn new(label: impl Into<String>, icon: Ic, action: impl Fn() + Send + Sync + 'static) -> Self {
-        Self {
-            label: label.into(),
-            icon,
-            danger: false,
-            disabled: None,
-            action: Callback::new(move |()| action()),
-        }
+        Self { label: label.into(), icon, danger: false, action: Callback::new(move |()| action()) }
     }
 
     pub fn danger(mut self) -> Self {
         self.danger = true;
-        self
-    }
-
-    pub fn disabled_if(mut self, cond: bool, why: &'static str) -> Self {
-        if cond {
-            self.disabled = Some(why);
-        }
         self
     }
 }
@@ -662,8 +653,6 @@ pub fn Menu(
                                         type="button"
                                         role="menuitem"
                                         class:danger=item.danger
-                                        disabled=item.disabled.is_some()
-                                        title=item.disabled
                                         on:click=move |_| { close(); action.run(()); }
                                     >
                                         <Icon icon=item.icon />
@@ -765,6 +754,7 @@ pub fn SearchList(
     // clip it (or grow scrollbars around it). Below, or above when there's
     // more room there; kept in place as the page scrolls or resizes.
     let place = move || {
+        const MARGIN: f64 = 8.0;
         let (Some(pop), Some(anchor)) = (pop.get_untracked(), within.get_untracked()) else { return };
         let a = anchor.get_bounding_client_rect();
         let win = window();
@@ -774,7 +764,6 @@ pub fn SearchList(
             .map(|v| v.height())
             .or_else(|| win.inner_height().ok().and_then(|h| h.as_f64()))
             .unwrap_or(600.0);
-        const MARGIN: f64 = 8.0;
         let width = a.width().max(280.0).min(vw - 2.0 * MARGIN);
         let left = a.left().min(vw - width - MARGIN).max(MARGIN);
         let below = vh - a.bottom() - MARGIN;
@@ -839,7 +828,7 @@ pub fn SearchList(
                         None => len - 1,
                         Some(i) if down => (i + 1) % len,
                         Some(i) => (i + len - 1) % len,
-                    })
+                    });
                 });
             }
             "Enter" => {
@@ -881,7 +870,7 @@ pub fn SearchList(
                     let list = shown.get();
                     if list.is_empty() {
                         let text = if query.with(|q| q.trim().is_empty()) {
-                            empty.map(|e| e.get()).unwrap_or_else(|| "Nothing to choose from.".into())
+                            empty.map_or_else(|| "Nothing to choose from.".into(), |e| e.get())
                         } else {
                             "No matches.".to_owned()
                         };
@@ -1054,6 +1043,7 @@ pub mod num {
     pub fn show<T: ToString>(v: &T) -> String {
         v.to_string()
     }
+    #[allow(clippy::ref_option)] // the `format` prop takes `fn(&T)`
     pub fn show_opt<T: ToString>(v: &Option<T>) -> String {
         v.as_ref().map(ToString::to_string).unwrap_or_default()
     }

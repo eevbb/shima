@@ -26,6 +26,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -828,23 +829,43 @@ def check_chat_actions(s, ids):
     page, f, w = s.page, s.failures, s.where("chat actions")
     page.wait_for_selector("article.msg")
     msgs = page.locator("article.msg")
-    # Renaming: a pencil beside the title.
+    # Renaming: a pencil beside the title. Typed key by key, as a person
+    # would: each key must add to the title, not replace it.
+    head_avatar = lambda: page.locator(".chat-head .avatar").inner_text()
+    letter = head_avatar()
     page.locator("button[title='Rename this chat']").click()
     box = page.locator(".chat-head input[aria-label='Chat title']")
     f.check(w, box.count() == 1, "the pencil turns the title into a text box")
-    box.fill("Tea and rain")
+    box.press("Control+a")
+    box.press_sequentially("Tea and rain", delay=20)
+    f.check(w, box.input_value() == "Tea and rain", f"typing adds to the title ({box.input_value()!r})")
     box.press("Enter")
     page.wait_for_timeout(300)
     f.check(w, "Tea and rain" in page.locator(".chat-title").inner_text(), "Enter renames the chat")
+    # Without a picture it shows the character's initial, never the title's.
+    f.check(w, head_avatar() == letter and head_avatar() in ("", "A"),
+            f"the picture is the character's, whatever the title ({letter!r}, {head_avatar()!r})")
 
-    # Only the last message has versions; messages have Edit and a menu.
+    # Only the last message has swipes; messages have Edit and a menu.
     f.check(w, page.locator(".swipes").count() == 1 and msgs.last.locator(".swipes").count() == 1,
-            f"only the last message has the versions bar ({page.locator('.swipes').count()})")
+            f"only the last message has the swipes bar ({page.locator('.swipes').count()})")
     first = msgs.first
     first.hover()
     f.check(w, first.locator(".actions button[title=Delete]").count() == 0, "no delete button on messages")
     f.check(w, first.locator(".actions button[title=Edit]").count() == 1 and first.locator(".actions button[aria-haspopup=menu]").count() == 1,
             "an edit button and a menu")
+    first.locator("button[aria-haspopup=menu]").click()
+    items = page.locator(".action-menu [role=menuitem]").all_inner_texts()
+    f.check(w, any("Swipes" in i for i in items) and not any("Delete this swipe" in i for i in items)
+            and any("Add a message above" in i for i in items),
+            f"an earlier message: swipes list, add above, no swipe delete ({items})")
+    page.keyboard.press("Escape")
+
+    # The composer's buttons: tooltips say what they do, not their name again.
+    for label in ["Post", "Regenerate", "Continue"]:
+        tip = page.locator(f"button[aria-label={label}]").first.get_attribute("title") or ""
+        f.check(w, tip and not tip.lower().startswith(label.lower()), f"{label}'s tooltip doesn't repeat its name ({tip!r})")
+    f.check(w, page.locator(".choose.plain .choose-button .lead").count() == 0, "the persona picker beside your picture has no second picture")
 
     # Post: your message, no reply (even an empty one).
     before = msgs.count()
@@ -855,7 +876,7 @@ def check_chat_actions(s, ids):
     page.locator("button[aria-label=Post]").click()
     page.wait_for_timeout(500)
     f.check(w, msgs.count() == before + 2, "an empty message can be posted")
-    f.check(w, msgs.last.locator(".swipes").count() == 0, "a message of yours has no versions bar")
+    f.check(w, msgs.last.locator(".swipes").count() == 0, "a message of yours has no swipes bar")
 
     # Edit mode: Save/Cancel, moving, inserting and the author in the header;
     # the typed text survives all of them.
@@ -863,8 +884,9 @@ def check_chat_actions(s, ids):
     last.hover()
     last.locator("button[title=Edit]").click()
     head = msgs.last.locator("header")
-    for title in ["Add a message above, from the same author", "Move up", "Move down"]:
+    for title in ["Move up", "Move down"]:
         f.check(w, head.locator(f"button[title='{title}']").count() == 1, f"editing shows {title!r}")
+    f.check(w, head.locator(".choose-button .lead").count() == 0, "the author picker has no second picture")
     f.check(w, head.locator("button", has_text="Save").count() == 1 and head.locator("button", has_text="Cancel").count() == 1,
             "Save and Cancel are in the header")
     page.locator("textarea.edit").fill("Draft that must survive")
@@ -875,10 +897,6 @@ def check_chat_actions(s, ids):
     editing = page.locator("article.msg.editing")
     idx = page.evaluate("[...document.querySelectorAll('article.msg')].findIndex(e => e.classList.contains('editing'))")
     f.check(w, idx == msgs.count() - 2, f"it moved up one ({idx} of {msgs.count()})")
-    count = msgs.count()
-    editing.locator("button[title='Add a message above, from the same author']").click()
-    page.wait_for_timeout(400)
-    f.check(w, msgs.count() == count + 1, "a message can be added above")
     editing.locator("button[aria-label=Author]").click()
     authors = page.locator(".search-pop li[role=option]").all_inner_texts()
     f.check(w, len(authors) == 3 and "Aki" in authors[0] and "Mo" in authors[1], f"the character, then your persona, first ({authors})")
@@ -893,34 +911,50 @@ def check_chat_actions(s, ids):
     f.check(w, page.locator("textarea.edit").count() == 0 and page.locator("article.msg", has_text="Draft that must survive").count() == 1,
             "Save in the header saves")
 
-    # Versions: a button for a new one, arrows only move between them.
+    # Add a message above (from the menu): it opens, empty, to be written.
+    count = msgs.count()
+    target = page.locator("article.msg", has_text="Draft that must survive")
+    target.hover()
+    target.locator("button[aria-haspopup=menu]").click()
+    page.locator(".action-menu [role=menuitem]", has_text="Add a message above").click()
+    page.wait_for_timeout(500)
+    f.check(w, msgs.count() == count + 1, "a message can be added above")
+    f.check(w, page.locator("textarea.edit").count() == 1 and page.locator("textarea.edit").input_value() == "",
+            "the new message opens for writing")
+    page.locator("article.msg.editing").locator("button", has_text="Cancel").click()
+
+    # Swipes: a button for a new one, arrows only move between them.
     page.locator(".composer textarea").fill("Tell me about the tea.")
     page.locator(".composer button[type=submit]").click()
     page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
     page.wait_for_timeout(300)
     bar = msgs.last.locator(".swipes")
-    f.check(w, bar.locator("button[title='Next version']").is_disabled(), "the right arrow doesn't write a new version")
-    bar.locator("button[title='Write another version']").click()
+    f.check(w, bar.locator("button[title='Next swipe']").is_disabled(), "the right arrow doesn't write a new swipe")
+    bar.locator("button[title='Regenerate: write a new swipe']").click()
     page.wait_for_function("() => document.querySelector('.swipe-count')?.textContent.trim() === '2/2'", timeout=20_000)
     page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
     bar = msgs.last.locator(".swipes")
     bar.locator(".swipe-count").click()
-    modal = page.locator(".modal[aria-label=Versions]")
-    f.check(w, modal.locator(".version").count() == 2, "the count opens the list of versions")
-    f.check(w, modal.locator(".version").nth(1).evaluate("e => e.classList.contains('shown')"), "the shown one is marked")
-    modal.locator(".version").nth(1).locator("button[title='Move up']").click()
+    modal = page.locator(".modal[aria-label=Swipes]")
+    f.check(w, modal.locator(".swipe-item").count() == 2, "the count opens the list of swipes")
+    f.check(w, modal.locator(".swipe-item").nth(1).evaluate("e => e.classList.contains('shown')"), "the shown one is marked")
+    modal.locator(".swipe-item").nth(1).locator("button[title='Move up']").click()
     page.wait_for_timeout(400)
-    f.check(w, modal.locator(".version").count() == 2 and modal.locator(".version").nth(0).evaluate("e => e.classList.contains('shown')"),
-            "versions can be reordered, and the list stays open")
-    s.shot("chat-versions", whole=False)
+    f.check(w, modal.locator(".swipe-item").count() == 2 and modal.locator(".swipe-item").nth(0).evaluate("e => e.classList.contains('shown')"),
+            "swipes can be reordered, and the list stays open")
+    modal.locator("button", has_text="New swipe").click()
+    page.wait_for_timeout(400)
+    f.check(w, modal.locator(".swipe-item").count() == 3 and modal.locator(".swipe-item").nth(2).evaluate("e => e.classList.contains('shown')"),
+            "New swipe adds an empty one at the end, shown")
+    s.shot("chat-swipes", whole=False)
     page.keyboard.press("Escape")
     page.wait_for_timeout(200)
     last = msgs.last
     last.hover()
     last.locator("button[aria-haspopup=menu]").click()
     items = page.locator(".action-menu [role=menuitem]").all_inner_texts()
-    f.check(w, any("Delete this version" in i for i in items) and any("Delete message" in i for i in items)
-            and any("Versions" in i for i in items), f"the menu has the deletes and versions ({items})")
+    f.check(w, any("Delete this swipe" in i for i in items) and any("Delete message" in i for i in items)
+            and any("Swipes" in i for i in items), f"the last message's menu has the deletes and swipes ({items})")
     menu_box = page.locator(".action-menu").bounding_box()
     vw, vh = page.viewport_size["width"], page.viewport_size["height"]
     f.check(w, menu_box and menu_box["x"] >= 0 and menu_box["x"] + menu_box["width"] <= vw and menu_box["y"] + menu_box["height"] <= vh,
@@ -1121,6 +1155,12 @@ def check_character_page(s, ids):
     saved = s.context.request.get(f"/api/characters/{ids['aki']}").json()["fields"]
     f.check(w, saved["first_mes"] == "Second" and saved["alternate_greetings"] == [first],
             f"the first one saves as the first message ({saved['first_mes'][:12]!r}, {len(saved['alternate_greetings'])} others)")
+    # A new chat is named after the character and when it started.
+    page.locator("button", has_text="Start chat").click()
+    page.wait_for_selector(".chat-title")
+    title = page.locator(".chat-title").inner_text().strip()
+    f.check(w, re.fullmatch(r"Chat with Aki - \d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}", title) is not None,
+            f"a new chat is titled 'Chat with <name> - <date time>' ({title!r})")
     s.no_errors("character page")
 
 
