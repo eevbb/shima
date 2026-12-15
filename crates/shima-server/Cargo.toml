@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 shima-protocol.workspace = true
-shima-core.workspace = true
+shima-core = { workspace = true, features = ["tiktoken"] }
 shima-providers.workspace = true
 serde.workspace = true
 serde_json.workspace = true

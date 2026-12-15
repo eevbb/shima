@@ -634,8 +634,10 @@ def check_preset_editor(s, ids):
     std_row.locator(".block-name").first.click()
     f.check(w, std_row.locator(".block-body label", has_text="Name").count() == 0, "standard blocks have no name field")
     f.check(w, std_row.locator("text=Let a character card replace this").count() == 1, "card override option on the main prompt")
-    tokens = std_row.locator(".field-foot").inner_text()
-    f.check(w, "≈" in tokens and "token" in tokens, f"token estimate under the content ({tokens!r})")
+    foot = std_row.locator(".field-foot")
+    foot.locator("span[title='Before macros are filled in']", has_text="token").wait_for(timeout=5000)
+    tokens = foot.inner_text()
+    f.check(w, "token" in tokens, f"token count under the content ({tokens!r})")
     std_row.locator(".block-name").first.click()
 
     # Depth has arrows (and the arrow keys).
@@ -796,15 +798,32 @@ def check_lorebook(s, ids):
     f.check(w, box["x"] + box["width"] <= parent["x"] + parent["width"] + 1, "an entry with many keywords stays inside the list")
     head = entry.locator(".entry-head").bounding_box()
     f.check(w, head["height"] < 140, f"its header stays compact ({head['height']:.0f}px)")
+    # Export from the editor itself.
+    export = page.locator(".page-head a.button[download]", has_text="Export")
+    f.check(w, export.count() == 1 and export.get_attribute("href") == f"/api/lorebooks/{ids['world']}/export",
+            "the editor has an Export button")
+    # Keywords: one chip each; several can be added at once with commas.
     entry.locator(".block-name").click()
-    keys = entry.locator("label", has=page.locator(".field-label", has_text="Keywords")).locator("input")
-    keys.fill("alpha, beta, ")
-    page.wait_for_timeout(50)
-    f.check(w, keys.input_value() == "alpha, beta, ", "keywords keep the typed text")
+    keys = entry.locator(".field[role=group]", has=page.locator(".field-label", has_text=re.compile("^Keywords")))
+    chips = lambda: [c.inner_text().strip() for c in keys.locator(".chip-text").all()]
+    before = chips()
+    keys.locator("input[aria-label='Add a keyword']").fill("alpha, beta")
+    keys.locator("input[aria-label='Add a keyword']").press("Enter")
+    f.check(w, chips() == before + ["alpha", "beta"], f"keywords typed with commas become one chip each ({chips()[-3:]})")
+    f.check(w, keys.locator("input[aria-label='Add a keyword']").input_value() == "", "and the box empties")
+    keys.locator("button[aria-label='Remove keyword beta']").click()
+    f.check(w, chips() == before + ["alpha"], "× removes a keyword")
+    keys.locator(".chip-text", has_text="alpha").click()
+    f.check(w, keys.locator("input[aria-label='Add a keyword']").input_value() == "alpha" and "alpha" not in chips(),
+            "clicking a keyword puts it back in the box to edit")
+    keys.locator("input[aria-label='Add a keyword']").fill("alphabet")
+    keys.locator("button[title='Add this keyword']").click()
     entry.locator(".block-name").click()
     entry.locator(".block-name").click()
-    f.check(w, entry.locator("label", has=page.locator(".field-label", has_text="Keywords")).locator("input").input_value().startswith("alpha, beta"),
-            "reopened entry shows the edit")
+    f.check(w, chips() == before + ["alphabet"], f"reopened entry shows the edit ({chips()[-2:]})")
+    wait_saved(page)
+    book = s.context.request.get(f"/api/lorebooks/{ids['world']}").json()
+    f.check(w, any("alphabet" in e["keys"] for e in book["entries"]), "and it's saved")
     s.shot("lorebook-entry-open")
     s.layout("lorebook entry open")
     # The list of books: rows don't underline on hover.
@@ -1396,6 +1415,38 @@ def check_side_panel(s, ids):
     s.no_errors("side panel")
 
 
+def check_scroll_kept(s, ids):
+    """Back from a character's lorebook finds the character page scrolled
+    as it was: in a chat's panel, and on its own (browser back or Back)."""
+    print(f"- {s.name} scroll kept")
+    page, f, w = s.page, s.failures, s.where("scroll kept")
+    def top(sel):
+        return page.evaluate(f"document.querySelector('{sel}').scrollTop")
+    def round_trip(scope, scroller, back):
+        link = page.locator(f"{scope} .card-lorebook a.grow")
+        link.scroll_into_view_if_needed()
+        page.wait_for_timeout(300)
+        before = top(scroller)
+        link.click()
+        page.wait_for_selector(".lorebook-editor")
+        back()
+        page.wait_for_selector(f"{scope} .card-lorebook")
+        page.wait_for_timeout(500)
+        return before, top(scroller)
+    s.goto(f"/chat/{ids['chat']}/characters/{ids['aki']}?tab=card")
+    page.wait_for_selector(".side-panel .card-lorebook")
+    before, after = round_trip(".side-panel", ".side-panel .panel-body",
+                               lambda: page.locator(".lorebook-editor .page-head a[title=Back]").click())
+    f.check(w, before > 0 and abs(after - before) <= 2, f"in a chat's panel ({before} -> {after})")
+    s.goto(f"/characters/{ids['aki']}?tab=card")
+    page.wait_for_selector(".card-lorebook")
+    before, after = round_trip("", ".page", page.go_back)
+    f.check(w, before > 0 and abs(after - before) <= 2, f"with the browser's back ({before} -> {after})")
+    before, after = round_trip("", ".page", lambda: page.locator(".lorebook-editor .page-head a[title=Back]").click())
+    f.check(w, before > 0 and abs(after - before) <= 2, f"with Back ({before} -> {after})")
+    s.no_errors("scroll kept")
+
+
 def check_character_browsing(s, ids):
     print(f"- {s.name} browsing characters")
     page, f, w = s.page, s.failures, s.where("browsing")
@@ -1839,6 +1890,7 @@ def check_character_page(s, ids):
     example.fill("")
     f.check(w, page.get_by_text("New chats open with the first").count() == 0, "no greetings explanation")
     f.check(w, page.locator(".field-label", has_text="First message").count() == 0, "no separate first message field")
+    page.locator("details.greetings > summary").click()
     rows = page.locator("[role=group][aria-label=Greetings] .row.top")
     first = rows.nth(0).locator("textarea").input_value()
     f.check(w, rows.count() == 1 and first.startswith(GREETING[:20]), f"the card's greeting is the first ({rows.count()} rows)")
@@ -1860,6 +1912,107 @@ def check_character_page(s, ids):
     f.check(w, re.fullmatch(r"\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} - Chat with Aki", title) is not None,
             f"a new chat is titled '<date time> - Chat with <name>' ({title!r})")
     s.no_errors("character page")
+
+
+def check_character_editor(s, ids):
+    print(f"- {s.name} character editor")
+    s.goto(f"/characters/{ids['aki']}?tab=card")
+    page, f, w = s.page, s.failures, s.where("character editor")
+    # Token counts: every prompt field with text has one, and the totals.
+    totals = page.locator(".token-totals")
+    totals.wait_for()
+    text = totals.inner_text()
+    m = re.search(r"Total: ≈?([\d,]+) tokens? · Permanent: ≈?([\d,]+) tokens?", text)
+    f.check(w, m is not None and int(m[1].replace(",", "")) >= int(m[2].replace(",", "")) > 0,
+            f"the editor shows total and permanent tokens ({text!r})")
+    field = lambda label: page.locator(".field", has=page.locator(".field-label", has_text=re.compile(f"^{label}")))
+    f.check(w, field("Description").locator(".tag.tokens").count() == 1, "a field with text shows its tokens")
+    f.check(w, field("System prompt").locator(".tag.tokens").count() == 0, "an empty one doesn't")
+    system = field("System prompt").locator("textarea")
+    system.fill("Write as {{char}}, waiting at the shrine for {{user}}.")
+    field("System prompt").locator(".tag.tokens").wait_for(timeout=5000)
+    page.wait_for_function(f"!document.querySelector('.token-totals').innerText.includes({json.dumps(text)})", timeout=5000)
+    f.check(w, totals.inner_text() != text, f"the totals follow ({totals.inner_text()!r})")
+    # Greetings are folded, saying how many there are.
+    fold = page.locator("details.greetings")
+    f.check(w, fold.evaluate("e => !e.open") and re.search(r"Greetings \(\d+\)", fold.locator("summary").inner_text()),
+            f"greetings start folded, with a count ({fold.locator('summary').inner_text()!r})")
+    fold.locator("summary").click()
+    f.check(w, fold.locator(".greeting .tag.tokens").count() >= 1, "each greeting shows its tokens")
+    # Tags are chips.
+    tags = field("Tags")
+    tags.locator("input[aria-label='Add a tag']").fill("fox, shrine")
+    tags.locator("input[aria-label='Add a tag']").press("Enter")
+    s.shot("character-editor", whole=False)
+    wait_saved(page)
+    saved = s.context.request.get(f"/api/characters/{ids['aki']}").json()["fields"]
+    f.check(w, {"fox", "shrine"} <= set(saved["tags"]), f"tags typed with commas save one by one ({saved['tags']})")
+    tags.locator("button[aria-label='Remove tag shrine']").click()
+    system.fill("")
+    wait_saved(page)
+    # Renaming goes through a popup that can rename the character in chats.
+    name = field("Name").locator("input")
+    f.check(w, name.get_attribute("readonly") is not None, "the name isn't typed over in place")
+    field("Name").locator("button", has_text="Rename").click()
+    dialog = page.locator("[role=dialog][aria-label='Rename character']")
+    dialog.wait_for()
+    box = dialog.locator("input[aria-label='New name']")
+    f.check(w, box.input_value() == "Aki", "the popup starts with the name")
+    check = dialog.locator("input[type=checkbox]")
+    f.check(w, check.count() == 1 and check.is_checked() and "chat" in dialog.inner_text(),
+            "it offers to rename the character in its chats, ticked")
+    s.shot("character-rename", whole=False)
+    box.fill("Akiko")
+    dialog.locator("button[type=submit]").click()
+    dialog.wait_for(state="detached")
+    page.wait_for_function("document.querySelector('.page h1')?.innerText.includes('Akiko')", timeout=5000)
+    f.check(w, name.input_value() == "Akiko", "the editor shows the new name")
+    messages = s.context.request.post(f"/api/chats/{ids['chat']}/prompt", data={}).json()
+    f.check(w, "Akiko" in json.dumps(messages), "the chat's prompt uses the new name")
+    s.goto(f"/chat/{ids['chat']}")
+    page.wait_for_selector(".msg")
+    authors = page.locator(".msg .name").all_inner_texts()
+    f.check(w, any("Akiko" in a for a in authors) and not any(a.strip() == "Aki" for a in authors),
+            f"its messages in the chat show the new name ({sorted(set(authors))[:4]})")
+    # And back, without the chats: they keep the name they had.
+    s.goto(f"/characters/{ids['aki']}?tab=card")
+    field("Name").locator("button", has_text="Rename").click()
+    dialog.wait_for()
+    dialog.locator("input[aria-label='New name']").fill("Aki")
+    dialog.locator("input[type=checkbox]").uncheck()
+    f.check(w, "keep the name" in dialog.inner_text(), "unticked, it says past messages keep their name")
+    dialog.locator("button[type=submit]").click()
+    dialog.wait_for(state="detached")
+    page.wait_for_function("document.querySelector('.page h1')?.innerText.trim() === 'Aki'", timeout=5000)
+    s.goto(f"/chat/{ids['chat']}")
+    page.wait_for_selector(".msg")
+    authors = page.locator(".msg .name").all_inner_texts()
+    f.check(w, any("Akiko" in a for a in authors), "the chat's messages kept “Akiko”")
+    # Put the chat back as it was for the checks after this one.
+    s.context.request.post(f"/api/characters/{ids['aki']}/rename", data={"name": "Aki", "in_chats": True})
+    s.no_errors("character editor")
+
+
+def check_stop_sequences(s, ids):
+    print(f"- {s.name} stop sequences")
+    s.goto(f"/presets/{ids['preset']}")
+    page, f, w = s.page, s.failures, s.where("stop sequences")
+    group = page.locator(".field[role=group]", has=page.locator(".field-label", has_text="Stop sequences"))
+    group.scroll_into_view_if_needed()
+    add = group.locator("input[aria-label='Add a stop sequence']")
+    add.fill("{{user}}:")
+    add.press("Enter")
+    add.fill("###, with a comma")
+    add.press("Enter")
+    chips = [c.inner_text().strip() for c in group.locator(".chip-text").all()]
+    f.check(w, chips[-2:] == ["{{user}}:", "###, with a comma"], f"stop sequences are chips, commas and all ({chips})")
+    wait_saved(page)
+    stop = s.context.request.get(f"/api/presets/{ids['preset']}").json()["sampling"]["stop"]
+    f.check(w, stop[-2:] == ["{{user}}:", "###, with a comma"], f"and save ({stop})")
+    group.locator("button[aria-label='Remove stop sequence ###, with a comma']").click()
+    group.locator("button[aria-label='Remove stop sequence {{user}}:']").click()
+    wait_saved(page)
+    s.no_errors("stop sequences")
 
 
 # ---------------------------------------------------------------- main
@@ -1905,7 +2058,8 @@ def run_viewport(browser, name, opts, out, failures, ids, only):
     ]
     checks = [check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
               check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
-              check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing]
+              check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
+              check_character_editor, check_stop_sequences]
     for label, path, prep in pages:
         if only and not any(o in label for o in only.split(",")):
             continue

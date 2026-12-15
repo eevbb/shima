@@ -294,6 +294,94 @@ pub fn Field(
     }
 }
 
+/// A list of short texts (tags, keywords, stop sequences): each shown on
+/// its own, with × to remove it, and a box to add more (Enter or +, or
+/// when leaving the box). Clicking one puts it back in the box to edit.
+/// Put it in a `Field` with `group`: a label would click its buttons.
+#[component]
+pub fn ListInput(
+    #[prop(into)] items: Signal<Vec<String>>,
+    on_change: impl Fn(Vec<String>) + Copy + Send + Sync + 'static,
+    /// What one item is, for labels: "tag", "keyword".
+    noun: &'static str,
+    /// Splits what's typed or pasted into items (e.g. at commas); by
+    /// default it's one item.
+    #[prop(optional)]
+    split: Option<fn(&str) -> Vec<String>>,
+) -> impl IntoView {
+    let draft = RwSignal::new(String::new());
+    let input = NodeRef::<leptos::html::Input>::new();
+    let add = move || {
+        let text = draft.get_untracked();
+        let new = match split {
+            Some(split) => split(&text),
+            None => vec![text],
+        };
+        let new: Vec<String> = new.into_iter().filter(|t| !t.trim().is_empty()).collect();
+        if new.is_empty() {
+            return;
+        }
+        let mut list = items.get_untracked();
+        for item in new {
+            if !list.contains(&item) {
+                list.push(item);
+            }
+        }
+        on_change(list);
+        draft.set(String::new());
+    };
+    let remove = move |i: usize| {
+        let mut list = items.get_untracked();
+        if i < list.len() {
+            list.remove(i);
+            on_change(list);
+        }
+    };
+    let edit = move |i: usize| {
+        add();
+        let mut list = items.get_untracked();
+        if i < list.len() {
+            draft.set(list.remove(i));
+            on_change(list);
+            if let Some(el) = input.get_untracked() {
+                let _ = el.focus();
+            }
+        }
+    };
+    view! {
+        <div class="list-input">
+            {move || items.get().into_iter().enumerate().map(|(i, item)| view! {
+                <span class="list-item-chip">
+                    <button type="button" class="chip-text" title=format!("Edit this {noun}") on:click=move |_| edit(i)>
+                        {item.clone()}
+                    </button>
+                    <button type="button" class="icon chip-remove" title="Remove" aria-label=format!("Remove {noun} {item}") on:click=move |_| remove(i)>
+                        <Icon icon=Ic::Close />
+                    </button>
+                </span>
+            }).collect_view()}
+            <span class="list-add">
+                <input
+                    node_ref=input
+                    aria-label=format!("Add a {noun}")
+                    placeholder=format!("Add a {noun}")
+                    bind:value=draft
+                    on:keydown=move |ev| {
+                        if ev.key() == "Enter" {
+                            ev.prevent_default();
+                            add();
+                        }
+                    }
+                    on:blur=move |_| add()
+                />
+                <button type="button" class="icon" title=format!("Add this {noun}") disabled=move || draft.with(|d| d.trim().is_empty()) on:click=move |_| add()>
+                    <Icon icon=Ic::Plus />
+                </button>
+            </span>
+        </div>
+    }
+}
+
 /// The label text of a form field, with an optional (i) explanation.
 #[component]
 pub fn FieldLabel(#[prop(into)] text: String, #[prop(optional)] info: Option<&'static str>) -> impl IntoView {

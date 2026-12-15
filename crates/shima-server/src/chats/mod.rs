@@ -144,6 +144,46 @@ impl ChatHub {
         self.actors.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
     }
 
+    /// Rename a character's messages in `user`'s chats with it. Answers how
+    /// many chats changed.
+    pub async fn rename_character(
+        &self,
+        state: &AppState,
+        user: &UserInfo,
+        character_id: CharacterId,
+        name: &str,
+    ) -> Result<usize, ChatError> {
+        let ids: Vec<ChatId> = self
+            .list(user)
+            .into_iter()
+            .filter(|s| s.character_id == Some(character_id))
+            .map(|s| s.id)
+            .collect();
+        let mut waiting = Vec::with_capacity(ids.len());
+        for id in ids {
+            let (reply, rx) = oneshot::channel();
+            let msg =
+                ActorMsg::RenameCharacter { user: user.clone(), character_id, name: name.to_owned(), reply };
+            // A chat deleted meanwhile has nothing to rename.
+            if self.send(state, id, msg).is_ok() {
+                waiting.push(rx);
+            }
+        }
+        let mut changed = 0;
+        let mut failed = None;
+        for rx in waiting {
+            match rx.await {
+                Ok(Ok(true)) => changed += 1,
+                Ok(Ok(false)) | Err(_) => {}
+                Ok(Err(e)) => failed = Some(e),
+            }
+        }
+        match failed {
+            Some(e) => Err(ChatError::Invalid(format!("{changed} chats were renamed, but not all: {e}"))),
+            None => Ok(changed),
+        }
+    }
+
     /// The current state of a chat, from its actor.
     pub async fn snapshot(&self, state: &AppState, id: ChatId) -> Result<Chat, ChatError> {
         let (reply, rx) = oneshot::channel();

@@ -16,11 +16,12 @@ use shima_core::card::CharacterCard;
 use shima_core::lorebook::Lorebook;
 use shima_core::lorebook::activate::LoreSource;
 use shima_core::prompt::{HistoryEntry, PromptInput};
+use shima_protocol::characters::card_lorebook_name;
 use shima_protocol::chat::{
-    Author, AuthorChoice, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary, GenInfo, Generation,
-    GenerationKind, GenerationOutcome, Message, MessageId, Swipe,
+    Author, AuthorChoice, CharacterId, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary, GenInfo,
+    Generation, GenerationKind, GenerationOutcome, Message, MessageId, Swipe,
 };
-use shima_protocol::presets::{AssembledPrompt, Preset};
+use shima_protocol::presets::{AssembledPrompt, Preset, Tokenizer};
 use shima_protocol::settings::UserSettings;
 use shima_protocol::ws::{ChatSync, Resource, ServerMsg};
 use shima_protocol::{UserId, UserInfo};
@@ -66,6 +67,14 @@ pub enum ActorMsg {
         preset: Option<Box<Preset>>,
         reply: oneshot::Sender<Result<AssembledPrompt, String>>,
     },
+    /// A character was renamed: rename its messages. Answers whether any
+    /// changed.
+    RenameCharacter {
+        user: UserInfo,
+        character_id: CharacterId,
+        name: String,
+        reply: oneshot::Sender<Result<bool, String>>,
+    },
     /// Stop for good (the chat was deleted).
     Close {
         reason: String,
@@ -86,6 +95,9 @@ pub fn reject(chat_id: ChatId, msg: ActorMsg, reason: &str) {
             let _ = reply.send(());
         }
         ActorMsg::Preview { reply, .. } => {
+            let _ = reply.send(Err(reason.to_owned()));
+        }
+        ActorMsg::RenameCharacter { reply, .. } => {
             let _ = reply.send(Err(reason.to_owned()));
         }
         ActorMsg::Unsubscribe { .. } | ActorMsg::Snapshot { .. } => {}
@@ -145,6 +157,7 @@ struct Prepared {
 /// What the prompt is built from.
 struct PromptContext {
     card: Arc<CharacterCard>,
+    tokenizer: Tokenizer,
     playing: Playing,
     preset: Arc<Preset>,
     /// Lorebooks to scan, with their names: the chat's, the character's
@@ -267,6 +280,29 @@ impl Actor {
                         .map(|ctx| self.assemble(&ctx, GenerationKind::New))
                 } else {
                     Err("You can't open this chat.".to_owned())
+                };
+                let _ = reply.send(result);
+            }
+            ActorMsg::RenameCharacter { user, character_id, name, reply } => {
+                let owner = self.chat.header.owner == user.id;
+                // A reply being written lands with the new name too.
+                if let Some(Author::Character { character_id: Some(id), name: old }) =
+                    self.running.as_mut().map(|r| &mut r.generation.author)
+                    && owner
+                    && *id == character_id
+                {
+                    old.clone_from(&name);
+                }
+                let result = if !owner {
+                    Err("You can't change this chat.".to_owned())
+                } else if self.chat.messages.iter().any(|m| {
+                    matches!(&m.author, Author::Character { character_id: Some(id), name: old }
+                        if *id == character_id && *old != name)
+                }) {
+                    let op = ChatOp::CharacterRenamed { character_id, name };
+                    self.commit(vec![op], Some(user.id)).await.map(|()| true)
+                } else {
+                    Ok(false)
                 };
                 let _ = reply.send(result);
             }
@@ -553,13 +589,10 @@ impl Actor {
 
         // Ties in the lorebook budget go to the earlier book.
         let header = &self.chat.header;
-        let embedded = card.data.character_book.as_ref().filter(|_| !header.card_lorebook_off).map(|book| {
-            let name = book.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
-            (
-                name.map_or_else(|| format!("{} (card)", card.display_name()), str::to_owned),
-                Arc::new(book.clone()),
-            )
-        });
+        let embedded =
+            card.data.character_book.as_ref().filter(|_| !header.card_lorebook_off).map(|book| {
+                (card_lorebook_name(&card.data.name, book.name.as_deref()), Arc::new(book.clone()))
+            });
         let linked = state.characters.linked_lorebooks(character_id).await;
         let chat_books = &self.chat.header.lorebooks;
         let mut books = Vec::new();
@@ -581,7 +614,8 @@ impl Actor {
         add_books(&linked, &mut books).await;
         add_books(&settings.lorebook_ids, &mut books).await;
         let playing = playing(user, &settings, header.persona_id);
-        Ok(PromptContext { card, playing, preset, books })
+        let tokenizer = super::choice::tokenizer(state, &settings).await;
+        Ok(PromptContext { card, tokenizer, playing, preset, books })
     }
 
     async fn prepare(&self, user: &UserInfo) -> Result<Prepared, String> {
@@ -625,6 +659,7 @@ impl Actor {
             lore: &lore,
             greeting,
             seed: Uuid::new_v4().as_u64_pair().0,
+            tokenizer: ctx.tokenizer,
         })
     }
 

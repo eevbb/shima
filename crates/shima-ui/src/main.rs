@@ -18,6 +18,7 @@ mod presets;
 mod reply_with;
 mod settings;
 mod socket;
+mod tokens;
 mod ui;
 mod util;
 

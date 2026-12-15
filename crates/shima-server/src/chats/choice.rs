@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use shima_protocol::chat::{NextReply, PresetSource};
 use shima_protocol::connections::ConnectionInfo;
-use shima_protocol::presets::Preset;
+use shima_protocol::presets::{Preset, Tokenizer};
 use shima_protocol::settings::UserSettings;
 use uuid::Uuid;
 
@@ -21,6 +21,14 @@ pub fn connection<'a>(
         None if connections.len() == 1 => connections.first(),
         None => None,
     }
+}
+
+/// How the user's connection's model counts tokens (an estimate with no
+/// connection).
+pub async fn tokenizer(state: &AppState, settings: &UserSettings) -> Tokenizer {
+    let connections = state.connections.list().await;
+    connection(settings, &connections)
+        .map_or(Tokenizer::Estimate, |c| shima_core::tokens::best_match(&c.model))
 }
 
 /// The character's preset if it has one, else the one in the settings, else

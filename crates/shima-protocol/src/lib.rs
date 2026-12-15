@@ -355,6 +355,23 @@ pub mod characters {
         pub tags: Vec<String>,
     }
 
+    /// `POST /api/characters/{id}/rename`
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RenameCharacter {
+        pub name: String,
+        /// Also change the name on the character's messages in the user's
+        /// chats with it.
+        #[serde(default)]
+        pub in_chats: bool,
+    }
+
+    /// The answer to [`RenameCharacter`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CharacterRenamed {
+        /// Chats whose messages were changed.
+        pub chats: usize,
+    }
+
     /// `GET /api/characters/{id}`
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct CharacterDetail {

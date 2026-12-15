@@ -8,13 +8,15 @@ use serde::de::DeserializeOwned;
 use shima_core::lorebook::Lorebook;
 use shima_protocol::UserInfo;
 use shima_protocol::auth::{ApiError, AuthStatus, Credentials};
-use shima_protocol::characters::{CharacterDefaults, CharacterDetail, CharacterFields, CharacterSummary};
+use shima_protocol::characters::{
+    CharacterDefaults, CharacterDetail, CharacterFields, CharacterRenamed, CharacterSummary, RenameCharacter,
+};
 use shima_protocol::chat::{BranchChat, ChatSummary, NewChat, NextReply};
 use shima_protocol::connections::{
     ConnectionInfo, ConnectionInput, KeyInfo, KeyInput, ModelInfo, ProbeModels, TestResult,
 };
 use shima_protocol::lorebooks::LorebookSummary;
-use shima_protocol::presets::{AssembledPrompt, Preset, PromptPreview};
+use shima_protocol::presets::{AssembledPrompt, Preset, PromptPreview, TokenCounts, TokensRequest};
 use shima_protocol::settings::{Persona, UserSettings};
 use uuid::Uuid;
 
@@ -246,6 +248,10 @@ pub async fn update_character(
     put_versioned(&format!("/api/characters/{id}"), fields, version).await
 }
 
+pub async fn rename_character(id: Uuid, req: &RenameCharacter) -> Result<CharacterRenamed, String> {
+    post_json(&format!("/api/characters/{id}/rename"), req).await
+}
+
 pub async fn delete_character(id: Uuid) -> Result<(), String> {
     delete(&format!("/api/characters/{id}")).await
 }
@@ -424,6 +430,11 @@ pub async fn set_character_lorebook(
 
 pub async fn set_character_lorebooks(id: Uuid, ids: &[Uuid]) -> Result<CharacterDetail, String> {
     put_json(&format!("/api/characters/{id}/lorebooks"), &ids).await
+}
+
+/// Token counts with the user's tokenizer.
+pub async fn count_tokens(request: &TokensRequest) -> Result<TokenCounts, String> {
+    post_json("/api/tokens", request).await
 }
 
 pub async fn preview_prompt(chat_id: Uuid, preset: Option<Preset>) -> Result<AssembledPrompt, String> {

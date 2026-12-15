@@ -12,6 +12,7 @@ pub mod macros;
 pub mod merge;
 pub mod prompt;
 pub mod sillytavern;
+pub mod tokens;
 
 /// Author role of a prompt message (defined with the wire types, so the UI
 /// can use it without this crate).

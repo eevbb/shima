@@ -8,6 +8,7 @@ mod api_connections;
 mod api_lorebooks;
 mod api_presets;
 mod api_settings;
+mod api_tokens;
 mod assets;
 mod auth;
 mod characters;
@@ -153,6 +154,7 @@ async fn serve(
         .nest("/personas", api_settings::persona_routes())
         .nest("/presets", api_presets::routes())
         .nest("/lorebooks", api_lorebooks::routes())
+        .route("/tokens", axum::routing::post(api_tokens::count))
         .route("/ws", get(ws::upgrade))
         .fallback(|| async { ApiErr::new(StatusCode::NOT_FOUND, "no such API endpoint") });
 

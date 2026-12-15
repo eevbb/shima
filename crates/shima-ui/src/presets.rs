@@ -11,24 +11,24 @@ use leptos::task::spawn_local;
 use leptos_router::hooks::use_params_map;
 use shima_protocol::Role;
 use shima_protocol::connections::{ProviderKind, SamplingParam};
-use shima_protocol::presets::{BlockKind, Preset, PromptBlock};
+use shima_protocol::presets::{BlockKind, Preset, PromptBlock, TokensRequest};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
 use crate::api;
-use crate::autosave::{Autosave, AutosaveBar, Spec};
+use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
 use crate::block_order::{self, Layout, Row, Slot, is_history};
 use crate::chats::{chat_avatar, chat_list};
 use crate::inspector::PromptInspector;
 use crate::panel::links;
 use crate::socket::Socket;
+use crate::tokens::token_counts;
 use crate::ui::{
-    Actions, Choose, Field, FieldLabel, Hint, Ic, Icon, Lead, NumberField, PageHeader, Pick, Stepper, num,
-    rich,
+    Actions, Choose, Field, FieldLabel, Hint, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick,
+    Stepper, num, rich,
 };
-use crate::util::{chosen_file, confirm, new_id, plural};
-use shima_core::prompt::estimate_tokens;
+use crate::util::{chosen_file, confirm, new_id};
 
 #[component]
 pub fn PresetsPage() -> impl IntoView {
@@ -134,7 +134,7 @@ pub fn PresetsPage() -> impl IntoView {
                                                         <button class="secondary small" on:click=move |_| use_preset(id)>"Use"</button>
                                                     })}
                                                     <button class="icon" title="Duplicate" on:click=duplicate><Icon icon=Ic::Copy /></button>
-                                                    <a class="icon" title="Export" href=api::preset_export_url(id) download><Icon icon=Ic::Download /></a>
+                                                    <a class="icon" title="Export" href=api::preset_export_url(id) download on:click=download_saved()><Icon icon=Ic::Download /></a>
                                                     <button class="icon" title="Delete" on:click=delete><Icon icon=Ic::Trash /></button>
                                                 </div>
                                             </li>
@@ -970,6 +970,10 @@ fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
         _ => "Left out when the character (or persona) has nothing for it.",
     };
     let role_now = move || block.with(|b| b.as_ref().map(|b| b.role).unwrap_or_default());
+    let counted = token_counts(move || TokensRequest {
+        texts: vec![block.with(|b| b.as_ref().map(|b| b.content.clone()).unwrap_or_default())],
+        character: None,
+    });
     view! {
         <div class="block-body stack">
             <div class="fields">
@@ -1032,11 +1036,8 @@ fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
                 }></textarea>
                 <span class="field-foot">
                     <span class="hint grow">{rich(hint)}</span>
-                    <span class="hint nowrap" title="Estimated, before macros are filled in">
-                        {move || block.with(|b| {
-                            let n = b.as_ref().map_or(0, |b| estimate_tokens(&b.content));
-                            format!("≈{}", plural(n, "token"))
-                        })}
+                    <span class="hint nowrap" title="Before macros are filled in">
+                        {move || counted.with(|c| c.as_ref().map(|c| c.label(c.counts.counts.first().copied().unwrap_or(0))))}
                     </span>
                 </span>
             </Field>
@@ -1128,19 +1129,6 @@ fn SamplingSection() -> impl IntoView {
         }
     };
 
-    // Stop sequences, one per line: the typed text is kept (with its blank
-    // lines) as long as it means the same list.
-    let parse_stop = |t: &str| {
-        t.lines().map(str::trim_end).filter(|l| !l.is_empty()).map(str::to_owned).collect::<Vec<_>>()
-    };
-    let stop_text = RwSignal::new(preset.with_untracked(|p| p.sampling.stop.join("\n")));
-    Effect::new(move |_| {
-        let stop = preset.with(|p| p.sampling.stop.clone());
-        if stop_text.with_untracked(|t| parse_stop(t)) != stop {
-            stop_text.set(stop.join("\n"));
-        }
-    });
-
     view! {
         <section class="card stack">
             <h2>"Sampling"</h2>
@@ -1191,21 +1179,20 @@ fn SamplingSection() -> impl IntoView {
                 {param_field(SamplingParam::PresencePenalty, "Presence penalty", "−2–2", INFO_PRESENCE)}
             </div>
             <Show when=visible(SamplingParam::Stop)>
-                <Field label="Stop sequences" info=INFO_STOP hint="One per line" badge=tag(SamplingParam::Stop)>
-                    <textarea
-                        class="fold-empty"
-                        placeholder=" "
-                        rows=2
-                        prop:value=stop_text
-                        on:input=move |ev| {
-                            let text = event_target_value(&ev);
-                            let stop = parse_stop(&text);
-                            stop_text.set(text);
-                            ed.edit(|p| p.sampling.stop = stop);
-                        }
-                    ></textarea>
+                <Field label="Stop sequences" info=INFO_STOP badge=tag(SamplingParam::Stop) group=true>
+                    <ListInput
+                        items=Signal::derive(move || preset.with(|p| p.sampling.stop.clone()))
+                        on_change=move |stop| ed.edit(|p| p.sampling.stop = stop)
+                        noun="stop sequence"
+                        split=split_lines
+                    />
                 </Field>
             </Show>
         </section>
     }
+}
+
+/// Stop sequences pasted at once: one per line.
+fn split_lines(text: &str) -> Vec<String> {
+    text.lines().map(str::trim_end).filter(|l| !l.is_empty()).map(str::to_owned).collect()
 }

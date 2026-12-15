@@ -125,7 +125,7 @@ pub fn fields_of(card: &CardData) -> CharacterFields {
     }
 }
 
-fn apply_fields(card: &mut CardData, f: CharacterFields) -> Result<(), CharacterError> {
+pub fn apply_fields(card: &mut CardData, f: CharacterFields) -> Result<(), CharacterError> {
     let name = f.name.trim();
     if name.is_empty() {
         return Err(CharacterError::Invalid("the character needs a name".into()));
@@ -349,6 +349,19 @@ impl CharacterStore {
 
     pub async fn update(&self, id: CharacterId, fields: CharacterFields) -> Result<(), CharacterError> {
         self.modify(id, |card, _| apply_fields(&mut card.data, fields)).await
+    }
+
+    pub async fn rename(&self, id: CharacterId, name: &str) -> Result<String, CharacterError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(CharacterError::Invalid("the character needs a name".into()));
+        }
+        self.modify(id, |card, _| {
+            name.clone_into(&mut card.data.name);
+            Ok(())
+        })
+        .await?;
+        Ok(name.to_owned())
     }
 
     pub async fn set_avatar(&self, id: CharacterId, image: Vec<u8>) -> Result<(), CharacterError> {

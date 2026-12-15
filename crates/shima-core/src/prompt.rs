@@ -10,6 +10,7 @@ use crate::Role;
 use crate::card::CharacterCard;
 use crate::lorebook::activate::{LoreSource, Placement, ScanInput, activate};
 use crate::macros::{MapEnv, RenderMode, render};
+use crate::tokens::{self, Tokenizer};
 
 #[derive(Debug, Clone, Copy)]
 pub struct HistoryEntry<'a> {
@@ -31,15 +32,13 @@ pub struct PromptInput<'a> {
     pub greeting: Option<usize>,
     /// Seeds `{{random}}`, `{{roll}}` and `{{pick}}`.
     pub seed: u64,
+    /// How tokens are counted for the budget.
+    pub tokenizer: Tokenizer,
 }
 
-/// Per-message overhead in the token estimate.
-const MESSAGE_OVERHEAD: usize = 4;
-
-/// A rough token count (about 3.5 characters per token), good enough for
-/// budgeting.
-pub fn estimate_tokens(text: &str) -> usize {
-    (text.chars().count() * 2).div_ceil(7)
+/// A message's tokens: its text and what the message adds around it.
+fn message_tokens(tokenizer: Tokenizer, text: &str) -> usize {
+    tokens::count(tokenizer, text) + tokens::MESSAGE_OVERHEAD
 }
 
 /// The macro values for a character and user. Field values have their own
@@ -69,9 +68,14 @@ pub fn example_dialogues(mes_example: &str) -> Vec<&str> {
     mes_example.split("<START>").map(str::trim).filter(|block| !block.is_empty()).collect()
 }
 
+/// A part from a block; its tokens are counted once it's placed.
 fn part(role: Role, content: String, block: &PromptBlock) -> PromptPart {
-    let tokens = estimate_tokens(&content) + MESSAGE_OVERHEAD;
-    PromptPart { role, content, source: PartSource::Block { id: block.id, name: block.name.clone() }, tokens }
+    PromptPart {
+        role,
+        content,
+        source: PartSource::Block { id: block.id, name: block.name.clone() },
+        tokens: 0,
+    }
 }
 
 /// Render a template to at most one part (none if it comes out empty).
@@ -143,6 +147,12 @@ fn render_block(
     }
 }
 
+/// A rendered part, and which example dialogue it is (if it is one).
+struct Placed {
+    part: PromptPart,
+    example: Option<usize>,
+}
+
 /// Where an injected part goes in the chat.
 #[derive(Debug, Clone, Copy)]
 enum Spot {
@@ -171,8 +181,11 @@ fn scan_lore(input: &PromptInput<'_>) -> Lore {
     let texts: Vec<String> =
         input.history.iter().map(|h| render(h.text, &mut scan_env, RenderMode::Scan)).collect();
     let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-    let (activated, warnings) =
-        activate(input.lore, &ScanInput { history: &texts, greeting: input.greeting }, &input.preset.lore);
+    let (activated, warnings) = activate(
+        input.lore,
+        &ScanInput { history: &texts, greeting: input.greeting, tokenizer: input.tokenizer },
+        &input.preset.lore,
+    );
 
     let mut env = macro_env(input.card, input.user_name, input.persona, input.seed);
     let mut lore = Lore { warnings, ..Lore::default() };
@@ -203,7 +216,7 @@ fn scan_lore(input: &PromptInput<'_>) -> Lore {
                             role,
                             content: text.to_owned(),
                             source: PartSource::Lore { book: a.hit.book.clone(), entry: a.hit.entry.clone() },
-                            tokens: estimate_tokens(text) + MESSAGE_OVERHEAD,
+                            tokens: message_tokens(input.tokenizer, text),
                         };
                         lore.in_chat.push((spot, part));
                     }
@@ -217,34 +230,46 @@ fn scan_lore(input: &PromptInput<'_>) -> Lore {
 
 pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
     let preset = input.preset;
+    let tokenizer = input.tokenizer;
     let mut lore = scan_lore(input);
     let mut env = macro_env(input.card, input.user_name, input.persona, input.seed);
 
     // Blocks before and after the history, and those injected at a depth.
-    let mut before = Vec::new();
-    let mut after = Vec::new();
-    let mut injected: Vec<(Spot, PromptPart)> = Vec::new();
+    // Example dialogues are numbered: they only go in if there's room.
+    let mut before: Vec<Placed> = Vec::new();
+    let mut after: Vec<Placed> = Vec::new();
+    let mut injected: Vec<(Spot, Placed)> = Vec::new();
     let mut has_history = false;
+    let mut examples_total = 0;
     for block in preset.blocks.iter().filter(|b| b.enabled) {
         if block.kind == BlockKind::ChatHistory {
             has_history = true;
             continue;
         }
-        let parts = render_block(block, input, &lore, &mut env);
+        let parts = render_block(block, input, &lore, &mut env).into_iter().map(|mut part| {
+            part.tokens = message_tokens(tokenizer, &part.content);
+            let example = (block.kind == BlockKind::ExampleDialogue).then(|| {
+                examples_total += 1;
+                examples_total - 1
+            });
+            Placed { part, example }
+        });
         match block.depth {
-            Some(depth) => injected.extend(parts.into_iter().map(|p| (Spot::FromEnd(depth as usize), p))),
+            Some(depth) => injected.extend(parts.map(|p| (Spot::FromEnd(depth as usize), p))),
             None if has_history => after.extend(parts),
             None => before.extend(parts),
         }
     }
     // In-chat lore needs a history to go into.
     if has_history {
-        injected.append(&mut lore.in_chat);
+        injected.extend(lore.in_chat.drain(..).map(|(spot, part)| (spot, Placed { part, example: None })));
     }
 
-    // Fit as much recent history as the budget allows; always the newest message.
-    let fixed: usize =
-        before.iter().chain(&after).chain(injected.iter().map(|(_, p)| p)).map(|p| p.tokens).sum();
+    // Everything else is sent; the history gets the room left, newest
+    // first, and always the newest message. Then the example dialogues, in
+    // order, while they fit (as SillyTavern does by default).
+    let all = || before.iter().chain(&after).chain(injected.iter().map(|(_, p)| p));
+    let fixed: usize = all().filter(|p| p.example.is_none()).map(|p| p.part.tokens).sum();
     let mut budget = (preset.sampling.context_tokens as usize)
         .saturating_sub(preset.sampling.max_tokens as usize)
         .saturating_sub(fixed);
@@ -252,7 +277,7 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
     if has_history {
         for (index, entry) in input.history.iter().enumerate().rev() {
             let content = render(entry.text, &mut env, RenderMode::Prompt);
-            let tokens = estimate_tokens(&content) + MESSAGE_OVERHEAD;
+            let tokens = message_tokens(tokenizer, &content);
             if tokens > budget && !history.is_empty() {
                 break;
             }
@@ -266,6 +291,25 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
         }
         history.reverse();
     }
+    let mut example_tokens = vec![0; examples_total];
+    for p in all() {
+        if let Some(n) = p.example {
+            example_tokens[n] = p.part.tokens;
+        }
+    }
+    let mut examples_used = 0;
+    for tokens in example_tokens {
+        if tokens > budget {
+            break;
+        }
+        budget -= tokens;
+        examples_used += 1;
+    }
+    let fits = |p: &Placed| p.example.is_none_or(|n| n < examples_used);
+    let before: Vec<PromptPart> = before.into_iter().filter(fits).map(|p| p.part).collect();
+    let after: Vec<PromptPart> = after.into_iter().filter(fits).map(|p| p.part).collect();
+    let injected: Vec<(Spot, PromptPart)> =
+        injected.into_iter().filter(|(_, p)| fits(p)).map(|(spot, p)| (spot, p.part)).collect();
     let history_used = history.len();
 
     // Depth n goes before the last n messages (deeper than the history: first).
@@ -291,6 +335,9 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
         parts,
         history_used,
         history_total: input.history.len(),
+        examples_used,
+        examples_total,
+        tokenizer,
         context_tokens: preset.sampling.context_tokens,
         max_tokens: preset.sampling.max_tokens,
         lore: lore.hits,
@@ -336,6 +383,7 @@ mod tests {
             lore: &[],
             greeting: None,
             seed: 1,
+            tokenizer: Tokenizer::Estimate,
         }
     }
 
@@ -433,6 +481,41 @@ mod tests {
         assert_eq!((out.parts.len(), out.history_used), (1 + 3, 3));
         // Nothing fits, but the last message is still sent.
         assert_eq!(prompt(10).history_used, 1);
+    }
+
+    #[test]
+    fn example_dialogues_make_room_for_the_history() {
+        let card = CharacterCard {
+            data: CardData {
+                name: "A".into(),
+                mes_example:
+                    "<START>\n{{user}}: hi\n{{char}}: hello\n<START>\n{{user}}: bye\n{{char}}: later".into(),
+                ..Default::default()
+            },
+            extra: serde_json::Map::default(),
+        };
+        let history: Vec<_> = (0..5).map(|_| h(Role::User, "Some message in the chat.")).collect();
+        let prompt = |context_tokens: usize| {
+            let mut preset = Preset::default_named("p");
+            preset.sampling.context_tokens = u32::try_from(context_tokens).unwrap();
+            preset.sampling.max_tokens = 100;
+            assemble(&input(&preset, &card, &history))
+        };
+        let all = prompt(100_000);
+        assert_eq!((all.examples_used, all.examples_total, all.history_used), (2, 2, 5));
+        let tokens_of = |needle: &str| all.parts.iter().find(|p| p.content.contains(needle)).unwrap().tokens;
+        let (first, second, message) =
+            (tokens_of("hello"), tokens_of("later"), all.parts.last().unwrap().tokens);
+        // Too small for the second example: it goes, the history stays.
+        let out = prompt(all.tokens + 100 - second);
+        assert_eq!((out.examples_used, out.history_used), (1, 5));
+        assert!(!texts(&out).iter().any(|t| t.contains("later")));
+        // Then the first: examples go before any message does.
+        let out = prompt(all.tokens + 100 - second - first);
+        assert_eq!((out.examples_used, out.history_used), (0, 5));
+        let out = prompt(all.tokens + 100 - second - first - message);
+        assert_eq!((out.examples_used, out.history_used), (0, 4));
+        assert!(out.tokens <= out.context_tokens as usize - 100);
     }
 
     #[test]

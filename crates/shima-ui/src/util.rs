@@ -109,9 +109,9 @@ where
     let attach = move || {
         // Not if it's gone already, or done.
         if listener.try_with_value(Option::is_none) != Some(true) {
-            return;
+            return true;
         }
-        let Some(el) = scroller() else { return };
+        let Some(el) = scroller() else { return false };
         // Back where it was. What's below may still be loading, so the page
         // may not reach that far yet: keep at it for a moment.
         if let Some(top) = SCROLLS.with(|s| s.borrow().get(&address()).copied()) {
@@ -127,12 +127,13 @@ where
         });
         let _ = el.add_event_listener_with_callback("scroll", save.as_ref().unchecked_ref());
         listener.set_value(Some((el, save)));
+        true
     };
-    // Once it's in the page: a view may be built before it's put there, and
-    // until then it has no scrolling ancestor.
+    // Once it's in the page: a view may be built some frames before it's put
+    // there, and until then it has no scrolling ancestor.
     Effect::new(move |_| {
         if root.get().is_some() {
-            request_animation_frame(attach);
+            when_attached(attach, 120);
         }
     });
     // Someone scrolling takes over from putting it back.
@@ -149,6 +150,16 @@ where
         }
         if let Some(Some((el, save))) = listener.try_update_value(Option::take) {
             let _ = el.remove_event_listener_with_callback("scroll", save.as_ref().unchecked_ref());
+        }
+    });
+}
+
+/// Runs `attach` each frame until it's done (returns true), at most
+/// `frames` times.
+fn when_attached(attach: impl Fn() -> bool + Copy + 'static, frames: u32) {
+    request_animation_frame(move || {
+        if !attach() && frames > 1 {
+            when_attached(attach, frames - 1);
         }
     });
 }

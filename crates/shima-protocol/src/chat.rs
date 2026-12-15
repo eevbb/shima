@@ -227,6 +227,11 @@ pub enum ChatOp {
         card: bool,
         ids: Vec<Uuid>,
     },
+    /// A character was renamed: its messages show the new name.
+    CharacterRenamed {
+        character_id: CharacterId,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,9 +307,13 @@ impl Chat {
         if event.seq != expected {
             return Err(ApplyError::OutOfOrder { expected, got: event.seq });
         }
+        // A rename tidies old messages; the chat didn't move on.
+        let moves_on = !matches!(event.op, ChatOp::CharacterRenamed { .. });
         self.apply_op(event.op, event.seq)?;
         self.seq = event.seq;
-        self.updated_at = event.at;
+        if moves_on {
+            self.updated_at = event.at;
+        }
         Ok(())
     }
 
@@ -417,6 +426,17 @@ impl Chat {
             ChatOp::LoreOffSet { card, ids } => {
                 self.header.card_lorebook_off = card;
                 self.header.lorebooks_off = ids;
+            }
+            ChatOp::CharacterRenamed { character_id, name } => {
+                for m in &mut self.messages {
+                    if let Author::Character { character_id: Some(id), name: old } = &mut m.author
+                        && *id == character_id
+                        && *old != name
+                    {
+                        old.clone_from(&name);
+                        m.rev = seq;
+                    }
+                }
             }
         }
         Ok(())
@@ -644,6 +664,26 @@ mod tests {
 
     fn msg(id: u128, text: &str) -> Message {
         Message::new(Uuid::from_u128(id), Author::System, Swipe::new(text, 0))
+    }
+
+    #[test]
+    fn renaming_a_character_renames_its_messages_only() {
+        let mut c = chat();
+        let (alice, bob) = (Uuid::from_u128(5), Uuid::from_u128(6));
+        let by = |id, name: &str| Author::Character { character_id: Some(id), name: name.into() };
+        for (seq, (id, author)) in
+            [(10, by(alice, "Alice")), (11, by(bob, "Bob")), (12, Author::System)].into_iter().enumerate()
+        {
+            let message = Message::new(Uuid::from_u128(id), author, Swipe::new("hi", 0));
+            c.apply(ev(seq as u64 + 1, ChatOp::MessageAdded { message })).unwrap();
+        }
+        let before = c.updated_at;
+        c.apply(ev(4, ChatOp::CharacterRenamed { character_id: alice, name: "Alicia".into() })).unwrap();
+        let names: Vec<_> = c.messages.iter().map(|m| (m.author.name().to_owned(), m.rev)).collect();
+        assert_eq!(names, [("Alicia".into(), 4), ("Bob".into(), 2), ("System".into(), 3)]);
+        // Tidying old messages doesn't make the chat recent.
+        assert_eq!(c.updated_at, before);
+        assert_eq!(c.seq, 4);
     }
 
     #[test]

@@ -24,7 +24,7 @@ use shima_protocol::Role;
 use shima_protocol::presets::{LoreHit, LoreSettings};
 
 use super::{DecoratorKind, Lorebook, LorebookEntry};
-use crate::prompt::estimate_tokens;
+use crate::tokens::{self, Tokenizer};
 
 /// A lorebook to scan, with a name for reports.
 #[derive(Debug, Clone, Copy)]
@@ -61,6 +61,8 @@ pub struct ScanInput<'a> {
     /// Which greeting (swipe of the first message) is in use, if the chat
     /// starts with one.
     pub greeting: Option<usize>,
+    /// How entries' tokens are counted, for the budget.
+    pub tokenizer: Tokenizer,
 }
 
 /// An entry's options, with decorators applied.
@@ -342,7 +344,9 @@ pub fn activate(
     let mut chosen: Vec<(usize, String, usize)> = active
         .into_iter()
         .enumerate()
-        .filter_map(|(i, reason)| reason.map(|r| (i, r, estimate_tokens(prepared[i].text.trim()))))
+        .filter_map(|(i, reason)| {
+            reason.map(|r| (i, r, tokens::count(input.tokenizer, prepared[i].text.trim())))
+        })
         .collect();
     chosen.sort_by_key(|(i, _, _)| {
         let p = &prepared[*i];
@@ -395,8 +399,11 @@ mod tests {
     }
 
     fn run(book: &Lorebook, history: &[&str], s: &LoreSettings) -> Vec<String> {
-        let (out, errors) =
-            activate(&[LoreSource { name: "b", book }], &ScanInput { history, greeting: None }, s);
+        let (out, errors) = activate(
+            &[LoreSource { name: "b", book }],
+            &ScanInput { history, greeting: None, tokenizer: Tokenizer::Estimate },
+            s,
+        );
         assert!(errors.is_empty(), "{errors:?}");
         out.into_iter().filter(|a| a.hit.included).map(|a| a.text).collect()
     }
@@ -456,7 +463,7 @@ mod tests {
         let s = settings();
         let (out, _) = activate(
             &[LoreSource { name: "b", book: &book }],
-            &ScanInput { history: &["y z", "x"], greeting: None },
+            &ScanInput { history: &["y z", "x"], greeting: None, tokenizer: Tokenizer::Estimate },
             &s,
         );
         let texts: Vec<_> = out.iter().map(|a| a.text.as_str()).collect();
@@ -498,7 +505,7 @@ mod tests {
         let book = Lorebook { entries: vec![entry(&["/(unclosed/"], "X")], ..Default::default() };
         let (out, errors) = activate(
             &[LoreSource { name: "b", book: &book }],
-            &ScanInput { history: &["(unclosed"], greeting: None },
+            &ScanInput { history: &["(unclosed"], greeting: None, tokenizer: Tokenizer::Estimate },
             &settings(),
         );
         assert!(out.is_empty());

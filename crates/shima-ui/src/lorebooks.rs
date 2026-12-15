@@ -6,19 +6,18 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_params_map, use_query_map};
 use shima_core::lorebook::{Lorebook, LorebookEntry};
-use shima_core::prompt::estimate_tokens;
 use shima_protocol::characters::card_lorebook_name;
 use shima_protocol::lorebooks::LorebookSummary;
+use shima_protocol::presets::TokensRequest;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::api::{self, SaveError, Versioned};
-use crate::autosave::{Autosave, AutosaveBar, Spec};
+use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
 use crate::panel::links;
 use crate::socket::Socket;
-use crate::ui::{
-    Actions, Field, Ic, Icon, Lead, NumberField, PageHeader, ParsedInput, Pick, SearchList, num,
-};
+use crate::tokens::{token_counts, tokens_label};
+use crate::ui::{Actions, Field, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick, SearchList, num};
 use crate::util::{chosen_file, confirm, plural};
 
 #[component]
@@ -133,7 +132,7 @@ pub fn LorebookRow(
                     <strong class="clamp">{name}</strong>
                     <span class="muted small clamp">{line}</span>
                 </a>
-                <a class="icon" title="Export" href=export download><Icon icon=Ic::Download /></a>
+                <a class="icon" title="Export" href=export download on:click=download_saved()><Icon icon=Ic::Download /></a>
                 <button class="icon" title="Delete" on:click=move |_| on_delete.run(())><Icon icon=Ic::Trash /></button>
             </div>
         </li>
@@ -266,6 +265,23 @@ fn LorebookEditor(
     let error = RwSignal::new(None::<String>);
     let filter = RwSignal::new(String::new());
     let open_entry = RwSignal::new(None::<u32>);
+    // Each entry's tokens, by its text (one request for the whole book).
+    let counted = token_counts(move || TokensRequest {
+        texts: entries.with(|es| es.iter().map(|(_, e)| e.parsed_content().text.trim().to_owned()).collect()),
+        character: None,
+    });
+    let tokens = EntryTokens {
+        by_text: Memo::new(move |_| {
+            counted.with(|c| {
+                c.as_ref()
+                    .map(|c| c.texts.iter().cloned().zip(c.counts.counts.iter().copied()).collect())
+                    .unwrap_or_default()
+            })
+        }),
+        exact: Memo::new(move |_| {
+            counted.with(|c| c.as_ref().is_some_and(|c| c.counts.tokenizer.is_exact()))
+        }),
+    };
     let edit_meta = move |f: &dyn Fn(&mut Lorebook)| {
         meta.update(|m| f(m));
     };
@@ -449,6 +465,18 @@ fn LorebookEditor(
                 />
                 <Actions slot>
                     <AutosaveBar auto />
+                    <a
+                        class="button secondary"
+                        title="Download this lorebook as a file"
+                        href=match target {
+                            Target::Standalone(id) => api::lorebook_export_url(id),
+                            Target::Character(id) => api::character_lorebook_export_url(id),
+                        }
+                        download
+                        on:click=download_saved()
+                    >
+                        "Export"
+                    </a>
                 </Actions>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
@@ -499,7 +527,7 @@ fn LorebookEditor(
                 <For
                     each=shown
                     key=|k| *k
-                    children=move |key| view! { <EntryRow key entries edit_entry open_entry duplicate remove /> }
+                    children=move |key| view! { <EntryRow key entries edit_entry open_entry duplicate remove tokens /> }
                 />
             </ul>
             {move || (count() == 0).then(|| view! { <p class="muted center">"No entries yet."</p> })}
@@ -512,6 +540,13 @@ fn LorebookEditor(
     }
 }
 
+/// Entries' token counts, by their text.
+#[derive(Clone, Copy)]
+struct EntryTokens {
+    by_text: Memo<std::collections::HashMap<String, usize>>,
+    exact: Memo<bool>,
+}
+
 #[component]
 fn EntryRow(
     key: u32,
@@ -520,6 +555,7 @@ fn EntryRow(
     open_entry: RwSignal<Option<u32>>,
     duplicate: impl Fn(u32) + Copy + Send + Sync + 'static,
     remove: impl Fn(u32) + Copy + Send + Sync + 'static,
+    tokens: EntryTokens,
 ) -> impl IntoView {
     let entry =
         Memo::new(move |_| entries.with(|es| es.iter().find(|(k, _)| *k == key).map(|(_, e)| e.clone())));
@@ -546,7 +582,11 @@ fn EntryRow(
             if !parsed.decorators.is_empty() {
                 tags.push(format!("{} @@", parsed.decorators.len()));
             }
-            tags.push(format!("~{} tokens", estimate_tokens(parsed.text.trim())));
+            let text = parsed.text.trim();
+            tags.push(match tokens.by_text.with(|m| m.get(text).copied()) {
+                Some(n) => tokens_label(n, tokens.exact.get()),
+                None => tokens_label(shima_core::tokens::estimate(text), false),
+            });
             Some(tags.into_iter().map(|t| view! { <span class="tag">{t}</span> }).collect_view())
         })
     };
@@ -579,19 +619,9 @@ fn EntryRow(
     }
 }
 
-// `ParsedInput` formats a `&T`, and `T` is `Vec<String>` here.
-#[allow(clippy::ptr_arg)]
-fn join_keys(keys: &Vec<String>) -> String {
-    keys.join(", ")
-}
-
-#[allow(clippy::unnecessary_wraps)] // the `parse` prop can fail; this one never does
-fn parse_keys(text: &str) -> Result<Vec<String>, ()> {
-    Ok(split_keys(text))
-}
-
 const INFO_KEYS: &str = "The entry is added to the prompt when one of these appears in the recent messages. \
-Separate them with commas. They match whole words, in any case, unless \"Case-sensitive\" is ticked.\n\n\
+Add them one at a time, or several at once separated by commas. They match whole words, in any case, \
+unless \"Case-sensitive\" is ticked.\n\n\
 A keyword written as /pattern/flags is a regular expression (JavaScript syntax), e.g. /drag(on|ons)\\b/i.";
 const INFO_SECONDARY: &str = "Optional. If set, the entry only activates when one of the keywords above and \
 one of these appear.";
@@ -652,23 +682,23 @@ fn EntryDetails(
                     </select>
                 </Field>
             </div>
-            <Field label="Keywords" info=INFO_KEYS>
-                <ParsedInput
-                    value=Signal::derive(move || entry.with(|e| e.as_ref().map(|e| e.keys.clone()).unwrap_or_default()))
-                    format=join_keys
-                    parse=parse_keys
-                    on_change={move |keys: Vec<String>| update(&|e| e.keys.clone_from(&keys))}
+            <Field label="Keywords" info=INFO_KEYS group=true>
+                <ListInput
+                    items=Signal::derive(move || entry.with(|e| e.as_ref().map(|e| e.keys.clone()).unwrap_or_default()))
+                    on_change=move |keys| update(&|e| e.keys.clone_from(&keys))
+                    noun="keyword"
+                    split=split_keys
                 />
             </Field>
-            <Field label="And also one of" info=INFO_SECONDARY>
-                <ParsedInput
-                    value=Signal::derive(move || entry.with(|e| e.as_ref().and_then(|e| e.secondary_keys.clone()).unwrap_or_default()))
-                    format=join_keys
-                    parse=parse_keys
-                    on_change={move |keys: Vec<String>| update(&|e| {
+            <Field label="And also one of" info=INFO_SECONDARY group=true>
+                <ListInput
+                    items=Signal::derive(move || entry.with(|e| e.as_ref().and_then(|e| e.secondary_keys.clone()).unwrap_or_default()))
+                    on_change=move |keys| update(&|e| {
                         e.selective = Some(!keys.is_empty());
                         e.secondary_keys = Some(keys.clone());
-                    })}
+                    })
+                    noun="keyword"
+                    split=split_keys
                 />
             </Field>
             <Field label="Content" info=INFO_DECORATORS hint="Macros work. Lines starting with @@ at the top are decorators.">

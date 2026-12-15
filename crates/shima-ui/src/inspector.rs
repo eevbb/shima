@@ -7,6 +7,7 @@ use shima_protocol::presets::{AssembledPrompt, PartSource, Preset, PromptPart};
 use uuid::Uuid;
 
 use crate::api;
+use crate::tokens::format_count;
 
 fn role_label(role: Role) -> &'static str {
     match role {
@@ -76,15 +77,23 @@ pub fn PromptInspector(
 fn Assembled(prompt: AssembledPrompt) -> impl IntoView {
     let budget = prompt.context_tokens.saturating_sub(prompt.max_tokens) as usize;
     let over = prompt.tokens > budget;
+    // "≈" marks an estimate.
+    let approx = if prompt.tokenizer.is_exact() { "" } else { "≈" };
+    let examples = if prompt.examples_total > 0 {
+        format!(" · {} of {} example dialogues", prompt.examples_used, prompt.examples_total)
+    } else {
+        String::new()
+    };
     let summary = format!(
-        "≈{} tokens of {} available ({} context − {} reply) · {} of {} messages",
-        prompt.tokens,
-        budget,
-        prompt.context_tokens,
-        prompt.max_tokens,
+        "{approx}{} tokens of {} available ({} context − {} reply) · {} of {} messages{examples}",
+        format_count(prompt.tokens),
+        format_count(budget),
+        format_count(prompt.context_tokens as usize),
+        format_count(prompt.max_tokens as usize),
         prompt.history_used,
         prompt.history_total
     );
+    let counted_with = format!("Counted with {}.", prompt.tokenizer.label());
 
     // Consecutive history messages are shown as one collapsible group.
     let mut groups: Vec<Vec<PromptPart>> = Vec::new();
@@ -100,16 +109,16 @@ fn Assembled(prompt: AssembledPrompt) -> impl IntoView {
         .map(|group| {
             if matches!(group[0].source, PartSource::History { .. }) {
                 let tokens: usize = group.iter().map(|p| p.tokens).sum();
-                let title = format!("Chat history · {} messages · ≈{tokens} tokens", group.len());
+                let title = format!("Chat history · {} messages · {approx}{tokens} tokens", group.len());
                 view! {
                     <details class="part history">
                         <summary>{title}</summary>
-                        {group.into_iter().map(part_view).collect_view()}
+                        {group.into_iter().map(|p| part_view(p, approx)).collect_view()}
                     </details>
                 }
                 .into_any()
             } else {
-                group.into_iter().map(part_view).collect_view().into_any()
+                group.into_iter().map(|p| part_view(p, approx)).collect_view().into_any()
             }
         })
         .collect_view();
@@ -124,7 +133,7 @@ fn Assembled(prompt: AssembledPrompt) -> impl IntoView {
                     {prompt.lore.into_iter().map(|h| view! {
                         <li class:muted=!h.included>
                             <strong>{h.entry}</strong>
-                            <span class="muted">{format!(" · {} · {} · ≈{}", h.book, h.reason, h.tokens)}</span>
+                            <span class="muted">{format!(" · {} · {} · {approx}{}", h.book, h.reason, h.tokens)}</span>
                         </li>
                     }).collect_view()}
                 </ul>
@@ -133,13 +142,13 @@ fn Assembled(prompt: AssembledPrompt) -> impl IntoView {
         }
     });
     view! {
-        <p class="small" class:error=over class:muted=!over>{summary}</p>
+        <p class="small" class:error=over class:muted=!over title=counted_with>{summary}</p>
         {lore}
         <div class="parts">{rows}</div>
     }
 }
 
-fn part_view(part: PromptPart) -> impl IntoView {
+fn part_view(part: PromptPart, approx: &'static str) -> impl IntoView {
     let source = match &part.source {
         PartSource::Block { name, .. } => name.clone(),
         PartSource::History { index } => format!("message {}", index + 1),
@@ -150,7 +159,7 @@ fn part_view(part: PromptPart) -> impl IntoView {
             <div class="row small">
                 <span class=format!("tag role-{}", role_label(part.role))>{role_label(part.role)}</span>
                 <span class="grow clamp muted">{source}</span>
-                <span class="muted nowrap">{format!("≈{}", part.tokens)}</span>
+                <span class="muted nowrap">{format!("{approx}{}", part.tokens)}</span>
             </div>
             <pre class="part-text">{part.content}</pre>
         </div>

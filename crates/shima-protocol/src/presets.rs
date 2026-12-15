@@ -276,8 +276,15 @@ pub struct AssembledPrompt {
     /// How many of the chat's messages fit.
     pub history_used: usize,
     pub history_total: usize,
-    /// Estimated prompt size.
+    /// How many example dialogues fit (they make room for the history).
+    #[serde(default)]
+    pub examples_used: usize,
+    #[serde(default)]
+    pub examples_total: usize,
+    /// Prompt size, counted with `tokenizer`.
     pub tokens: usize,
+    #[serde(default)]
+    pub tokenizer: Tokenizer,
     pub context_tokens: u32,
     pub max_tokens: u32,
     /// Every lorebook entry that activated, and whether it fit the budget.
@@ -286,6 +293,51 @@ pub struct AssembledPrompt {
     /// Problems found while scanning (e.g. invalid regex keys).
     #[serde(default)]
     pub lore_warnings: Vec<String>,
+}
+
+/// How tokens are counted: the model's own tokenizer where shima has it,
+/// else an estimate (picked for the model, see `shima_core::tokens`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tokenizer {
+    /// About 3.35 bytes of UTF-8 per token, as SillyTavern estimates.
+    #[default]
+    Estimate,
+    /// OpenAI's GPT-4o and later (o-series, GPT-4.1, GPT-5...).
+    O200k,
+    /// OpenAI's GPT-4 and GPT-3.5.
+    Cl100k,
+}
+
+impl Tokenizer {
+    pub fn label(self) -> &'static str {
+        match self {
+            Tokenizer::Estimate => "an estimate",
+            Tokenizer::O200k => "OpenAI's o200k tokenizer",
+            Tokenizer::Cl100k => "OpenAI's cl100k tokenizer",
+        }
+    }
+
+    pub fn is_exact(self) -> bool {
+        self != Tokenizer::Estimate
+    }
+}
+
+/// `POST /api/tokens`: texts to count with the user's tokenizer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokensRequest {
+    pub texts: Vec<String>,
+    /// Count the texts as they'd go into a prompt with this character:
+    /// macros (`{{char}}`, `{{user}}`...) filled in.
+    #[serde(default)]
+    pub character: Option<crate::characters::CharacterFields>,
+}
+
+/// The counts, in the order of the texts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenCounts {
+    pub tokenizer: Tokenizer,
+    pub counts: Vec<usize>,
 }
 
 /// One activated lorebook entry, for the inspector.

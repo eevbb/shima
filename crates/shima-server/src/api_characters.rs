@@ -9,7 +9,8 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use shima_core::lorebook::{Lorebook, parse_lorebook_file};
 use shima_protocol::characters::{
-    CharacterDefaults, CharacterDetail, CharacterFields, CharacterSummary, ExportFormat, card_lorebook_name,
+    CharacterDefaults, CharacterDetail, CharacterFields, CharacterRenamed, CharacterSummary, ExportFormat,
+    RenameCharacter, card_lorebook_name,
 };
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -43,6 +44,24 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/{id}/lorebooks", put(set_linked_lorebooks))
         .route("/{id}/defaults", put(set_defaults))
+        .route("/{id}/rename", post(rename))
+}
+
+/// Rename the character, and with `in_chats` its messages in the user's
+/// chats with it (they keep the name they were written with otherwise).
+async fn rename(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<RenameCharacter>,
+) -> ApiResult<Json<CharacterRenamed>> {
+    let name = {
+        let _edit = state.edits.lock().await;
+        state.characters.rename(id, &req.name).await?
+    };
+    state.notify(Resource::Characters);
+    let chats = if req.in_chats { state.chats.rename_character(&state, &user, id, &name).await? } else { 0 };
+    Ok(Json(CharacterRenamed { chats }))
 }
 
 /// The embedded lorebook (`null` if the card has none).

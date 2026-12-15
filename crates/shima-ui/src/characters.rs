@@ -5,18 +5,20 @@ use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_params_map, use_query_map};
-use shima_protocol::characters::{CharacterDefaults, CharacterDetail, CharacterFields};
+use shima_protocol::characters::{CharacterDefaults, CharacterDetail, CharacterFields, RenameCharacter};
+use shima_protocol::presets::TokensRequest;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
 use crate::api::{self, Versioned};
-use crate::autosave::{Autosave, AutosaveBar, Spec};
+use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
 use crate::chats::{Avatar, by_activity, character_avatar, chat_list, chats_href, start_chat};
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker, LorebookRow};
 use crate::panel::{Here, links, with_param};
 use crate::socket::Socket;
-use crate::ui::{Actions, Choose, Field, Ic, Icon, Lead, PageHeader, Pick};
+use crate::tokens::token_counts;
+use crate::ui::{Actions, Choose, Field, Ic, Icon, Lead, ListInput, Modal, PageHeader, Pick};
 use crate::util::{ago, chosen_file, confirm, keep_scroll, plural, when};
 
 /// The characters page's address: the search, the character open and its
@@ -521,10 +523,11 @@ fn CharacterDetailView(
             }
         });
     };
+    let save_first = download_saved();
     let card_tab = move || {
         view! {
             <AutosaveBar auto />
-            <CharacterForm form />
+            <CharacterForm form rename=Rename { id, chats: Signal::derive(move || chats.with(Vec::len)) } />
             <section class="card stack card-lorebook">
                 <h2>"Lorebook"</h2>
                 {move || match card_lorebook() {
@@ -558,10 +561,10 @@ fn CharacterDetailView(
                     <details class="menu">
                         <summary class="button secondary">"Export"</summary>
                         <div class="menu-items left">
-                            <a href=api::export_url(id, "png") download>"PNG card (V3 + V2)"</a>
-                            <a href=api::export_url(id, "charx") download>"CHARX"</a>
-                            <a href=api::export_url(id, "json_v3") download>"JSON (V3)"</a>
-                            <a href=api::export_url(id, "json_v2") download>"JSON (V2)"</a>
+                            <a href=api::export_url(id, "png") download on:click=save_first>"PNG card (V3 + V2)"</a>
+                            <a href=api::export_url(id, "charx") download on:click=save_first>"CHARX"</a>
+                            <a href=api::export_url(id, "json_v3") download on:click=save_first>"JSON (V3)"</a>
+                            <a href=api::export_url(id, "json_v2") download on:click=save_first>"JSON (V2)"</a>
                         </div>
                     </details>
                     <button class="danger" on:click=delete>"Delete character"</button>
@@ -740,8 +743,7 @@ struct FormState {
     creator_notes: RwSignal<String>,
     creator: RwSignal<String>,
     version: RwSignal<String>,
-    /// As typed: comma-separated.
-    tags: RwSignal<String>,
+    tags: RwSignal<Vec<String>>,
 }
 
 fn greeting_list(f: &CharacterFields) -> Vec<String> {
@@ -752,7 +754,8 @@ fn greeting_list(f: &CharacterFields) -> Vec<String> {
         .collect()
 }
 
-fn parse_tags(text: &str) -> Vec<String> {
+/// Tags typed or pasted at once: separated by commas.
+fn split_tags(text: &str) -> Vec<String> {
     text.split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect()
 }
 
@@ -771,7 +774,7 @@ impl FormState {
             creator_notes: RwSignal::new(f.creator_notes.clone()),
             creator: RwSignal::new(f.creator.clone()),
             version: RwSignal::new(f.character_version.clone()),
-            tags: RwSignal::new(f.tags.join(", ")),
+            tags: RwSignal::new(f.tags.clone()),
         }
     }
 
@@ -793,7 +796,7 @@ impl FormState {
             creator_notes: self.creator_notes.get(),
             creator: self.creator.get(),
             character_version: self.version.get(),
-            tags: parse_tags(&self.tags.get()),
+            tags: self.tags.get(),
         }
     }
 
@@ -824,15 +827,130 @@ impl FormState {
         set(self.creator_notes, &f.creator_notes);
         set(self.creator, &f.creator);
         set(self.version, &f.character_version);
-        if self.tags.try_with_untracked(|t| parse_tags(t) != f.tags).unwrap_or(false) {
-            let _ = self.tags.try_set(f.tags.join(", "));
+        if self.tags.try_with_untracked(|t| *t != f.tags).unwrap_or(false) {
+            let _ = self.tags.try_set(f.tags.clone());
         }
     }
 }
 
 /// The card's text fields.
+/// The card's fields that go into prompts, in the form's order.
+const PROMPT_FIELDS: [&str; 6] = [
+    "Description",
+    "Personality",
+    "Scenario",
+    "Example dialogue",
+    "System prompt",
+    "Post-history instructions",
+];
+/// Those sent with every reply: not the example dialogue (or a greeting),
+/// which make way for the chat as it grows.
+const PERMANENT_FIELDS: [usize; 5] = [0, 1, 2, 4, 5];
+const TOTALS_HINT: &str = "Total: the fields that go into prompts, with the first greeting. \
+Permanent: those sent with every reply; example dialogue and the greeting make way for the chat as it grows.";
+
+/// What renaming a character needs: which it is, and how many of the
+/// user's chats are with it.
+#[derive(Clone, Copy)]
+struct Rename {
+    id: Uuid,
+    chats: Signal<usize>,
+}
+
+/// Rename a character. Messages store the name they were written with, so
+/// this offers to change it in the chats too (SillyTavern asks the same
+/// after a rename). The nickname isn't stored in messages: it only changes
+/// what `{{char}}` says from then on, so it's edited in place.
 #[component]
-fn CharacterForm(form: FormState) -> impl IntoView {
+fn RenameDialog(
+    rename: Rename,
+    current: RwSignal<String>,
+    on_close: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let Rename { id, chats } = rename;
+    let draft = RwSignal::new(current.get_untracked());
+    let in_chats = RwSignal::new(true);
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let saves = expect_context::<Socket>().saves;
+    let unchanged =
+        move || draft.with(|d| d.trim().is_empty() || d.trim() == current.with(|c| c.trim().to_owned()));
+    let submit = move || {
+        if unchanged() || busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        let name = draft.get_untracked().trim().to_owned();
+        let in_chats = in_chats.get_untracked() && chats.get_untracked() > 0;
+        spawn_local(async move {
+            // Edits waiting to be saved go first, so they don't meet the new
+            // name as a conflict.
+            let result = match saves.flush_all().await {
+                Ok(()) => api::rename_character(id, &RenameCharacter { name, in_chats }).await,
+                Err(e) => Err(e),
+            };
+            match result {
+                // The editor takes the new name from the server, like any
+                // change made elsewhere.
+                Ok(_) => on_close(),
+                Err(e) => {
+                    error.set(Some(e));
+                    busy.set(false);
+                }
+            }
+        });
+    };
+    let input = NodeRef::<leptos::html::Input>::new();
+    Effect::new(move || {
+        if let Some(el) = input.get() {
+            let _ = el.focus();
+            el.select();
+        }
+    });
+    view! {
+        <Modal title="Rename character" on_close>
+            <form class="stack" on:submit=move |ev| {
+                ev.prevent_default();
+                submit();
+            }>
+                <Field label="Name">
+                    <input node_ref=input bind:value=draft required aria-label="New name" />
+                </Field>
+                <Show when={move || chats.get() > 0}>
+                    <label class="inline">
+                        <input type="checkbox" bind:checked=in_chats />
+                        {move || match chats.get() {
+                            1 => "Also rename it in your chat with this character".to_owned(),
+                            n => format!("Also rename it in your {n} chats with this character"),
+                        }}
+                    </label>
+                    <p class="muted small">
+                        {move || if in_chats.get() {
+                            "Its past messages will show the new name."
+                        } else {
+                            "Its past messages keep the name they were written with."
+                        }}
+                    </p>
+                </Show>
+                {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+                <div class="page-actions">
+                    <button type="button" class="secondary" on:click=move |_| on_close()>"Cancel"</button>
+                    <button type="submit" disabled=move || unchanged() || busy.get()>
+                        {move || if busy.get() { "Renaming…" } else { "Rename" }}
+                    </button>
+                </div>
+            </form>
+        </Modal>
+    }
+}
+
+#[component]
+fn CharacterForm(
+    form: FormState,
+    /// For a character that exists: its name changes through [`RenameDialog`].
+    #[prop(optional)]
+    rename: Option<Rename>,
+) -> impl IntoView {
     let FormState {
         name,
         nickname,
@@ -849,9 +967,49 @@ fn CharacterForm(form: FormState) -> impl IntoView {
         tags,
     } = form;
 
-    let area = |label: &'static str, hint: &'static str, value: RwSignal<String>, rows: u32| {
+    // Tokens of each field as it goes into a prompt (macros filled in): the
+    // fields in `PROMPT_FIELDS` order, then each greeting.
+    let fields = [description, personality, scenario, mes_example, system_prompt, post_history];
+    let counted = token_counts(move || TokensRequest {
+        texts: fields.iter().map(|f| f.get()).chain(greeting_list.get()).collect(),
+        character: Some(form.read()),
+    });
+    // The count of text `i`, if it isn't empty (and has been counted).
+    let count_of = move |i: usize, text: String| {
+        if text.trim().is_empty() {
+            return None;
+        }
+        counted.with(|c| c.as_ref().and_then(|c| c.counts.counts.get(i).map(|n| c.label(*n))))
+    };
+    let badge = move |i: usize| {
+        // `Field` builds its badge once: the count inside follows the text.
+        ViewFn::from(move || {
+            move || {
+                let text = fields[i].get();
+                count_of(i, text).map(|t| view! { <span class="tag tokens">{t}</span> })
+            }
+        })
+    };
+    let totals = move || {
+        counted.with(|c| {
+            let c = c.as_ref()?;
+            let n = |i: usize| c.counts.counts.get(i).copied().unwrap_or(0);
+            let permanent = PERMANENT_FIELDS.iter().map(|i| n(*i)).sum::<usize>();
+            let first_greeting = n(PROMPT_FIELDS.len());
+            let total = (0..PROMPT_FIELDS.len()).map(n).sum::<usize>() + first_greeting;
+            Some(view! {
+                <p class="token-totals small" title=TOTALS_HINT>
+                    <strong>{format!("Total: {}", c.label(total))}</strong>
+                    <span class="muted">{format!(" · Permanent: {}", c.label(permanent))}</span>
+                </p>
+            })
+        })
+    };
+
+    let area = move |i: usize, hint: &'static str, rows: u32| {
+        let value = fields[i];
         view! {
-            <Field label hint>
+            <Field label=PROMPT_FIELDS[i] hint badge=badge(i)>
                 <textarea class="fold-empty" placeholder=" " bind:value=value rows=rows></textarea>
             </Field>
         }
@@ -884,17 +1042,26 @@ fn CharacterForm(form: FormState) -> impl IntoView {
             });
         };
         let last = move || greeting_list.with(Vec::len).saturating_sub(1);
+        let tokens = move || {
+            count_of(PROMPT_FIELDS.len() + i, value()).map(|t| view! { <span class="tag tokens">{t}</span> })
+        };
         view! {
-            <div class="row top">
-                <textarea class="grow fold-empty" placeholder=" " rows=4 aria-label=format!("Greeting {}", i + 1) prop:value=value on:input=on_input></textarea>
-                <div class="icon-column">
-                    <button type="button" class="icon" title="Remove" on:click=remove><Icon icon=Ic::Close /></button>
-                    <button type="button" class="icon" title="Move up" disabled=i == 0 on:click=move |_| swap(i.wrapping_sub(1))>
-                        <Icon icon=Ic::Up />
-                    </button>
-                    <button type="button" class="icon" title="Move down" disabled={move || i >= last()} on:click=move |_| swap(i + 1)>
-                        <Icon icon=Ic::Down />
-                    </button>
+            <div class="greeting">
+                <div class="row-between small">
+                    <span class="muted">{if i == 0 { "First greeting".to_owned() } else { format!("Greeting {}", i + 1) }}</span>
+                    {tokens}
+                </div>
+                <div class="row top">
+                    <textarea class="grow fold-empty" placeholder=" " rows=4 aria-label=format!("Greeting {}", i + 1) prop:value=value on:input=on_input></textarea>
+                    <div class="icon-column">
+                        <button type="button" class="icon" title="Remove" on:click=remove><Icon icon=Ic::Close /></button>
+                        <button type="button" class="icon" title="Move up" disabled=i == 0 on:click=move |_| swap(i.wrapping_sub(1))>
+                            <Icon icon=Ic::Up />
+                        </button>
+                        <button type="button" class="icon" title="Move down" disabled={move || i >= last()} on:click=move |_| swap(i + 1)>
+                            <Icon icon=Ic::Down />
+                        </button>
+                    </div>
                 </div>
             </div>
         }
@@ -902,30 +1069,59 @@ fn CharacterForm(form: FormState) -> impl IntoView {
 
     view! {
         <div class="card stack">
+            {totals}
             <div class="fields two">
-                <Field label="Name"><input bind:value=name required /></Field>
+                {match rename {
+                    None => view! { <Field label="Name"><input bind:value=name required /></Field> }.into_any(),
+                    Some(r) => {
+                        let open = RwSignal::new(false);
+                        view! {
+                            <Field label="Name">
+                                <div class="row">
+                                    <input class="grow" prop:value=name readonly title="Use Rename to change it" on:click=move |_| open.set(true) />
+                                    <button type="button" class="secondary" on:click=move |_| open.set(true)>"Rename…"</button>
+                                </div>
+                                <Show when=move || open.get()>
+                                    <RenameDialog rename=r current=name on_close=move || open.set(false) />
+                                </Show>
+                            </Field>
+                        }
+                        .into_any()
+                    }
+                }}
                 <Field label="Nickname" hint="Used for {{char}} instead of the name, if set.">
                     <input bind:value=nickname />
                 </Field>
             </div>
-            {area("Description", "", description, 8)}
-            {area("Personality", "", personality, 3)}
-            {area("Scenario", "", scenario, 3)}
-            <div class="field" role="group" aria-label="Greetings">
-                <span class="field-head"><span class="field-label">"Greetings"</span></span>
-                <For each=greeting_indices key=|i| *i children=greeting_row />
-                <button type="button" class="secondary small" on:click=move |_| greeting_list.update(|a| a.push(String::new()))>
-                    "Add a greeting"
-                </button>
-            </div>
-            {area("Example dialogue", "Start each example with <START>.", mes_example, 6)}
-            {area("System prompt", "Replaces the default main prompt; {{original}} inserts it.", system_prompt, 3)}
-            {area("Post-history instructions", "Sent after the chat history.", post_history, 3)}
-            {area("Creator's notes", "Shown to users, never sent to the model.", creator_notes, 3)}
+            {area(0, "", 8)}
+            {area(1, "", 3)}
+            {area(2, "", 3)}
+            <details class="field greetings">
+                <summary class="field-head">
+                    <span class="field-label">{move || match greeting_list.with(|g| g.iter().filter(|t| !t.trim().is_empty()).count()) {
+                        0 => "Greetings".to_owned(),
+                        n => format!("Greetings ({n})"),
+                    }}</span>
+                </summary>
+                <div class="stack" role="group" aria-label="Greetings">
+                    <For each=greeting_indices key=|i| *i children=greeting_row />
+                    <button type="button" class="secondary small" on:click=move |_| greeting_list.update(|a| a.push(String::new()))>
+                        "Add a greeting"
+                    </button>
+                </div>
+            </details>
+            {area(3, "Start each example with <START>. They're left out, last first, when the chat needs the room.", 6)}
+            {area(4, "Replaces the default main prompt; {{original}} inserts it.", 3)}
+            {area(5, "Sent after the chat history.", 3)}
+            <Field label="Creator's notes" hint="Shown to users, never sent to the model.">
+                <textarea class="fold-empty" placeholder=" " bind:value=creator_notes rows=3></textarea>
+            </Field>
             <div class="fields">
                 <Field label="Creator"><input bind:value=creator /></Field>
                 <Field label="Version"><input bind:value=version /></Field>
-                <Field label="Tags" hint="Separated by commas."><input bind:value=tags /></Field>
+                <Field label="Tags" group=true class="wide">
+                    <ListInput items=tags on_change=move |t| tags.set(t) noun="tag" split=split_tags />
+                </Field>
             </div>
         </div>
     }

@@ -28,6 +28,8 @@ use serde_json::Value;
 use shima_core::merge::merge3;
 use shima_protocol::ws::Resource;
 
+use wasm_bindgen::JsCast;
+
 use crate::api::{SaveError, Versioned};
 use crate::socket::Socket;
 use crate::ui::{Ic, Icon};
@@ -474,15 +476,22 @@ impl Saves {
         let _ = self.list.try_update_value(|l| l.retain(|(i, ..)| *i != id));
     }
 
+    /// Whether every change is saved (none waiting or being sent).
+    pub fn all_saved(self) -> bool {
+        self.list.with_value(|all| {
+            all.iter().all(|(_, c, _)| {
+                let c = c.borrow();
+                c.latest == c.sent && c.running.is_none() && c.timer.is_none()
+            })
+        })
+    }
+
     /// Save everything that has changed, now. `Err` names what couldn't be.
     pub async fn flush_all(self) -> Result<(), String> {
-        let all = self.list.get_value();
-        if all.iter().all(|(_, c, _)| {
-            let c = c.borrow();
-            c.latest == c.sent && c.running.is_none() && c.timer.is_none()
-        }) {
+        if self.all_saved() {
             return Ok(());
         }
+        let all = self.list.get_value();
         self.flushing.set(true);
         let mut failed = Vec::new();
         for (id, core, shown) in all {
@@ -507,6 +516,38 @@ impl Saves {
         }
         let _ = self.flushing.try_set(false);
         if failed.is_empty() { Ok(()) } else { Err(failed.join(" ")) }
+    }
+}
+
+/// An `on:click` for a download link (`<a href download>`): changes being
+/// saved are saved first, so the file has them.
+pub fn download_saved() -> impl Fn(leptos::ev::MouseEvent) + Copy + 'static {
+    let saves = expect_context::<crate::socket::Socket>().saves;
+    move |ev| {
+        if saves.all_saved() {
+            return;
+        }
+        let Some(link) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::HtmlAnchorElement>().ok())
+        else {
+            return;
+        };
+        ev.prevent_default();
+        let (href, name) = (link.href(), link.download());
+        leptos::task::spawn_local(async move {
+            match saves.flush_all().await {
+                Ok(()) => {
+                    if let Ok(a) = document().create_element("a") {
+                        let a: web_sys::HtmlAnchorElement = a.unchecked_into();
+                        a.set_href(&href);
+                        a.set_download(&name);
+                        a.click();
+                    }
+                }
+                Err(e) => {
+                    let _ = window().alert_with_message(&format!("{e} The file wasn't downloaded."));
+                }
+            }
+        });
     }
 }
 
