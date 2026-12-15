@@ -505,13 +505,19 @@ pub struct BranchChat {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ChatCommand {
-    /// Add a user message (if `text` isn't empty) and generate a reply.
+    /// Add a message (if `text` isn't empty) and generate a reply.
     Send {
         text: String,
+        /// Write the message as the chat's character instead of as you.
+        #[serde(default)]
+        as_character: bool,
     },
-    /// Add a message as you without generating (it may be empty).
+    /// Add a message without generating (it may be empty).
     Post {
         text: String,
+        /// Write the message as the chat's character instead of as you.
+        #[serde(default)]
+        as_character: bool,
     },
     /// Generate a new character message at the end.
     Generate,

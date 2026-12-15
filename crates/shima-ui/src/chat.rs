@@ -582,6 +582,10 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                             on:click=move |_| ctx.run(ChatCommand::Regenerate)>
                             <Icon icon=Ic::Regenerate />
                         </button>
+                        <button class="icon" title="Continue: make this reply longer" disabled=generating
+                            on:click=move |_| ctx.run(ChatCommand::Continue)>
+                            <Icon icon=Ic::Continue />
+                        </button>
                     })}
                 </div>
             }
@@ -839,15 +843,22 @@ fn SwipeList(id: Uuid, ctx: Ctx) -> impl IntoView {
     }
 }
 
+/// What the composer's text becomes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Submit {
+    /// Add it and ask for a reply.
+    Send,
+    /// Only add it.
+    Post,
+    /// Add it as the character, then have the model carry on writing it.
+    PostAndContinue,
+}
+
 #[component]
 fn Composer(ctx: Ctx) -> impl IntoView {
     let text = RwSignal::new(String::new());
     let view = ctx.view;
     let generating = move || view.generation.with(Option::is_some);
-    let last_is_character = move || {
-        view.chat
-            .with(|c| c.as_ref().and_then(|c| c.messages.last()).is_some_and(|m| m.author.is_character()))
-    };
     let textarea = NodeRef::<html::Textarea>::new();
     // Grows with the text (also when it's cleared after sending).
     Effect::new(move |_| {
@@ -858,8 +869,10 @@ fn Composer(ctx: Ctx) -> impl IntoView {
     });
     let personas = move || ctx.settings.with(|s| s.as_ref().map(|s| s.personas.clone()).unwrap_or_default());
     let playing = move || ctx.persona().map(|p| p.id);
-    // Who you write as: the persona's picture beside the box, its name above
-    // (a menu to switch, when you have more than one).
+    // Who you write as, picked as a message's author is: the character, or
+    // one of your personas (picking one makes it the chat's persona). The
+    // picture beside the box is theirs.
+    let as_character = RwSignal::new(false);
     let me = expect_context::<UserInfo>();
     let username = StoredValue::new(me.username.clone());
     let current = move || ctx.persona();
@@ -867,48 +880,62 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         if p.name.trim().is_empty() { username.get_value() } else { p.name.clone() }
     };
     let avatar = move || {
+        if as_character.get() {
+            return view! { <Avatar name=ctx.character_name() url=ctx.avatar.get() /> };
+        }
         let p = current();
         let name = p.as_ref().map_or_else(|| username.get_value(), display);
         let url = p.as_ref().and_then(api::persona_avatar_url);
         view! { <Avatar name url /> }
     };
-    let many = Memo::new(move |_| personas().len() > 1);
-    let persona_items = Signal::derive(move || {
-        personas()
-            .into_iter()
-            .map(|p| Pick {
-                key: p.id.to_string(),
-                title: display(&p),
-                detail: Some(p.description.clone()).filter(|d| !d.trim().is_empty()),
-                lead: Some(Lead::Avatar { name: display(&p), url: api::persona_avatar_url(&p) }),
-            })
-            .collect::<Vec<_>>()
+    let writer_items = Signal::derive(move || {
+        let mut items = vec![Pick {
+            key: "character".into(),
+            title: ctx.character_name(),
+            detail: Some("character".into()),
+            lead: Some(Lead::Avatar { name: ctx.character_name(), url: ctx.avatar.get() }),
+        }];
+        let mut personas = personas();
+        // With no personas, you write as yourself.
+        if personas.is_empty() {
+            items.push(Pick {
+                key: "me".into(),
+                title: username.get_value(),
+                detail: Some("you".into()),
+                lead: Some(Lead::Avatar { name: username.get_value(), url: None }),
+            });
+        }
+        let playing = playing();
+        personas.sort_by_key(|p| Some(p.id) != playing);
+        items.extend(personas.into_iter().map(|p| Pick {
+            key: p.id.to_string(),
+            title: display(&p),
+            detail: Some(if Some(p.id) == playing { "current persona" } else { "persona" }.to_owned()),
+            lead: Some(Lead::Avatar { name: display(&p), url: api::persona_avatar_url(&p) }),
+        }));
+        items
     });
-    let persona_picker = move || {
-        if !many.get() {
-            let name = move || current().map_or_else(|| username.get_value(), |p| display(&p));
-            return view! { <span class="persona-name">{name}</span> }.into_any();
+    let writer = Signal::derive(move || {
+        if as_character.get() {
+            Some("character".to_owned())
+        } else {
+            Some(playing().map_or_else(|| "me".to_owned(), |id| id.to_string()))
         }
-        view! {
-            <Choose
-                class="plain"
-                label="Persona"
-                title="Who you write as in this chat"
-                search="Search personas"
-                items=persona_items
-                current=Signal::derive(move || playing().map(|id| id.to_string()))
-                on_pick=move |key| {
-                    if let Ok(id) = Uuid::parse_str(&key) {
-                        ctx.run(ChatCommand::SetPersona { id: Some(id) });
-                    }
-                }
-            />
+    });
+    let pick_writer = move |key: String| {
+        if key == "character" {
+            as_character.set(true);
+            return;
         }
-        .into_any()
+        as_character.set(false);
+        if let Ok(id) = Uuid::parse_str(&key)
+            && Some(id) != playing()
+        {
+            ctx.run(ChatCommand::SetPersona { id: Some(id) });
+        }
     };
 
-    // Send asks for a reply; post only adds your message (even an empty one).
-    let send_as = move |reply: bool| {
+    let submit = move |how: Submit| {
         if generating() || ctx.socket.saves.flushing.get_untracked() {
             return;
         }
@@ -916,13 +943,17 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         text.set(String::new());
         let error = ctx.error;
         error.set(None);
-        let command = if reply {
-            ChatCommand::Send { text: message.clone() }
-        } else {
-            ChatCommand::Post { text: message.clone() }
+        let as_character = how == Submit::PostAndContinue || as_character.get_untracked();
+        let command = match how {
+            Submit::Send => ChatCommand::Send { text: message.clone(), as_character },
+            Submit::Post | Submit::PostAndContinue => {
+                ChatCommand::Post { text: message.clone(), as_character }
+            }
         };
-        ctx.socket.command(view.id, command, move |r| {
-            if let Err(e) = r {
+        ctx.socket.command(view.id, command, move |r| match r {
+            Ok(()) if how == Submit::PostAndContinue => ctx.run(ChatCommand::Continue),
+            Ok(()) => {}
+            Err(e) => {
                 // Give the text back so it isn't lost.
                 if text.get_untracked().is_empty() {
                     text.set(message);
@@ -931,71 +962,67 @@ fn Composer(ctx: Ctx) -> impl IntoView {
             }
         });
     };
+    // Enter and the main button: Send as you, Post as the character (whose
+    // reply you're writing); the other ways are in the menu beside it.
+    let main = move || if as_character.get() { Submit::Post } else { Submit::Send };
     let on_submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        send_as(true);
+        submit(main());
     };
     let on_keydown = move |ev: leptos::ev::KeyboardEvent| {
         if ev.key() == "Enter" && !ev.shift_key() && !ev.is_composing() && !coarse_pointer() {
             ev.prevent_default();
-            send_as(true);
+            submit(main());
+        }
+    };
+    let more = move || {
+        if as_character.get_untracked() {
+            vec![
+                MenuItem::new("Send", Ic::Send, move || submit(Submit::Send)).note("then a reply", None),
+                MenuItem::new("Post and continue", Ic::Continue, move || submit(Submit::PostAndContinue))
+                    .note("the model carries on", None),
+            ]
+        } else {
+            vec![MenuItem::new("Post", Ic::Post, move || submit(Submit::Post)).note("no reply", None)]
         }
     };
 
     view! {
         <div class="composer-wrap">
             {move || ctx.error.get().map(|e| view! { <p class="error small">{e}</p> })}
-            <ReplyWith
-                next=ctx.next
-                character_id=Signal::derive(move || view.chat.with(|c| c.as_ref().and_then(|c| c.header.character_id)))
-                error=ctx.error
-            />
             {move || view.failure.get().map(|e| view! { <p class="error small">{format!("The reply failed: {e}")}</p> })}
             // Laid out like a posted message: the picture at the top left, then
-            // who it's from (and the reply actions), then the text.
+            // who it's from (and what the reply is written with), then the text.
             <div class="composer-main">
             <span class="composer-avatar">{avatar}</span>
             <div class="composer-body">
             <div class="row tools">
-                {persona_picker}
+                <Choose
+                    class="plain"
+                    label="Write as"
+                    title="Who you write as: the character, or one of your personas"
+                    search="Search"
+                    items=writer_items
+                    current=writer
+                    on_pick=pick_writer
+                />
                 <span class="grow"></span>
-                <button
-                    class="secondary small"
-                    disabled=generating
-                    on:click=move |_| send_as(false)
-                    title="Add your message without asking for a reply (it can be empty)"
-                    aria-label="Post"
-                >
-                    <Icon icon=Ic::Post />
-                    <span class="label">"Post"</span>
-                </button>
-                <button
-                    class="secondary small"
-                    disabled=generating
-                    on:click=move |_| ctx.run(ChatCommand::Regenerate)
-                    title="Generate a new swipe of the last message"
-                    aria-label="Regenerate"
-                >
-                    <Icon icon=Ic::Regenerate />
-                    <span class="label">"Regenerate"</span>
-                </button>
-                <button
-                    class="secondary small"
-                    disabled=move || generating() || !last_is_character()
-                    on:click=move |_| ctx.run(ChatCommand::Continue)
-                    title="Make the last reply longer"
-                    aria-label="Continue"
-                >
-                    <Icon icon=Ic::Continue />
-                    <span class="label">"Continue"</span>
-                </button>
+                <ReplyWith
+                    next=ctx.next
+                    character_id=Signal::derive(move || view.chat.with(|c| c.as_ref().and_then(|c| c.header.character_id)))
+                    error=ctx.error
+                />
             </div>
             <form class="composer" on:submit=on_submit>
                 <textarea
                     node_ref=textarea
                     bind:value=text
                     rows=1
-                    placeholder="Write a message…"
+                    placeholder=move || if as_character.get() {
+                        format!("Write as {}…", ctx.character_name())
+                    } else {
+                        "Write a message…".to_owned()
+                    }
                     on:keydown=on_keydown
                 ></textarea>
                 {move || if generating() {
@@ -1004,9 +1031,18 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                     // Replies wait for open editors to save (see `autosave`).
                     let saving = ctx.socket.saves.flushing;
                     view! {
-                        <button type="submit" disabled=saving>
-                            {move || if saving.get() { "Saving changes…" } else { "Send" }}
-                        </button>
+                        <span class="split-button">
+                            <button type="submit" disabled=saving>
+                                {move || if saving.get() {
+                                    "Saving changes…"
+                                } else if as_character.get() {
+                                    "Post"
+                                } else {
+                                    "Send"
+                                }}
+                            </button>
+                            <Menu items=more title="More ways to send" icon=Ic::Chevron class="split-toggle" disabled=saving />
+                        </span>
                     }
                     .into_any()
                 }}

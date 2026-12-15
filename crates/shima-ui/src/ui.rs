@@ -50,6 +50,8 @@ pub enum Ic {
     More,
     /// Post a message without a reply.
     Post,
+    /// Send a message and ask for a reply.
+    Send,
     /// Add a message above this one.
     InsertAbove,
     /// A new swipe.
@@ -93,6 +95,7 @@ impl Ic {
             }
             Ic::More => "M12 12h.01M19 12h.01M5 12h.01",
             Ic::Post => "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM12 7v6M9 10h6",
+            Ic::Send => "M22 2L11 13M22 2l-7 20-4-9-9-4z",
             Ic::InsertAbove => "M12 3v7M8.5 6.5h7M4 14h16M4 19h16",
             // Two arrows chasing round a circle.
             // A stack of cards.
@@ -672,6 +675,13 @@ pub fn Menu(
     /// The items, worked out when the menu opens.
     items: impl Fn() -> Vec<MenuItem> + Send + Sync + 'static,
     #[prop(default = "More")] title: &'static str,
+    /// The button's icon: ⋯ by default.
+    #[prop(default = Ic::More)]
+    icon: Ic,
+    /// The button's classes: an icon button by default.
+    #[prop(default = "icon")]
+    class: &'static str,
+    #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
     let open = RwSignal::new(None::<(f64, f64, bool)>);
     let button = NodeRef::<html::Button>::new();
@@ -764,15 +774,16 @@ pub fn Menu(
     view! {
         <button
             type="button"
-            class="icon"
+            class=class
             title=title
             aria-label=title
             aria-haspopup="menu"
             aria-expanded=move || open.get().is_some().to_string()
+            disabled=disabled
             node_ref=button
             on:click=toggle
         >
-            <Icon icon=Ic::More />
+            <Icon icon />
         </button>
         {move || open.get().map(|(right, y, below)| {
             let style = if below { format!("right: {right}px; top: {y}px") } else { format!("right: {right}px; bottom: {y}px") };

@@ -395,21 +395,28 @@ impl Actor {
     async fn command(&mut self, user: &UserInfo, command: ChatCommand) -> Result<(), String> {
         let by = Some(user.id);
         match command {
-            ChatCommand::Send { text } => {
+            ChatCommand::Send { text, as_character } => {
                 self.check_idle()?;
                 let prepared = self.prepare(user).await?;
                 if !text.trim().is_empty() {
-                    let op = Self::user_message(user, &prepared.prompt.playing, text);
+                    let op = if as_character {
+                        Self::message_by(self.character_author().await?, text)
+                    } else {
+                        Self::user_message(user, &prepared.prompt.playing, text)
+                    };
                     self.commit(vec![op], by).await?;
                 }
                 self.start(prepared, user, GenerationKind::New);
                 Ok(())
             }
-            ChatCommand::Post { text } => {
+            ChatCommand::Post { text, as_character } => {
                 self.check_idle()?;
-                let settings = self.state.settings.get(user.id).await;
-                let op =
-                    Self::user_message(user, &playing(user, &settings, self.chat.header.persona_id), text);
+                let op = if as_character {
+                    Self::message_by(self.character_author().await?, text)
+                } else {
+                    let settings = self.state.settings.get(user.id).await;
+                    Self::user_message(user, &playing(user, &settings, self.chat.header.persona_id), text)
+                };
                 self.commit(vec![op], by).await
             }
             ChatCommand::Generate => {
@@ -526,16 +533,7 @@ impl Actor {
                 self.check_not_generating_into(message_id)?;
                 self.message(message_id)?;
                 let author = match author {
-                    AuthorChoice::Character => {
-                        let id = self.chat.header.character_id.ok_or("This chat has no character.")?;
-                        let name = self
-                            .state
-                            .characters
-                            .name(id)
-                            .await
-                            .ok_or("This chat's character was deleted.")?;
-                        Author::Character { character_id: Some(id), name }
-                    }
+                    AuthorChoice::Character => self.character_author().await?,
                     AuthorChoice::Persona { id } => {
                         let settings = self.state.settings.get(user.id).await;
                         if !settings.personas.iter().any(|p| p.id == id) {
@@ -570,7 +568,18 @@ impl Actor {
     fn user_message(user: &UserInfo, playing: &Playing, text: String) -> ChatOp {
         let author =
             Author::User { user_id: user.id, name: playing.name.clone(), persona_id: playing.persona_id };
+        Self::message_by(author, text)
+    }
+
+    fn message_by(author: Author, text: String) -> ChatOp {
         ChatOp::MessageAdded { message: Message::new(Uuid::new_v4(), author, Swipe::new(text, now_ms())) }
+    }
+
+    /// The chat's character, as the author of a message.
+    async fn character_author(&self) -> Result<Author, String> {
+        let id = self.chat.header.character_id.ok_or("This chat has no character.")?;
+        let name = self.state.characters.name(id).await.ok_or("This chat's character was deleted.")?;
+        Ok(Author::Character { character_id: Some(id), name })
     }
 
     async fn prompt_context(&self, user: &UserInfo, preset: Option<Preset>) -> Result<PromptContext, String> {

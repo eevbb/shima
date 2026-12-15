@@ -158,7 +158,11 @@ async fn two_watchers_see_the_same_live_chat() {
         command,
         outbox: a_outbox.clone(),
     };
-    state.chats.send(&state, chat.id, command(1, ChatCommand::Send { text: "Hey".into() })).ok().unwrap();
+    state
+        .chats
+        .send(&state, chat.id, command(1, ChatCommand::Send { text: "Hey".into(), as_character: false }))
+        .ok()
+        .unwrap();
     for c in [&mut a, &mut b] {
         let user_event =
             c.until(|m| if let ServerMsg::Events { events, .. } = m { Some(events) } else { None }).await;
@@ -290,5 +294,37 @@ async fn one_generation_at_a_time_and_abort_without_text_commits_nothing() {
         _ => None,
     });
     assert_eq!(outcome.await, GenerationOutcome::Aborted);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn posting_as_the_character() {
+    let mock = MockServer::start().await;
+    let (state, user, dir) = setup(&mock.uri()).await;
+    let fields = CharacterFields { name: "Aki".into(), ..Default::default() };
+    let character = state.characters.create(fields).await.unwrap();
+    let chat = state.chats.create(&state, &user, character, None).await.unwrap();
+    let mut c = Client::new();
+    let outbox = c.tx.clone();
+    let post = |request_id, as_character| ActorMsg::Command {
+        user: user.clone(),
+        request_id,
+        command: ChatCommand::Post { text: format!("Line {request_id}"), as_character },
+        outbox: outbox.clone(),
+    };
+    for (id, as_character) in [(1, true), (2, false)] {
+        state.chats.send(&state, chat.id, post(id, as_character)).ok().unwrap();
+        let error = c
+            .until(|m| match m {
+                ServerMsg::CommandResult { request_id, error } if request_id == id => Some(error),
+                _ => None,
+            })
+            .await;
+        assert_eq!(error, None);
+    }
+    let messages = state.chats.snapshot(&state, chat.id).await.unwrap().messages;
+    let authors: Vec<_> = messages.iter().map(|m| (m.text().to_owned(), m.author.is_character())).collect();
+    assert_eq!(authors, [("Line 1".into(), true), ("Line 2".into(), false)]);
+    assert_eq!(messages[0].author.name(), "Aki");
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -595,16 +595,18 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 .reply-with { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); min-width: 0; }
 .reply-with .chip-text { padding: 0 var(--sp-1); }
 .composer-wrap .tools { flex-wrap: wrap; row-gap: var(--sp-2); }
-/* On a phone, the reply actions are icons (their names are tooltips). */
-@media (max-width: 600px) {
-  .composer-wrap .tools button .label { display: none; }
-  .composer-wrap .tools button { width: var(--control-sm); padding: 0; }
-}
 .composer { display: flex; gap: var(--sp-2); align-items: flex-end; }
 .composer textarea { flex: 1; resize: none; max-height: calc(var(--app-h, 100dvh) * 0.3); min-height: 44px; overscroll-behavior: contain; }
 /* The message editor: sized to the text by fit_textarea, never taller than most of the screen. */
 textarea.edit { resize: vertical; min-height: 5.5em; max-height: calc(var(--app-h, 100dvh) * 0.6); overscroll-behavior: contain; }
 .composer button { min-height: 44px; }
+/* Send (or Post) with a chevron beside it for the other ways to send. */
+.split-button { display: flex; }
+.split-button > button[type=submit] { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split-button > .split-toggle {
+  padding: 0 var(--sp-2); border-top-left-radius: 0; border-bottom-left-radius: 0;
+  border-left: 1px solid color-mix(in srgb, var(--panel) 45%, transparent);
+}
 
 /* Presets */
 .preset-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 480px); gap: var(--sp-4); align-items: start; }

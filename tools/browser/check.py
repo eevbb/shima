@@ -535,7 +535,7 @@ def check_message_editor(s, ids):
     # markdown), its top in view, at the bottom of the chat: closing the
     # editor makes the list longer, and the view must not follow it down.
     page.locator(".composer textarea").fill(rich)
-    page.locator("button[aria-label=Post]").click()
+    send_menu(page, "Post")
     page.wait_for_timeout(600)
     last = page.locator("article.msg").last
     scroller.evaluate("e => e.scrollTo(0, e.scrollHeight)")
@@ -915,9 +915,9 @@ def check_personas(s, ids):
     f.check(w, page.locator(".composer-wrap .composer-avatar .avatar").count() == 1, "your persona's picture is beside the message box")
     tools = page.locator(".composer-wrap .tools")
     order = tools.evaluate("t => [...t.children].map(c => c.className || c.tagName)")
-    f.check(w, "choose" in order[0] and any("secondary" in c for c in order[-1:]), f"name on the left, actions on the right ({order})")
-    picker = page.locator("button.choose-button[aria-label=Persona]")
-    f.check(w, picker.count() == 1, "the chat has a persona picker")
+    f.check(w, "choose" in order[0] and "reply-with" in order[-1], f"who you write as on the left, what replies use on the right ({order})")
+    picker = page.locator("button.choose-button[aria-label='Write as']")
+    f.check(w, picker.count() == 1, "the chat has a picker for who you write as")
     def choose(name):
         picker.click()
         page.locator(".search-pop li[role=option]", has_text=name).click()
@@ -993,22 +993,80 @@ def check_chat_actions(s, ids):
     f.check(w, msg_pic and pic and abs(msg_pic["width"] - pic["width"]) < 1 and abs(msg_pic["x"] - pic["x"]) < 1,
             f"...the same size and place as a message's ({msg_pic}, {pic})")
 
-    # The composer's buttons: tooltips say what they do, not their name again.
-    for label in ["Post", "Regenerate", "Continue"]:
-        tip = page.locator(f"button[aria-label={label}]").first.get_attribute("title") or ""
-        f.check(w, tip and not tip.lower().startswith(label.lower()), f"{label}'s tooltip doesn't repeat its name ({tip!r})")
-    f.check(w, page.locator(".choose.plain .choose-button .lead").count() == 0, "the persona picker beside your picture has no second picture")
+    # The composer: one row above the box, with who you write as and what
+    # replies are written with; regenerating and continuing are on the reply.
+    wrap = page.locator(".composer-wrap")
+    f.check(w, wrap.locator(".tools .reply-with").count() == 1, "connection, model and preset sit in the row above the box")
+    f.check(w, wrap.locator("button[aria-label=Regenerate], button[aria-label=Continue], button[aria-label=Post]").count() == 0,
+            "no Post, Regenerate or Continue buttons by the box")
+    f.check(w, page.locator(".choose.plain .choose-button .lead").count() == 0, "the picker beside your picture has no second picture")
 
-    # Post: your message, no reply (even an empty one).
+    # Post (from the menu beside Send): your message, no reply (even an empty one).
     before = msgs.count()
     page.locator(".composer textarea").fill("Just setting the scene.")
-    page.locator("button[aria-label=Post]").click()
+    page.locator(".composer button[aria-label='More ways to send']").click()
+    items = page.locator(".action-menu [role=menuitem]").all_inner_texts()
+    f.check(w, len(items) == 1 and "Post" in items[0], f"the menu beside Send has Post ({items})")
+    page.keyboard.press("Escape")
+    send_menu(page, "Post")
     page.wait_for_timeout(600)
     f.check(w, msgs.count() == before + 1 and page.locator(".msg.streaming").count() == 0, "Post adds the message without a reply")
-    page.locator("button[aria-label=Post]").click()
+    send_menu(page, "Post")
     page.wait_for_timeout(500)
     f.check(w, msgs.count() == before + 2, "an empty message can be posted")
     f.check(w, msgs.last.locator(".swipes").count() == 0, "a message of yours has no swipes bar")
+
+    # Writing as the character: Post is the main button; Send and Post and
+    # continue are in the menu.
+    page.locator("button.choose-button[aria-label='Write as']").click()
+    options = page.locator(".search-pop li[role=option]").all_inner_texts()
+    f.check(w, options and "Aki" in options[0], f"you can write as the character, listed first ({options})")
+    page.locator(".search-pop li[role=option]", has_text="Aki").first.click()
+    submit = page.locator(".composer button[type=submit]")
+    f.check(w, submit.inner_text().strip() == "Post", f"as the character, the button is Post ({submit.inner_text()!r})")
+    f.check(w, "Aki" in (page.locator(".composer textarea").get_attribute("placeholder") or ""), "the box says who you write as")
+    page.locator(".composer button[aria-label='More ways to send']").click()
+    items = page.locator(".action-menu [role=menuitem]").all_inner_texts()
+    f.check(w, any("Send" in i for i in items) and any("Post and continue" in i for i in items), f"its menu has Send and Post and continue ({items})")
+    page.keyboard.press("Escape")
+    before = msgs.count()
+    page.locator(".composer textarea").fill("The kettle whistles.")
+    send_menu(page, "Post and continue")
+    page.wait_for_selector(".composer button.danger", timeout=8000)  # writing (into the message itself)
+    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
+    page.wait_for_timeout(300)
+    last_text = msgs.last.inner_text()
+    f.check(w, msgs.count() == before + 1 and msgs.last.evaluate("e => e.classList.contains('char')")
+            and "The kettle whistles." in last_text and "She looks up" in last_text,
+            f"Post and continue adds the character's message and carries it on ({msgs.count() - before} added)")
+    s.shot("chat-write-as-character", whole=False)
+    page.locator(".composer textarea").fill("A second line from Aki.")
+    page.locator(".composer button[type=submit]").click()
+    page.wait_for_timeout(600)
+    f.check(w, msgs.count() == before + 2 and msgs.last.evaluate("e => e.classList.contains('char')")
+            and page.locator(".msg.streaming").count() == 0, "Post as the character adds its message, no reply")
+    page.locator("button.choose-button[aria-label='Write as']").click()
+    page.locator(".search-pop li[role=option]", has_text="Mo").first.click()
+    f.check(w, page.locator(".composer button[type=submit]").inner_text().strip() == "Send", "back to a persona, the button is Send")
+    # The last reply can be continued from its own buttons.
+    bar = msgs.last.locator(".swipes")
+    cont = bar.locator("button[title^=Continue]")
+    f.check(w, cont.count() == 1 and bar.locator("button[title='Generate a new swipe']").count() == 1,
+            "the last reply has Regenerate and Continue")
+    length = len(msgs.last.inner_text())
+    cont.click()
+    page.wait_for_selector(".composer button.danger", timeout=8000)
+    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
+    page.wait_for_timeout(300)
+    f.check(w, len(msgs.last.inner_text()) > length and msgs.count() == before + 2, "Continue makes it longer")
+    # Tidy up for what follows: the messages are yours again.
+    for _ in range(2):
+        last = msgs.last
+        last.hover()
+        last.locator("button[aria-haspopup=menu]").click()
+        page.once("dialog", lambda d: d.accept())
+        page.locator(".action-menu [role=menuitem]", has_text="Delete message").click()
+        page.wait_for_timeout(400)
 
     # Edit mode: Save/Cancel, moving, inserting and the author in the header;
     # the typed text survives all of them.
@@ -1550,6 +1608,12 @@ def check_character_browsing(s, ids):
     s.no_errors("browsing")
 
 
+def send_menu(page, item):
+    """Pick one of the other ways to send, from the menu beside Send."""
+    page.locator(".composer button[aria-label='More ways to send']").click()
+    page.locator(".action-menu [role=menuitem]", has_text=item).first.click()
+
+
 def appears(locator, timeout=3000):
     """Whether `locator` shows up within `timeout` ms (what follows a click
     may take a moment)."""
@@ -1662,7 +1726,7 @@ def check_reply_with(s, ids):
     page.wait_for_function("document.querySelector('.reply-with button[aria-label=Model]').innerText.includes('mock-small')", timeout=5000)
     f.check(w, next(c for c in api.get("/api/connections").json() if c["id"] == conn["id"])["model"] == "mock-small",
             "picking a model changes the connection's model")
-    page.locator(".composer-wrap button[aria-label=Regenerate]").click()
+    page.locator("article.msg").last.locator("button[title='Generate a new swipe']").click()
     page.wait_for_selector(".composer button.danger", timeout=8000)
     page.wait_for_selector(".composer button[type=submit]", timeout=20000)
     f.check(w, '"mock-small"' in mock_last(), "the next swipe is written by it")
