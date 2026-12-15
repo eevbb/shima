@@ -2101,6 +2101,9 @@ def main():
     if not target.is_absolute():
         target = ROOT / target
     exe = target / "debug" / ("shima.exe" if os.name == "nt" else "shima")
+    # Trunk runs from the UI's folder: a relative CARGO_TARGET_DIR would put
+    # a second build there.
+    os.environ["CARGO_TARGET_DIR"] = str(target)
     if not args.no_build:
         subprocess.run(["trunk", "build"], cwd=ROOT / "crates" / "shima-ui", check=True)
         subprocess.run(["cargo", "build", "-p", "shima-server"], cwd=ROOT, check=True)

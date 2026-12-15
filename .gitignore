@@ -2,3 +2,5 @@
 /crates/shima-ui/dist
 /data
 /crates/*/target
+__pycache__/
+*.py[cod]
