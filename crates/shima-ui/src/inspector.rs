@@ -85,14 +85,13 @@ fn Assembled(prompt: AssembledPrompt) -> impl IntoView {
         String::new()
     };
     let summary = format!(
-        "{approx}{} tokens of {} available ({} context − {} reply) · {} of {} messages{examples}",
+        "{approx}{} tokens of {} available ({} context − {} reply)",
         format_count(prompt.tokens),
         format_count(budget),
         format_count(prompt.context_tokens as usize),
         format_count(prompt.max_tokens as usize),
-        prompt.history_used,
-        prompt.history_total
     );
+    let counts = format!("{} of {} messages{examples}", prompt.history_used, prompt.history_total);
     let counted_with = format!("Counted with {}.", prompt.tokenizer.label());
 
     // Consecutive history messages are shown as one collapsible group.
@@ -142,7 +141,7 @@ fn Assembled(prompt: AssembledPrompt) -> impl IntoView {
         }
     });
     view! {
-        <p class="small" class:error=over class:muted=!over title=counted_with>{summary}</p>
+        <p class="small" class:error=over class:muted=!over title=counted_with>{summary}<br />{counts}</p>
         {lore}
         <div class="parts">{rows}</div>
     }

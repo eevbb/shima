@@ -9,6 +9,7 @@ mod characters;
 mod chat;
 mod chats;
 mod connections;
+mod dialog;
 mod highlight;
 mod inspector;
 mod lorebooks;
@@ -199,6 +200,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
                 </Routes>
             </div>
             </nav::Shell>
+            <dialog::Dialogs />
         </Router>
     }
 }

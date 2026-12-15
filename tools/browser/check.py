@@ -323,6 +323,8 @@ class Session:
         self.errors = []
         self.page.on("console", lambda m: m.type == "error" and self.errors.append(f"console: {m.text}"))
         self.page.on("pageerror", lambda e: self.errors.append(f"exception: {e}"))
+        # The app asks with its own dialogs (dialog.rs), never the browser's.
+        self.page.on("dialog", lambda d: (self.errors.append(f"browser dialog: {d.message}"), d.dismiss()))
         # Leaving a page cancels its requests in flight: that's not a failure.
         self.leaving = False
         self.page.on("requestfailed", lambda r: None if self.leaving and "ERR_ABORTED" in (r.failure or "")
@@ -571,8 +573,8 @@ def check_message_editor(s, ids):
     # Tidy up for the checks after this one.
     last.locator("header").hover()
     last.locator("button[aria-haspopup=menu]").click()
-    page.once("dialog", lambda d: d.accept())
     page.locator(".action-menu [role=menuitem]", has_text="Delete message").click()
+    answer(page)
     page.wait_for_timeout(400)
     s.no_errors("message editor")
 
@@ -614,9 +616,11 @@ def check_preset_editor(s, ids):
     f.check(w, page.locator(".depth-bar").count() == 2, "bars between depth groups")
     std = page.locator("li.block.standard").first
     custom = page.locator("li.block.custom").first
-    look = "e => { const s = getComputedStyle(e); return [s.backgroundColor, s.borderLeftColor, s.borderLeftWidth].join() }"
-    f.check(w, std.count() and custom.count() and std.evaluate(look) != custom.evaluate(look),
-            "standard and custom blocks look different")
+    look = "e => { const s = getComputedStyle(e); return [s.backgroundColor, s.boxShadow].join() }"
+    f.check(w, std.count() and custom.count() and std.evaluate(look) == custom.evaluate(look),
+            "standard blocks aren't tinted")
+    weight = lambda b: b.locator(":scope > .block-head .block-name").first.evaluate("e => getComputedStyle(e).fontWeight")
+    f.check(w, weight(std) != weight(custom), "but their names look different from custom ones")
     hist = page.locator("li.block", has=page.locator(".blocks.nested")).first
     head = hist.locator(":scope > .block-head")
     f.check(w, head.locator("input[type=checkbox], button.block-name, button[title=Remove]").count() == 0,
@@ -912,8 +916,8 @@ def check_personas(s, ids):
     f.check(w, len({(round(b["x"]), round(b["width"])) for b in edges}) == 1,
             f"the three pickers line up ({[(round(b['x']), round(b['width'])) for b in edges]})")
     links = {a.inner_text().strip(): a.get_attribute("href") for a in defaults.locator("a.button").all()}
-    f.check(w, links == {"Edit personas": "/personas", "Edit connections": "/connections", "Edit presets": "/presets",
-                         "Manage keys": "/keys"}, f"each default opens its page ({links})")
+    f.check(w, links == {"Edit personas": "/personas", "Edit connections": "/connections", "Edit presets": "/presets"},
+            f"each default opens its page ({links})")
     f.check(w, page.locator("h2", has_text="Global lorebooks").count() == 1, "global lorebooks are called that")
     account = page.locator("section", has=page.locator("h2", has_text="Account")).inner_text()
     f.check(w, "tester admin" in account, "a space before the admin tag")
@@ -1102,8 +1106,8 @@ def check_chat_actions(s, ids):
         last = msgs.last
         last.hover()
         last.locator("button[aria-haspopup=menu]").click()
-        page.once("dialog", lambda d: d.accept())
         page.locator(".action-menu [role=menuitem]", has_text="Delete message").click()
+        answer(page)
         page.wait_for_timeout(400)
 
     # Edit mode: Save/Cancel, moving, inserting and the author in the header;
@@ -1287,10 +1291,36 @@ def check_keyring(s, ids):
     editor.locator(".secret-input input").fill("spare-secret-1111")
     editor.locator("button", has_text="Add to keyring").click()
     f.check(w, appears(page.locator(".key-row", has_text="Spare")), "a key can be added on the keys page")
-    page.once("dialog", lambda d: d.accept())
-    page.locator(".key-row", has_text="Spare").locator("button[title=Delete]").click()
+    spare = page.locator(".key-row", has_text="Spare")
+    spare.locator("button[title=Delete]").click()
+    page.locator(".modal.dialog").wait_for()
+    s.shot("dialog", whole=False)
+    f.check(w, "Delete this key" in answer(page, yes=False), "deleting asks first, in the app's own dialog")
+    spare.locator("button[title=Delete]").click()
+    page.locator(".modal.dialog").wait_for()
+    page.keyboard.press("Escape")
+    page.locator(".modal.dialog").wait_for(state="detached")
+    f.check(w, spare.count() == 1, "Cancel and Esc keep it")
+    spare.locator("button[title=Delete]").click()
+    answer(page)
+    spare.wait_for(state="detached")
+    f.check(w, spare.count() == 0, "and yes deletes it")
     page.wait_for_timeout(300)
     s.goto("/connections")
+    f.check(w, page.locator("h1").inner_text() == "Connections", "the page is called Connections")
+    mock = page.locator("article.card", has_text="Mock")
+    claude = page.locator("article.card", has_text="Claude")
+    appears(mock.locator(".tag.accent"))
+    f.check(w, mock.locator(".tag.accent", has_text="default").count() == 1 and claude.locator(".tag.accent").count() == 0
+            and mock.locator("button", has_text="Make default").count() == 0,
+            "the default connection is marked")
+    claude.locator("button", has_text="Make default").click()
+    f.check(w, appears(claude.locator(".tag.accent", has_text="default")) and mock.locator(".tag.accent").count() == 0,
+            "another can be made the default")
+    claude_id = next(c["id"] for c in s.context.request.get("/api/connections").json() if c["name"] == "Claude")
+    f.check(w, s.context.request.get("/api/settings").json()["connection_id"] == claude_id, "the one in Settings")
+    mock.locator("button", has_text="Make default").click()
+    appears(mock.locator(".tag.accent", has_text="default"))
     f.check(w, "key: Anthropic" in page.locator("article.card", has_text="Claude").inner_text(), "a connection names its key")
     f.check(w, page.locator(".page-head a", has_text="Manage keys").get_attribute("href") == "/keys",
             "the connections page links to the keys")
@@ -1300,11 +1330,11 @@ def check_keyring(s, ids):
     f.check(w, appears(manage) and manage.count() == 1 and manage.evaluate("e => e.previousElementSibling.textContent.includes('New key')"),
             "Manage keys is next to New key")
     form.locator("label", has_text="Name").locator("input").first.fill("Mock, renamed")
-    asked = []
-    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
     manage.click()
+    asked = answer(page, yes=False)
     page.wait_for_timeout(200)
-    f.check(w, asked and "/connections/" in page.url, f"leaving with unsaved changes asks first, and can stay ({asked})")
+    f.check(w, "Leave without saving" in asked and "/connections/" in page.url,
+            f"leaving with unsaved changes asks first, and can stay ({asked!r})")
     form.locator("label", has_text="Name").locator("input").first.fill("Mock")
     form.locator("button", has_text="New key").click()
     editor = form.locator(".new-key")
@@ -1806,6 +1836,18 @@ def send_menu(page, item):
     page.locator(".action-menu [role=menuitem]", has_text=item).first.click()
 
 
+def answer(page, yes=True):
+    """Answer the app's question (dialog.rs): its yes button, or Cancel.
+    Returns what it asked."""
+    dialog = page.locator(".modal.dialog")
+    dialog.wait_for()
+    asked = dialog.locator("p").inner_text()
+    buttons = dialog.locator(".dialog-buttons button")
+    (buttons.last if yes else buttons.first).click()
+    dialog.wait_for(state="detached")
+    return asked
+
+
 def appears(locator, timeout=3000):
     """Whether `locator` shows up within `timeout` ms (what follows a click
     may take a moment)."""
@@ -1955,8 +1997,11 @@ def check_reply_with(s, ids):
     page.wait_for_function("document.querySelector('.reply-with button[aria-label=Preset]').innerText.includes('Terse')", timeout=5000)
     f.check(w, api.get("/api/settings").json()["preset_id"] == other["id"], "picking a preset changes the one in Settings")
     api.put(f"/api/characters/{ids['aki']}/defaults", data={"preset_id": ids["preset"]})
-    warn = bar.locator("button.info.warn[aria-label='About the preset override']")
+    warn = bar.locator("button.info[aria-label='About the preset override']")
     warn.wait_for(timeout=5000)
+    colors = warn.evaluate("""b => [getComputedStyle(b).color,
+        getComputedStyle(document.querySelector('.reply-with button.choose-button')).color]""")
+    f.check(w, colors[0] != "rgb(224, 180, 92)", f"the override's icon isn't a warning yellow ({colors[0]})")
     f.check(w, "Terse" not in chip("Preset").inner_text(), "a character's own preset shows instead, as it's what's used")
     f.check(w, bar.locator("button[title^='Stop using']").count() == 0, "with a warning, not a button that drops it")
     warn.click()
@@ -2163,11 +2208,10 @@ def check_character_page(s, ids):
             "it exports as a lorebook file")
     # Export, delete, import: the same book.
     before = s.context.request.get(f"/api/characters/{ids['aki']}/lorebook").json()
-    asked = []
-    page.once("dialog", lambda d: (asked.append(d.message), d.accept()))
     book.locator("button[title=Delete]").click()
+    asked = answer(page)
     page.locator(".card-lorebook", has_text="no lorebook").wait_for()
-    f.check(w, asked and "can't be undone" in asked[0], f"deleting it says it's for good ({asked})")
+    f.check(w, "can't be reverted" in asked, f"deleting it says it's for good ({asked!r})")
     page.locator(".card-lorebook label", has_text="Import").locator("input[type=file]").set_input_files(
         files=[{"name": "aki.lorebook.json", "mimeType": "application/json", "buffer": exported.body()}])
     book.wait_for()

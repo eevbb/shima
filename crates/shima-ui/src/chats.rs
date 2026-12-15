@@ -9,10 +9,11 @@ use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::api;
+use crate::dialog::{Yes, confirm};
 use crate::panel::{Links, links};
 use crate::socket::Socket;
 use crate::ui::{Actions, Choose, Ic, Icon, Lead, PageHeader, Pick};
-use crate::util::{ago, chosen_file, confirm, initial, when};
+use crate::util::{ago, chosen_file, initial, when};
 
 #[component]
 #[allow(clippy::needless_pass_by_value)] // component props are owned
@@ -199,13 +200,13 @@ pub fn ChatsPage() -> impl IntoView {
         let delete = move |ev: leptos::ev::MouseEvent| {
             ev.prevent_default();
             ev.stop_propagation();
-            if confirm("Delete this chat? This can't be undone.") {
+            confirm("Delete this chat? This can't be undone.", Yes::Danger("Delete"), move || {
                 spawn_local(async move {
                     if let Err(e) = api::delete_chat(id).await {
                         error.set(Some(e));
                     }
                 });
-            }
+            });
         };
         view! {
             <li>

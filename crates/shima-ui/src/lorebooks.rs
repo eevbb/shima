@@ -14,11 +14,12 @@ use uuid::Uuid;
 
 use crate::api::{self, SaveError, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
+use crate::dialog::{Yes, confirm};
 use crate::panel::links;
 use crate::socket::Socket;
 use crate::tokens::{token_counts, tokens_label};
 use crate::ui::{Actions, Field, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick, SearchList, num};
-use crate::util::{chosen_file, confirm, plural};
+use crate::util::{chosen_file, plural};
 
 #[component]
 pub fn LorebooksPage() -> impl IntoView {
@@ -77,13 +78,13 @@ pub fn LorebooksPage() -> impl IntoView {
                             {list.into_iter().map(|b| {
                                 let id = b.id;
                                 let delete = move |()| {
-                                    if confirm_delete() {
+                                    confirm_delete(move || {
                                         spawn_local(async move {
                                             if let Err(e) = api::delete_lorebook(id).await {
                                                 error.set(Some(e));
                                             }
                                         });
-                                    }
+                                    });
                                 };
                                 view! {
                                     <LorebookRow
@@ -104,9 +105,10 @@ pub fn LorebooksPage() -> impl IntoView {
     }
 }
 
-/// Asks before a lorebook (a card's too) is deleted, for good.
-pub fn confirm_delete() -> bool {
-    confirm("Delete this lorebook? This can't be undone: export it first to keep a copy.")
+/// Asks before a lorebook (a card's too) is deleted, for good; `delete`
+/// runs if the answer is yes.
+pub fn confirm_delete(delete: impl FnOnce() + 'static) {
+    confirm("Delete this lorebook? This can't be reverted.", Yes::Danger("Delete"), delete);
 }
 
 /// A lorebook in a list: its name and description open it; export and
@@ -341,7 +343,7 @@ fn LorebookEditor(
         }),
     });
     let delete_book = move |_| {
-        if confirm_delete() {
+        confirm_delete(move || {
             spawn_local(async move {
                 let deleted = match target {
                     Target::Standalone(id) => api::delete_lorebook(id).await,
@@ -355,7 +357,7 @@ fn LorebookEditor(
                     Err(e) => error.set(Some(e)),
                 }
             });
-        }
+        });
     };
     // A new entry's id: after the largest numeric one, so changes to it
     // can be told apart from changes to the others when merging.
@@ -393,9 +395,9 @@ fn LorebookEditor(
         open_entry.set(Some(new_key));
     };
     let remove = move |key: u32| {
-        if confirm("Delete this entry?") {
+        confirm("Delete this entry?", Yes::Danger("Delete"), move || {
             entries.update(|es| es.retain(|(k, _)| *k != key));
-        }
+        });
     };
 
     let shown = move || {

@@ -198,10 +198,6 @@ pub fn initial(name: &str) -> String {
     name.chars().next().map_or_else(|| "?".into(), |c| c.to_uppercase().collect())
 }
 
-pub fn confirm(message: &str) -> bool {
-    window().confirm_with_message(message).unwrap_or(false)
-}
-
 /// Copy text to the clipboard. Over plain HTTP (a phone on the LAN) the
 /// Clipboard API isn't available, so fall back to a hidden textarea.
 pub fn copy_text(text: &str) -> bool {

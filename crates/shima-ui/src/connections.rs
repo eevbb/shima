@@ -7,14 +7,16 @@ use shima_protocol::connections::{
     AuthHeader, ConnectionInfo, ConnectionInput, HeaderPair, KeyInfo, KeyInput, ModelInfo, ProbeModels,
     ProviderKind, TestResult,
 };
+use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::api;
+use crate::dialog::{Yes, confirm};
 use crate::panel::links;
+use crate::socket::Socket;
 use crate::ui::{
     Actions, Choose, ComboOption, Combobox, Field, FieldLabel, Ic, Icon, Lead, PageHeader, Pick, SecretInput,
 };
-use crate::util::confirm;
 
 #[component]
 pub fn ConnectionsPage() -> impl IntoView {
@@ -23,11 +25,18 @@ pub fn ConnectionsPage() -> impl IntoView {
     let key_list = LocalResource::new(api::list_keys);
     let keys = Memo::new(move |_| key_list.get().and_then(Result::ok).unwrap_or_default());
     let reload = Callback::new(move |()| list.refetch());
+    // The default connection (in Settings), which chats use.
+    let socket = expect_context::<Socket>();
+    let settings = LocalResource::new(move || {
+        socket.version(Resource::Settings);
+        api::settings()
+    });
+    let default = Memo::new(move |_| settings.get().and_then(Result::ok).and_then(|s| s.connection_id));
 
     view! {
         <div class="stack narrow">
         <PageHeader>
-            <h1>"AI connections"</h1>
+            <h1>"Connections"</h1>
             <Actions slot>
                 <a class="button secondary" href=links.to("/keys")>"Manage keys"</a>
                 <a class="button" href=links.to("/connections/new")>"Add connection"</a>
@@ -50,7 +59,11 @@ pub fn ConnectionsPage() -> impl IntoView {
                         Ok(items) => {
                             items
                                 .into_iter()
-                                .map(|c| view! { <ConnectionCard connection=c keys on_deleted=reload /> })
+                                .map(|c| {
+                                    let id = c.id;
+                                    let is_default = Signal::derive(move || default.get() == Some(id));
+                                    view! { <ConnectionCard connection=c keys is_default on_deleted=reload /> }
+                                })
                                 .collect_view()
                                 .into_any()
                         }
@@ -181,14 +194,14 @@ fn Keyring(
             } else {
                 format!("Delete this key? {} will be left without one.", names(&used))
             };
-            if confirm(&question) {
+            confirm(question, Yes::Danger("Delete"), move || {
                 spawn_local(async move {
                     match api::delete_key(id).await {
                         Ok(()) => on_change.run(()),
                         Err(e) => error.set(Some(e)),
                     }
                 });
-            }
+            });
         };
         let used_text = if key.used_by.is_empty() {
             "unused".to_owned()
@@ -313,6 +326,8 @@ fn describe_test(result: &TestResult) -> String {
 fn ConnectionCard(
     connection: ConnectionInfo,
     keys: Memo<Vec<KeyInfo>>,
+    /// Whether it's the one chats use.
+    is_default: Signal<bool>,
     on_deleted: Callback<()>,
 ) -> impl IntoView {
     let links = links();
@@ -342,24 +357,29 @@ fn ConnectionCard(
             test.set(Some(result));
         });
     };
+    let make_default = move |_| {
+        spawn_local(async move {
+            if let Err(e) = api::update_settings(|s| s.connection_id = Some(id)).await {
+                test.set(Some(Err(e)));
+            }
+        });
+    };
     let delete = move |_| {
-        let sure = window()
-            .confirm_with_message("Delete this connection? Its key stays in the keyring.")
-            .unwrap_or(false);
-        if sure {
+        confirm("Delete this connection? Its key stays in the keyring.", Yes::Danger("Delete"), move || {
             spawn_local(async move {
                 match api::delete_connection(id).await {
                     Ok(()) => on_deleted.run(()),
                     Err(e) => test.set(Some(Err(e))),
                 }
             });
-        }
+        });
     };
 
     view! {
         <article class="card">
             <div class="row">
                 <strong class="grow">{connection.name.clone()}</strong>
+                {move || is_default.get().then(|| view! { <span class="tag accent">"default"</span> })}
                 <span class="tag">{connection.provider.label()}</span>
             </div>
             <p class="muted small mono">
@@ -367,11 +387,14 @@ fn ConnectionCard(
                 " · " {url} " · "
                 <span class:error=missing_key>{key_status}</span>
             </p>
-            <div class="row">
+            <div class="row wrap">
                 <button on:click=run_test disabled=testing>
                     {move || if testing.get() { "Testing…" } else { "Test" }}
                 </button>
                 <a class="button secondary" href=links.to(&format!("/connections/{id}"))>"Edit"</a>
+                {move || (!is_default.get()).then(|| view! {
+                    <button class="secondary" on:click=make_default>"Make default"</button>
+                })}
                 <button class="secondary danger" on:click=delete>"Delete"</button>
             </div>
             {move || test.get().map(test_outcome)}
@@ -468,8 +491,9 @@ fn ConnectionForm(
     // Leaving for the keys page loses what isn't saved here: ask first.
     let unchanged = StoredValue::new(input());
     let leave = move |ev: leptos::ev::MouseEvent| {
-        if unchanged.with_value(|u| *u != input()) && !confirm("Leave without saving this connection?") {
+        if unchanged.with_value(|u| *u != input()) {
             ev.prevent_default();
+            confirm("Leave without saving this connection?", Yes::Plain("Leave"), move || links.go("/keys"));
         }
     };
 

@@ -211,7 +211,7 @@ pub fn ReplyWith(
                 {move || from_character().then(|| view! {
                     <button
                         type="button"
-                        class="info warn"
+                        class="info"
                         title="This character has a preset override"
                         aria-label="About the preset override"
                         on:click=move |_| explaining.set(true)

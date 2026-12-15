@@ -20,6 +20,7 @@ use wasm_bindgen::closure::Closure;
 use crate::OpenChatCharacter;
 use crate::api;
 use crate::chats::{Avatar, character_avatar};
+use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
 use crate::lorebooks::{Locked, LockedBook, LoreSwitch, LorebookPicker};
 use crate::markdown::to_html;
@@ -27,7 +28,7 @@ use crate::panel::{Here, SidePanel, close_chat_href, links};
 use crate::reply_with::{ReplyWith, next_reply};
 use crate::socket::{ChatView, Socket};
 use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, PageHeader, Pick};
-use crate::util::{ago, coarse_pointer, confirm, fit_textarea, when};
+use crate::util::{ago, coarse_pointer, fit_textarea, when};
 
 #[component]
 pub fn ChatPage() -> impl IntoView {
@@ -558,9 +559,9 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         if count > 1 && is_last.get_untracked() {
             items.push(
                 MenuItem::new("Delete this swipe", Ic::Trash, move || {
-                    if confirm("Delete the swipe shown? The others stay.") {
+                    confirm("Delete the swipe shown? The others stay.", Yes::Danger("Delete"), move || {
                         ctx.run(ChatCommand::DeleteSwipe { message_id: id, swipe: active });
-                    }
+                    });
                 })
                 .danger(),
             );
@@ -572,9 +573,9 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                 } else {
                     "Delete this message?".to_owned()
                 };
-                if confirm(&question) {
+                confirm(question, Yes::Danger("Delete"), move || {
                     ctx.run(ChatCommand::DeleteMessage { message_id: id });
-                }
+                });
             })
             .danger(),
         );
@@ -830,9 +831,9 @@ fn SwipeList(id: Uuid, ctx: Ctx) -> impl IntoView {
                             </button>
                             <button class="icon" disabled=count == 1
                                 title=if count == 1 { "The only swipe can't be deleted" } else { "Delete this swipe" }
-                                on:click=move |_| if confirm("Delete this swipe?") {
+                                on:click=move |_| confirm("Delete this swipe?", Yes::Danger("Delete"), move || {
                                     ctx.run(ChatCommand::DeleteSwipe { message_id: id, swipe: i });
-                                }>
+                                })>
                                 <Icon icon=Ic::Trash />
                             </button>
                             </span>

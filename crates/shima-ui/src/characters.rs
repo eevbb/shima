@@ -14,12 +14,13 @@ use wasm_bindgen::JsCast;
 use crate::api::{self, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
 use crate::chats::{Avatar, by_activity, character_avatar, chat_list, chats_href, start_chat};
+use crate::dialog::{Yes, confirm};
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker, LorebookRow};
 use crate::panel::{Here, links, with_param};
 use crate::socket::Socket;
 use crate::tokens::token_counts;
 use crate::ui::{Actions, Choose, Field, Ic, Icon, Lead, ListInput, Modal, PageHeader, Pick};
-use crate::util::{ago, chosen_file, confirm, keep_scroll, plural, when};
+use crate::util::{ago, chosen_file, keep_scroll, plural, when};
 
 /// The characters page's address: the search, the character open and its
 /// tab. Kept in the address so coming back (from a chat, or a reload)
@@ -377,15 +378,18 @@ fn CharacterDetailView(
         });
     };
     let delete = move |_| {
-        if !confirm("Delete this character? Chats with it are kept, but can't continue.") {
-            return;
-        }
-        spawn_local(async move {
-            match api::delete_character(id).await {
-                Ok(()) => links.go("/characters"),
-                Err(e) => error.set(Some(e)),
-            }
-        });
+        confirm(
+            "Delete this character? Chats with it are kept, but can't continue.",
+            Yes::Danger("Delete"),
+            move || {
+                spawn_local(async move {
+                    match api::delete_character(id).await {
+                        Ok(()) => links.go("/characters"),
+                        Err(e) => error.set(Some(e)),
+                    }
+                });
+            },
+        );
     };
     let set_linked = move |ids: Vec<Uuid>| {
         spawn_local(async move {
@@ -507,13 +511,13 @@ fn CharacterDetailView(
         links.to(&format!("/characters/{id}/lorebook?back={back}"))
     };
     let remove_lorebook = move |()| {
-        if crate::lorebooks::confirm_delete() {
+        crate::lorebooks::confirm_delete(move || {
             spawn_local(async move {
                 if let Err(api::SaveError::Failed(e)) = api::set_character_lorebook(id, None, None).await {
                     error.set(Some(e));
                 }
             });
-        }
+        });
     };
     let import_lorebook = move |ev: leptos::ev::Event| {
         let Some(file) = chosen_file(&ev) else { return };

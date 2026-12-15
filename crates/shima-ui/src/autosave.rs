@@ -544,7 +544,7 @@ pub fn download_saved() -> impl Fn(leptos::ev::MouseEvent) + Copy + 'static {
                     }
                 }
                 Err(e) => {
-                    let _ = window().alert_with_message(&format!("{e} The file wasn't downloaded."));
+                    crate::dialog::notify(format!("{e} The file wasn't downloaded."));
                 }
             }
         });

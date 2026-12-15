@@ -277,7 +277,6 @@ button.info {
 }
 button.info .ico { width: 16px; height: 16px; }
 button.info:hover { color: var(--accent); }
-button.info.warn { color: var(--warn); }
 
 /* Dialogs */
 .modal-backdrop {
@@ -285,6 +284,10 @@ button.info.warn { color: var(--warn); }
   display: flex; align-items: center; justify-content: center; padding: var(--sp-4);
 }
 .modal.wide { width: min(760px, 100%); }
+/* A question or notice (dialog.rs), in place of the browser's. */
+.modal.dialog { width: min(420px, 100%); display: flex; flex-direction: column; gap: var(--sp-4); }
+.dialog-buttons { display: flex; justify-content: flex-end; gap: var(--sp-2); flex-wrap: wrap; }
+.dialog-buttons button.danger { background: var(--error); color: var(--bg); font-weight: 600; }
 .modal { width: min(520px, 100%); max-height: calc(100dvh - 2 * var(--sp-4)); overflow-y: auto; color: var(--text); font-size: 0.95rem; line-height: 1.5; }
 .info-list { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; }
 
@@ -668,9 +671,8 @@ textarea.edit { resize: vertical; min-height: 5.5em; max-height: calc(var(--app-
 .blocks { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .blocks.nested { gap: var(--sp-1); padding: 0 var(--sp-2) var(--sp-2) calc(var(--sp-2) + var(--control-sm)); }
 .block { border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
-/* Standard blocks (character fields, history, lorebooks...) are tinted with an accent stripe;
-   custom blocks (your own text) are plain with a bold name. */
-.block.standard { background: color-mix(in srgb, var(--accent) 5%, var(--bg)); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+/* Standard blocks (character fields, history, lorebooks...) have their name
+   in a pill; custom blocks (your own text) a bold name. */
 .block.standard > .block-head .block-name { font-weight: 400; }
 .block.custom > .block-head .block-name { font-weight: 600; }
 .block.disabled > .block-head { opacity: 0.5; }

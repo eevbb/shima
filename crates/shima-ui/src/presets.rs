@@ -20,6 +20,7 @@ use crate::api;
 use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
 use crate::block_order::{self, Layout, Row, Slot, is_history};
 use crate::chats::{chat_avatar, chat_list};
+use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
 use crate::panel::links;
 use crate::socket::Socket;
@@ -28,7 +29,7 @@ use crate::ui::{
     Actions, Choose, Field, FieldLabel, Hint, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick,
     Stepper, num, rich,
 };
-use crate::util::{chosen_file, confirm, new_id};
+use crate::util::{chosen_file, new_id};
 
 #[component]
 pub fn PresetsPage() -> impl IntoView {
@@ -112,13 +113,13 @@ pub fn PresetsPage() -> impl IntoView {
                                             }
                                         };
                                         let delete = move |_| {
-                                            if confirm("Delete this preset?") {
+                                            confirm("Delete this preset?", Yes::Danger("Delete"), move || {
                                                 spawn_local(async move {
                                                     if let Err(e) = api::delete_preset(id).await {
                                                         error.set(Some(e));
                                                     }
                                                 });
-                                            }
+                                            });
                                         };
                                         view! {
                                             <li>
@@ -883,9 +884,9 @@ fn BlockRow(id: Uuid) -> impl IntoView {
         })
     };
     let remove = move |_| {
-        if confirm("Remove this block?") {
+        confirm("Remove this block?", Yes::Danger("Remove"), move || {
             ed.edit(|p| p.blocks.retain(|b| b.id != id));
-        }
+        });
     };
     let grab = move |ev: web_sys::PointerEvent| {
         if let Some(el) = row.get_untracked() {

@@ -13,11 +13,12 @@ use crate::Logout;
 use crate::api;
 use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::chats::Avatar;
+use crate::dialog::{Yes, confirm};
 use crate::lorebooks::LorebookPicker;
 use crate::panel::links;
 use crate::socket::{ConnState, Socket};
 use crate::ui::{Actions, Choose, Field, Ic, Icon, Info, Lead, PageHeader, Pick};
-use crate::util::{chosen_file, confirm, new_id};
+use crate::util::{chosen_file, new_id};
 
 /// The settings, loaded once: the page keeps its own copy, saved as it
 /// changes.
@@ -228,7 +229,6 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                 </div>
             </Field>
             </div>
-            <div class="row"><a class="button secondary" href=links.to("/keys")>"Manage keys"</a></div>
         </section>
 
         <section class="card stack">
@@ -370,9 +370,9 @@ fn PersonaEditor(
     let remove_avatar =
         move |_| spawn_local(async move { take_avatar(api::delete_persona_avatar(id).await) });
     let remove = move |_| {
-        if confirm("Delete this persona?") {
+        confirm("Delete this persona?", Yes::Danger("Delete"), move || {
             edit(&|s| s.personas.retain(|p| p.id != id));
-        }
+        });
     };
     let has_avatar = move || persona.with(|p| p.as_ref().is_some_and(|p| p.avatar != 0));
     let username = user.username.clone();
