@@ -26,7 +26,7 @@ pub fn ConnectionsPage() -> impl IntoView {
 
     view! {
         <div class="stack narrow">
-        <PageHeader back="/settings">
+        <PageHeader>
             <h1>"AI connections"</h1>
             <Actions slot>
                 <a class="button secondary" href=links.to("/keys")>"Manage keys"</a>
@@ -131,7 +131,7 @@ pub fn KeysPage() -> impl IntoView {
     });
     view! {
         <div class="stack narrow">
-            <PageHeader back="/connections">
+            <PageHeader>
                 <h1>"Keys"</h1>
                 <Actions slot>
                     <button on:click=move |_| adding.set(true) disabled=adding>"New key"</button>

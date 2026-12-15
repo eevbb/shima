@@ -53,6 +53,7 @@ BASE = f"http://127.0.0.1:{PORT}"
 # Narrower than this, a page opened beside a chat covers it instead (the
 # stylesheet's .side-panel media query).
 ONE_COLUMN = 800
+PHONE_BAR = 600  # narrower: the sidebar is a drawer (style.css)
 USER = {"username": "tester", "password": "correct horse battery"}
 
 DESKTOP = {"viewport": {"width": 1280, "height": 800}}
@@ -246,7 +247,9 @@ LAYOUT_JS = r"""
     if (scroller.scrollWidth > scroller.clientWidth + 1)
       issues.add(`${desc(scroller).split(' ')[0]} scrolls sideways (${scroller.scrollWidth} > ${scroller.clientWidth})`);
   }
-  const hidden = el => el.closest('.drag-ghost, .modal-backdrop, details:not([open]) > :not(summary)');
+  // Not seen: closed, a drag's ghost, or invisible (a phone's closed drawer).
+  const hidden = el => el.closest('.drag-ghost, .modal-backdrop, details:not([open]) > :not(summary)')
+    || getComputedStyle(el).visibility === 'hidden';
   // The part of an element that can be seen: ancestors that clip
   // (an ellipsis, a scroller) cut it down.
   const visible = el => {
@@ -308,7 +311,7 @@ LAYOUT_JS = r"""
 """
 
 # Let the page grow to its full length, for a whole-page screenshot.
-UNCLIP_CSS = ".app{position:static!important;height:auto!important} .page{overflow:visible!important;flex:none!important}"
+UNCLIP_CSS = ".app{position:static!important;height:auto!important;min-height:100vh} .page{overflow:visible!important;flex:none!important}"
 
 
 class Session:
@@ -1511,8 +1514,8 @@ def check_side_panel(s, ids):
     f.check(w, panel.count() == 0 and kept(), "browser back steps back through the panel, then closes it")
     f.check(w, same_scroll(), "and the chat is where it was")
 
-    # The top bar's Settings opens beside the chat; its links stay there.
-    page.locator(".topbar a", has_text="Settings").click()
+    # The sidebar's Settings opens beside the chat; its links stay there.
+    pick_section(page, "Settings")
     page.wait_for_url(f"**{chat}/settings", timeout=5000)
     panel.locator("a", has_text="Edit connections").click()
     page.wait_for_url(f"**{chat}/connections", timeout=5000)
@@ -1556,12 +1559,12 @@ def check_side_panel(s, ids):
         s.goto(f"{chat}/settings")
         f.check(w, abs(panel.bounding_box()["width"] - after) <= 2, "and remembered")
         page.evaluate("() => localStorage.removeItem('shima.panel-width')")
-    # Every tab of the top bar opens beside the chat; Chats shows this
+    # Every section opens beside the chat; Chats shows this
     # character's.
     if phone:
         panel.locator("a.panel-close").click()
         page.wait_for_url(f"**{chat}", timeout=5000)
-    page.locator(".topbar a", has_text="Chats").click()
+    pick_section(page, "Chats")
     page.wait_for_url(f"**{chat}/chats?character={ids['aki']}", timeout=5000)
     panel.locator(".list-item").first.wait_for()
     f.check(w, page.locator(".chat .messages").count() == 1, "Chats opens beside the chat, filtered to its character")
@@ -1575,7 +1578,7 @@ def check_side_panel(s, ids):
     if phone:
         panel.locator("a.panel-close").click()
         page.wait_for_url(f"**{chat}", timeout=5000)
-    page.locator(".topbar a", has_text="Characters").click()
+    pick_section(page, "Characters")
     page.wait_for_url(f"**{chat}/characters", timeout=5000)
     panel.locator(".grid .tile").first.wait_for()
     f.check(w, page.locator(".chat .messages").count() == 1, "and Characters")
@@ -1723,6 +1726,78 @@ def check_character_browsing(s, ids):
                 "arrow keys move through the characters")
     s.layout("browsing")
     s.no_errors("browsing")
+
+
+def pick_section(page, label):
+    """Pick a section in the sidebar; on a phone, from its drawer."""
+    if page.viewport_size["width"] <= PHONE_BAR:
+        page.locator(".phone-bar button[aria-label=Sections]").click()
+    page.locator(f".sidebar a[title='{label}']").click()
+
+
+def check_sidebar(s, ids):
+    print(f"- {s.name} sidebar")
+    page, f, w = s.page, s.failures, s.where("sidebar")
+    phone = page.viewport_size["width"] <= PHONE_BAR
+    s.goto("/")
+    side = page.locator("nav.sidebar")
+    labels = [a.get_attribute("title") for a in side.locator("a[title]").all()]
+    f.check(w, labels == ["Chats", "Characters", "Personas", "Lorebooks", "Connections", "Presets", "Settings"],
+            f"every section is listed, in order ({labels})")
+    marked = lambda: side.locator("a[aria-current=page]").get_attribute("title")
+    paths = {"Characters": "/characters", "Personas": "/personas", "Lorebooks": "/lorebooks",
+             "Connections": "/connections", "Presets": "/presets", "Settings": "/settings", "Chats": "/"}
+    for label, path in paths.items():
+        pick_section(page, label)
+        page.wait_for_url(f"**{path}", timeout=5000)
+        page.locator(".page-head").first.wait_for()
+        f.check(w, marked() == label, f"{label} opens its page and is marked")
+        if phone:
+            page.wait_for_timeout(250)
+            f.check(w, not side.is_visible() or side.bounding_box()["x"] + side.bounding_box()["width"] <= 1,
+                    f"picking {label} closes the drawer")
+    # Back: a section's own page has none, unless it's part of another.
+    for path in ["/connections", "/personas", "/presets"]:
+        s.goto(path)
+        f.check(w, page.locator(".page-head a[title=Back]").count() == 0, f"{path} has no Back")
+    s.goto("/keys")
+    f.check(w, page.locator(".page-head a[title=Back]").get_attribute("href") == "/connections" and marked() == "Connections",
+            "Keys goes back to Connections, which is marked")
+    s.goto(f"/presets/{ids['preset']}")
+    f.check(w, page.locator(".page-head a[title=Back]").get_attribute("href") == "/presets", "a preset goes back to Presets")
+
+    if phone:
+        f.check(w, page.locator(".phone-title").inner_text() == "Presets", "the phone bar names the section")
+        page.locator(".phone-bar button[aria-label=Sections]").click()
+        page.wait_for_timeout(250)
+        f.check(w, side.bounding_box()["x"] >= -1, "the menu opens the drawer")
+        s.shot("sidebar-drawer", whole=False)
+        page.mouse.click(380, 400)  # the backdrop, right of the drawer
+        page.wait_for_timeout(250)
+        f.check(w, not side.is_visible(), "the backdrop closes it")
+        page.locator(".phone-bar button[aria-label=Sections]").click()
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(250)
+        f.check(w, not side.is_visible(), "and so does Esc")
+        return
+
+    wide = side.bounding_box()["width"]
+    page.locator(".sidebar-toggle").click()
+    page.wait_for_timeout(100)
+    narrow = side.bounding_box()["width"]
+    f.check(w, narrow < 70 < wide and side.locator(".label").first.is_hidden(), f"collapsing leaves icons ({wide} → {narrow})")
+    s.shot("sidebar-collapsed", whole=False)
+    s.goto(f"/chat/{ids['chat']}")
+    f.check(w, side.bounding_box()["width"] < 70, "and is remembered")
+    page.locator(".sidebar-toggle").click()
+    f.check(w, page.evaluate("() => localStorage.getItem('shima.sidebar-collapsed')") == "0", "expanding is remembered too")
+    f.check(w, marked() == "Chats", "a chat alone marks Chats")
+    page.evaluate("() => document.querySelector('.messages').dataset.mark = 'kept'")
+    pick_section(page, "Presets")
+    page.wait_for_url(f"**/chat/{ids['chat']}/presets", timeout=5000)
+    f.check(w, page.evaluate("() => document.querySelector('.messages')?.dataset.mark === 'kept'") and marked() == "Presets",
+            "with a chat open, a section opens beside it and is marked")
+    s.shot("sidebar-chat-panel", whole=False)
 
 
 def send_menu(page, item):
@@ -2331,7 +2406,7 @@ CHECKS = [
     check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
-    check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout,
+    check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

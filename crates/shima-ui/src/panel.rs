@@ -13,15 +13,11 @@ use leptos_router::components::Outlet;
 use leptos_router::hooks::{use_location, use_navigate};
 use wasm_bindgen::JsCast;
 
-/// The pages that open in a chat's panel (and their sub-pages), at the
-/// same path there. The chats list (`/`) is at `/chats` in a panel.
-const PAGES: [&str; 7] =
-    ["/characters", "/presets", "/lorebooks", "/settings", "/personas", "/connections", "/keys"];
-
+/// Whether `path` is a page that opens in a chat's panel (or a sub-page of
+/// one), at the same path there: any section but the chats list, which is
+/// at `/chats` in a panel (nav.rs).
 fn is_page(path: &str) -> bool {
-    PAGES.iter().any(|p| {
-        path.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
-    })
+    crate::nav::is_panel_page(path)
 }
 
 /// Where the page at `path` (with its query) goes in a chat's panel, if it
@@ -37,11 +33,20 @@ fn panel_path(path: &str) -> Option<String> {
 /// The page a panel at `rest` (its path after `/chat/<id>`) shows, at its
 /// own address; the chats list for the chat's own tools (Lore, Prompt) and
 /// for no panel.
-fn page_path(rest: &str) -> String {
+pub fn page_path(rest: &str) -> String {
     match rest.strip_prefix("/chats") {
         Some(q) if q.is_empty() || q.starts_with('?') => format!("/{q}"),
         _ if is_page(rest) => rest.to_owned(),
         _ => "/".to_owned(),
+    }
+}
+
+/// The page shown at `here` (a path with its query), at its own address:
+/// the chat's panel's (the chats list for a chat alone), or the page itself.
+pub fn page_shown(here: &str) -> String {
+    match chat_base(here) {
+        Some(base) => page_path(&here[base.len()..]),
+        None => here.to_owned(),
     }
 }
 

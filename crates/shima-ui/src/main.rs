@@ -13,6 +13,7 @@ mod highlight;
 mod inspector;
 mod lorebooks;
 mod markdown;
+mod nav;
 mod panel;
 mod presets;
 mod reply_with;
@@ -24,14 +25,12 @@ mod util;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::components::{A, ParentRoute, Route, Router, Routes};
-use leptos_router::hooks::use_location;
+use leptos_router::components::{ParentRoute, Route, Router, Routes};
 use leptos_router::{MatchNestedRoutes, path};
 use shima_protocol::UserInfo;
 use shima_protocol::auth::Credentials;
 
-use crate::socket::{ConnState, Socket};
-use crate::ui::{Ic, Icon};
+use crate::socket::Socket;
 
 fn main() {
     console_error_panic_hook::set_once();
@@ -182,19 +181,9 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
         });
     })));
 
-    let live_dot = move || match socket.state.get() {
-        ConnState::Connected(_) => {
-            view! { <span class="dot ok" title="Live connection to the server"></span> }
-        }
-        ConnState::Connecting => view! { <span class="dot" title="Connecting…"></span> },
-        ConnState::Disconnected { .. } => {
-            view! { <span class="dot bad" title="Disconnected, reconnecting…"></span> }
-        }
-    };
-
     view! {
         <Router>
-            <TopBar live_dot />
+            <nav::Shell>
             <div class="page">
                 <Routes fallback=|| view! { <p class="muted center">"Nothing here."</p> }>
                     <Route path=path!("/") view=chats::ChatsPage />
@@ -209,6 +198,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
                     <PageRoutes />
                 </Routes>
             </div>
+            </nav::Shell>
         </Router>
     }
 }
@@ -235,36 +225,7 @@ fn PageRoutes() -> impl MatchNestedRoutes + Clone {
     .into_inner()
 }
 
-/// The character of the chat open, if any: the top bar's Chats shows its
+/// The character of the chat open, if any: the sidebar's Chats shows its
 /// chats.
 #[derive(Clone, Copy)]
 pub struct OpenChatCharacter(pub RwSignal<Option<uuid::Uuid>>);
-
-/// The app's tabs. While a chat is open they all open in its panel.
-#[component]
-fn TopBar(live_dot: impl IntoView + 'static) -> impl IntoView {
-    let location = use_location();
-    let base = Memo::new(move |_| location.pathname.with(|p| panel::chat_base(p).map(str::to_owned)));
-    let character = expect_context::<OpenChatCharacter>().0;
-    let beside = move |page: &'static str| move || format!("{}{page}", base.get().unwrap_or_default());
-    let chats = move || match base.get() {
-        Some(base) => match character.get() {
-            Some(c) => format!("{base}/chats?character={c}"),
-            None => format!("{base}/chats"),
-        },
-        None => "/".to_owned(),
-    };
-    view! {
-        <header class="topbar">
-            <a class="brand" href="/">"shima"</a>
-            <nav class="nav">
-                <A href=chats exact=true><Icon icon=Ic::Chats /><span>"Chats"</span></A>
-                <A href=beside("/characters")><Icon icon=Ic::Characters /><span>"Characters"</span></A>
-                <A href=beside("/presets")><Icon icon=Ic::Presets /><span>"Presets"</span></A>
-                <A href=beside("/lorebooks")><Icon icon=Ic::Lorebooks /><span>"Lorebooks"</span></A>
-                <A href=beside("/settings")><Icon icon=Ic::Settings /><span>"Settings"</span></A>
-            </nav>
-            {live_dot}
-        </header>
-    }
-}

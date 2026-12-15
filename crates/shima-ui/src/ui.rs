@@ -54,6 +54,10 @@ pub enum Ic {
     Send,
     /// Add a message above this one.
     InsertAbove,
+    /// Opens the list of sections (on a phone).
+    Menu,
+    /// Collapses or expands the sidebar.
+    Sidebar,
     /// A new swipe.
     Regenerate,
     Swipes,
@@ -97,6 +101,8 @@ impl Ic {
             Ic::Post => "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM12 7v6M9 10h6",
             Ic::Send => "M22 2L11 13M22 2l-7 20-4-9-9-4z",
             Ic::InsertAbove => "M12 3v7M8.5 6.5h7M4 14h16M4 19h16",
+            Ic::Menu => "M4 6h16M4 12h16M4 18h16",
+            Ic::Sidebar => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 3v18",
             // Two arrows chasing round a circle.
             // A stack of cards.
             Ic::Swipes => {
@@ -142,18 +148,23 @@ pub struct Actions {
     children: ChildrenFn,
 }
 
-/// The top row of a page: an optional back link, the title (or anything in
+/// The top row of a page: a back link, the title (or anything in
 /// its place), and `<Actions slot>` on the right. In a chat's side panel it
 /// ends with a button closing the panel.
 #[component]
 pub fn PageHeader(
-    /// Where Back goes; it may change while the page is open.
+    /// Where Back goes; it may change while the page is open. By default,
+    /// a section's own page goes to the section it's part of (nav.rs).
     #[prop(optional, into)]
     back: Option<Signal<String>>,
     #[prop(optional)] actions: Option<Actions>,
     children: Children,
 ) -> impl IntoView {
     let links = crate::panel::links();
+    let back = back.or_else(|| {
+        let page = crate::panel::page_shown(&untrack(|| crate::panel::Here::new().get()));
+        crate::nav::back_of(&page).map(|p| Signal::derive(move || p.to_owned()))
+    });
     view! {
         <header class="page-head">
             {back.map(|href| view! { <a class="icon" href=move || links.to(&href.get()) title="Back"><Icon icon=Ic::Back /></a> })}

@@ -290,7 +290,7 @@ fn PersonasForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
     let many = move || form.with(|s| s.personas.len() > 5);
 
     view! {
-        <PageHeader back="/settings">
+        <PageHeader>
             <h1 class="row tight">"Personas" <Info title="Personas" text=INFO_PERSONAS /></h1>
             <Actions slot>
                 <AutosaveBar auto />
