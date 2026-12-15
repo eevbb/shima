@@ -505,13 +505,21 @@ fn CharacterDetailView(
         links.to(&format!("/characters/{id}/lorebook?back={back}"))
     };
     let remove_lorebook = move |()| {
-        if confirm("Delete this card's lorebook? Its entries will be lost.") {
+        if crate::lorebooks::confirm_delete() {
             spawn_local(async move {
                 if let Err(api::SaveError::Failed(e)) = api::set_character_lorebook(id, None, None).await {
                     error.set(Some(e));
                 }
             });
         }
+    };
+    let import_lorebook = move |ev: leptos::ev::Event| {
+        let Some(file) = chosen_file(&ev) else { return };
+        spawn_local(async move {
+            if let Err(e) = api::import_character_lorebook(id, &file).await {
+                error.set(Some(format!("Couldn't import {}: {e}", file.name())));
+            }
+        });
     };
     let card_tab = move || {
         view! {
@@ -533,8 +541,12 @@ fn CharacterDetailView(
                         </ul>
                     }.into_any(),
                     None => view! {
-                        <div class="row">
+                        <div class="row wrap">
                             <span class="muted grow">"This card has no lorebook."</span>
+                            <label class="button secondary small" title="Import a lorebook file into the card: CCv3, a character book, or SillyTavern World Info">
+                                "Import"
+                                <input type="file" accept=".json,application/json" hidden on:change=import_lorebook />
+                            </label>
                             <a class="button secondary small" href=lorebook_href>"Create one"</a>
                         </div>
                     }.into_any(),

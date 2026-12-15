@@ -355,19 +355,26 @@ button.info.warn { color: var(--warn); }
 /* Character grid: each character is its picture, with its name over the
    bottom of it. */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: var(--sp-3); }
-.tile { position: relative; display: block; container-type: inline-size; color: var(--text); }
-.tile .avatar { --avatar: 100cqi; display: flex; }
+/* A tile's picture is as wide as the tile: sized by percentages, not
+   container units, which browsers don't always recompute when the tile
+   resizes (pictures stayed the wrong size until hovered). */
+.tile {
+  --tile-round: calc(var(--avatar-round) * 100%) / calc(var(--avatar-round) * var(--avatar-ratio) * 100%);
+  position: relative; display: block; color: var(--text); border-radius: var(--tile-round); overflow: hidden;
+}
+.tile .avatar {
+  display: flex; width: 100%; height: auto; aspect-ratio: var(--avatar-ratio); border-radius: var(--tile-round);
+}
+.tile .avatar.placeholder { font-size: 3rem; }
 .tile:hover .avatar { border-color: var(--accent); }
 .tile:hover { text-decoration: none; }
 .tile-name {
   position: absolute; left: 1px; right: 1px; bottom: 1px; padding: var(--sp-4) var(--sp-2) var(--sp-2);
-  border-radius: 0 0 calc(100cqi * var(--avatar-round)) calc(100cqi * var(--avatar-round));
   background: linear-gradient(transparent, rgb(0 0 0 / 0.75)); color: #fff;
   font-weight: 600; text-align: center; text-shadow: 0 1px 2px rgb(0 0 0 / 0.6);
 }
 .character-head { flex-direction: row; align-items: flex-start; gap: var(--sp-4); }
-.tile:focus-visible { outline: none; }
-.tile:focus-visible .avatar { box-shadow: 0 0 0 3px var(--accent); }
+.tile:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 /* A character opened from the list takes its place (the list stays, hidden). */
 .characters.selected > .page-head, .characters.selected .characters-list { display: none; }
 .avatar-upload { cursor: pointer; }

@@ -1405,6 +1405,16 @@ def check_character_browsing(s, ids):
     s.goto("/characters")
     search = page.locator(".characters input.search")
     hub = page.locator(".characters-hub")
+    # Each picture fills its tile, from the start (not only once hovered).
+    def tiles_fit(when):
+        page.mouse.move(0, 0)
+        page.wait_for_timeout(100)
+        off = page.evaluate("""() => [...document.querySelectorAll('.grid .tile')].map(t =>
+            Math.abs(t.querySelector('.avatar').getBoundingClientRect().width - t.getBoundingClientRect().width))
+            .filter(d => d > 1)""")
+        f.check(w, not off, f"pictures fill their tiles {when} ({off})")
+    page.locator(".grid .tile").first.wait_for()
+    tiles_fit("when the list opens")
     page.locator("body").click(position={"x": 5, "y": 300})
     page.keyboard.press("/")
     f.check(w, search.evaluate("e => e === document.activeElement"), "“/” goes to the search")
@@ -1443,6 +1453,7 @@ def check_character_browsing(s, ids):
     hub.locator(".page-head a[title=Back]").click()
     search.wait_for()
     f.check(w, search.input_value() == "ak", "back returns to the list, searched as it was")
+    tiles_fit("coming back to the list")
     search.fill("bran")
     page.wait_for_function("new URLSearchParams(location.search).get('q') === 'bran'", timeout=5000)
     page.locator(".grid .tile").first.click()
@@ -1627,10 +1638,16 @@ def check_autosave(s, ids):
     area.fill(f"Write vividly. {mark}")
     go(page, f"/chat/{ids['chat']}")  # at once, before the save's wait is over
     page.wait_for_selector(".composer textarea")
-    page.locator(".composer textarea").fill("Hello")
+    said = f"Hello from the {s.name} autosave check"
+    page.locator(".composer textarea").fill(said)
     page.locator(".composer button[type=submit]").click()
     page.wait_for_selector(".composer button.danger", timeout=8000)
-    f.check(w, mark in mock_last(), "a reply sent right after an edit is written from the edit")
+    # The reply shows as started before its request reaches the provider.
+    deadline = time.time() + 8
+    while said not in mock_last() and time.time() < deadline:
+        time.sleep(0.1)
+    sent = mock_last()
+    f.check(w, said in sent and mark in sent, "a reply sent right after an edit is written from the edit")
     page.locator(".composer button.danger").click()
     page.wait_for_selector(".composer button[type=submit]", timeout=8000)
 
@@ -1762,6 +1779,18 @@ def check_character_page(s, ids):
     exported = s.context.request.get(f"/api/characters/{ids['aki']}/lorebook/export")
     f.check(w, exported.ok and "nine tails" in exported.text() and "Aki" in (exported.headers.get("content-disposition") or ""),
             "it exports as a lorebook file")
+    # Export, delete, import: the same book.
+    before = s.context.request.get(f"/api/characters/{ids['aki']}/lorebook").json()
+    asked = []
+    page.once("dialog", lambda d: (asked.append(d.message), d.accept()))
+    book.locator("button[title=Delete]").click()
+    page.locator(".card-lorebook", has_text="no lorebook").wait_for()
+    f.check(w, asked and "can't be undone" in asked[0], f"deleting it says it's for good ({asked})")
+    page.locator(".card-lorebook label", has_text="Import").locator("input[type=file]").set_input_files(
+        files=[{"name": "aki.lorebook.json", "mimeType": "application/json", "buffer": exported.body()}])
+    book.wait_for()
+    after = s.context.request.get(f"/api/characters/{ids['aki']}/lorebook").json()
+    f.check(w, after == before, "imported back, it's the same lorebook")
     book.locator("a.grow").click()
     page.wait_for_selector(".lorebook-editor")
     f.check(w, page.locator(".lorebook-editor input.title-input").get_attribute("placeholder") == "Aki's card lorebook",

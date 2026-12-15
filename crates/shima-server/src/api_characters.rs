@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
-use shima_core::lorebook::Lorebook;
+use shima_core::lorebook::{Lorebook, parse_lorebook_file};
 use shima_protocol::characters::{
     CharacterDefaults, CharacterDetail, CharacterFields, CharacterSummary, ExportFormat, card_lorebook_name,
 };
@@ -37,6 +37,10 @@ pub fn routes() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(crate::api_lorebooks::MAX_BOOK_BYTES)),
         )
         .route("/{id}/lorebook/export", get(export_lorebook))
+        .route(
+            "/{id}/lorebook/import",
+            post(import_lorebook).layer(DefaultBodyLimit::max(crate::api_lorebooks::MAX_BOOK_BYTES)),
+        )
         .route("/{id}/lorebooks", put(set_linked_lorebooks))
         .route("/{id}/defaults", put(set_defaults))
 }
@@ -59,6 +63,22 @@ async fn export_lorebook(
     let book = state.characters.lorebook(id).await?.ok_or(CharacterError::NotFound)?;
     let name = state.characters.name(id).await.unwrap_or_default();
     crate::api_lorebooks::download(&book, &card_lorebook_name(&name, book.name.as_deref()))
+}
+
+/// A lorebook file (as [`parse_lorebook_file`] reads) as the embedded
+/// lorebook, replacing any. What [`export_lorebook`] writes comes back as
+/// it was.
+async fn import_lorebook(
+    AuthUser(_): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let book = parse_lorebook_file(&body).map_err(|e| ApiErr::bad_request(format!("not a lorebook: {e}")))?;
+    let _edit = state.edits.lock().await;
+    state.characters.set_lorebook(id, Some(book)).await?;
+    state.notify(Resource::Characters);
+    Ok(versioned(&state.characters.lorebook(id).await?))
 }
 
 /// Replace the embedded lorebook; `null` removes it.

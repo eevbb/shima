@@ -79,7 +79,7 @@ pub fn LorebooksPage() -> impl IntoView {
                             {list.into_iter().map(|b| {
                                 let id = b.id;
                                 let delete = move |()| {
-                                    if confirm("Delete this lorebook?") {
+                                    if confirm_delete() {
                                         spawn_local(async move {
                                             if let Err(e) = api::delete_lorebook(id).await {
                                                 error.set(Some(e));
@@ -104,6 +104,11 @@ pub fn LorebooksPage() -> impl IntoView {
             </Transition>
         </div>
     }
+}
+
+/// Asks before a lorebook (a card's too) is deleted, for good.
+pub fn confirm_delete() -> bool {
+    confirm("Delete this lorebook? This can't be undone: export it first to keep a copy.")
 }
 
 /// A lorebook in a list: its name and description open it; export and
@@ -346,7 +351,7 @@ fn LorebookEditor(
     });
     let remove_embedded = move |_| {
         let Target::Character(id) = target else { return };
-        if confirm("Remove this character's lorebook? Its entries will be lost.") {
+        if confirm_delete() {
             spawn_local(async move {
                 match api::set_character_lorebook(id, None, None).await {
                     Ok(_) => links.go(&back.get_value()),
@@ -500,7 +505,7 @@ fn LorebookEditor(
             {move || (count() == 0).then(|| view! { <p class="muted center">"No entries yet."</p> })}
             {is_character.then(|| view! {
                 <div class="row">
-                    <button class="danger secondary" on:click=remove_embedded>"Remove this lorebook from the card"</button>
+                    <button class="danger secondary" on:click=remove_embedded>"Delete this lorebook"</button>
                 </div>
             })}
         </div>

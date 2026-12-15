@@ -172,6 +172,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_written_file_reads_back_the_same() {
+        for file in ["willowmere", "old-magic"] {
+            let path =
+                format!("{}/../../examples/lorebooks/{file}.lorebook.json", env!("CARGO_MANIFEST_DIR"));
+            let mut book = parse_lorebook_file(&std::fs::read(path).unwrap()).unwrap();
+            book.give_entries_ids();
+            let again = parse_lorebook_file(&to_lorebook_file(&book)).unwrap();
+            assert_eq!(again, book, "{file}");
+        }
+    }
+
+    #[test]
     fn entries_get_unique_ids() {
         let entry = |id: Option<Value>| LorebookEntry { id, ..LorebookEntry::default() };
         let mut book = Lorebook {

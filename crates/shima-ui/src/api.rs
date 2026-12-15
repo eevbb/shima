@@ -384,6 +384,11 @@ pub async fn import_lorebook(file: &web_sys::File) -> Result<LorebookSummary, St
     post_blob(&url, file, "application/json").await
 }
 
+/// A lorebook file as a character's embedded lorebook.
+pub async fn import_character_lorebook(id: Uuid, file: &web_sys::File) -> Result<Option<Lorebook>, String> {
+    post_blob(&format!("/api/characters/{id}/lorebook/import"), file, "application/json").await
+}
+
 pub async fn update_lorebook(
     id: Uuid,
     book: &Lorebook,
