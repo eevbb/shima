@@ -434,7 +434,7 @@ def check_chat_scroll(s, ids):
     f.check(w, scroller.evaluate(gap) <= 4, f"a chat opens at the bottom ({scroller.evaluate(gap)}px left)")
     # Also when opened from the list, inside the app.
     s.goto("/")
-    page.locator("a[href='/chat/%s']" % ids["chat"]).first.click()
+    page.locator("a[href^='/chat/%s']" % ids["chat"]).first.click()
     page.wait_for_selector("article.msg")
     page.wait_for_timeout(800)
     f.check(w, scroller.evaluate(gap) <= 4, f"and when opened from the chat list ({scroller.evaluate(gap)}px left)")
@@ -1315,6 +1315,38 @@ def check_side_panel(s, ids):
         s.goto(f"{chat}/settings")
         f.check(w, abs(panel.bounding_box()["width"] - after) <= 2, "and remembered")
         page.evaluate("() => localStorage.removeItem('shima.panel-width')")
+    # Every tab of the top bar opens beside the chat; Chats shows this
+    # character's.
+    if phone:
+        panel.locator("a.panel-close").click()
+        page.wait_for_url(f"**{chat}", timeout=5000)
+    page.locator(".topbar a", has_text="Chats").click()
+    page.wait_for_url(f"**{chat}/chats?character={ids['aki']}", timeout=5000)
+    panel.locator(".list-item").first.wait_for()
+    f.check(w, page.locator(".chat .messages").count() == 1, "Chats opens beside the chat, filtered to its character")
+    if phone:
+        panel.locator("a.panel-close").click()
+        page.wait_for_url(f"**{chat}", timeout=5000)
+    page.locator(".topbar a", has_text="Characters").click()
+    page.wait_for_url(f"**{chat}/characters", timeout=5000)
+    panel.locator(".grid .tile").first.wait_for()
+    f.check(w, page.locator(".chat .messages").count() == 1, "and Characters")
+    # Closing the chat: its panel becomes the page; with none, the chats list.
+    if phone:
+        panel.locator("a.panel-close").click()
+        page.wait_for_url(f"**{chat}", timeout=5000)
+        s.goto(f"{chat}/settings")
+        panel.locator(".page-head").wait_for()
+        page.evaluate("() => document.querySelector('.chat-head a.chat-close').click()")
+    else:
+        page.locator(".chat-head a.chat-close").click()
+    page.wait_for_function("location.pathname === (window.innerWidth <= 600 ? '/settings' : '/characters')", timeout=5000)
+    page.wait_for_selector(".page-head")
+    f.check(w, page.locator(".chat-head").count() == 0, "closing the chat leaves its panel's page as the page")
+    s.goto(chat)
+    page.locator(".chat-head a.chat-close").click()
+    page.wait_for_function("location.pathname === '/'", timeout=5000)
+    f.check(w, True, "with no panel, closing goes to the chats list")
     s.layout("side panel")
     s.no_errors("side panel")
 
@@ -1340,31 +1372,31 @@ def check_character_browsing(s, ids):
     page.wait_for_function(f"new URLSearchParams(location.search).get('c') === '{ids['aki']}'", timeout=5000)
     hub.locator(".character-head").wait_for()
     f.check(w, "Aki" in hub.locator("h1").inner_text(), "Enter opens the character")
-    if phone:
-        f.check(w, not page.locator(".characters-list").is_visible() and not search.is_visible(), "on a phone it takes the list's place")
-    else:
-        lb, hb = page.locator(".characters-list").bounding_box(), hub.bounding_box()
-        f.check(w, lb and hb and lb["x"] + lb["width"] <= hb["x"], "on a wide screen it opens beside the list")
-        f.check(w, page.locator(".tile[aria-current=true]").count() == 1, "the open one is marked in the list")
+    f.check(w, not page.locator(".characters-list").is_visible() and not search.is_visible(), "it takes the list's place")
     s.shot("characters-open", whole=False)
 
     # Resume the latest chat, come back: the search and the character are kept.
     latest = max((c for c in api.get("/api/chats").json() if c.get("character_id") == ids["aki"]), key=lambda c: c["updated_at"])
     f.check(w, hub.locator(".list-item").first.inner_text().startswith(latest["title"]), "its chats come first, the latest at the top")
     hub.locator(".character-head a", has_text="Resume").click()
-    page.wait_for_url(f"**/chat/{latest['id']}", timeout=5000)
+    page.wait_for_url(f"**/chat/{latest['id']}**", timeout=5000)
     page.wait_for_selector(".chat-head")
-    page.go_back()
+    if phone:  # the chat on its own: a panel would cover it
+        f.check(w, page.locator(".side-panel.open").count() == 0, "on a phone a chat opens on its own")
+        page.go_back()
+    else:
+        f.check(w, page.locator(".side-panel.open .character-hub h1", has_text="Aki").count() == 1,
+                "the page a chat was opened from stays beside it")
+        page.locator(".chat-head a.chat-close").click()
     hub.locator(".character-head").wait_for()
     f.check(w, search.input_value() == "ak" and "Aki" in hub.locator("h1").inner_text(),
-            "Resume opens its latest chat; back returns to the same search and character")
+            "closing the chat (back, on a phone) returns to the same search and character")
 
     # Another character: the tab open stays open.
     hub.locator(".tabs .tab", has_text="Card").click()
-    if phone:
-        hub.locator(".page-head a[title=Back]").click()
-        search.wait_for()
-        f.check(w, search.input_value() == "ak", "back on a phone returns to the list, searched as it was")
+    hub.locator(".page-head a[title=Back]").click()
+    search.wait_for()
+    f.check(w, search.input_value() == "ak", "back returns to the list, searched as it was")
     search.fill("bran")
     page.wait_for_function("new URLSearchParams(location.search).get('q') === 'bran'", timeout=5000)
     page.locator(".grid .tile").first.click()
@@ -1373,6 +1405,7 @@ def check_character_browsing(s, ids):
     f.check(w, hub.locator(".tab.active").inner_text().strip() == "Card", "the next character opens on the same tab")
 
     if not phone:
+        hub.locator(".page-head a[title=Back]").click()
         search.fill("")
         page.wait_for_function("!new URLSearchParams(location.search).get('q')", timeout=5000)
         page.locator(".grid .tile").first.focus()
@@ -1629,10 +1662,17 @@ def check_library(s, ids):
     page.locator("ul.list.card .list-item").first.click()
     page.wait_for_selector(".chat-head")
     shapes_ok("the chat page")
-    page.locator(".chat-head a[title=Chats]").click()
-    page.wait_for_function(f"location.pathname === '/' && location.search === '?character={brannoch}'", timeout=5000)
-    page.wait_for_selector("ul.list.card .list-item")
-    f.check(w, page.locator("ul.list.card .list-item").count() == 1, "back from a chat opens the chats filtered to its character")
+    phone = page.viewport_size["width"] <= 600
+    if not phone:
+        f.check(w, page.locator(".side-panel.open ul.list.card .list-item").count() == 1,
+                "the filtered chats list stays beside the chat opened from it")
+    page.locator(".chat-head a.chat-close").click()
+    if phone:
+        page.wait_for_function("location.pathname === '/' && location.search === ''", timeout=5000)
+    else:
+        page.wait_for_function(f"location.pathname === '/' && location.search === '?character={brannoch}'", timeout=5000)
+        page.wait_for_selector("ul.list.card .list-item")
+        f.check(w, page.locator("ul.list.card .list-item").count() == 1, "closing the chat brings its panel back as the page")
     s.shot("chats-filtered", whole=False)
     api.delete(f"/api/chats/{chat['id']}")
     s.no_errors("library")
@@ -1668,6 +1708,16 @@ def check_character_page(s, ids):
     f.check(w, s.context.request.get(f"/api/characters/{ids['aki']}").json().get("persona_id") is None, "and it can be cleared")
     # The first message and the alternates are one list, in order.
     page.locator(".tabs .tab", has_text="Card").click()
+    # Empty text boxes are one line tall until something is typed.
+    example = page.locator("label", has=page.locator(".field-label", has_text="Example dialogue")).locator("textarea")
+    empty_h = example.evaluate("e => e.offsetHeight")
+    example.focus()
+    f.check(w, example.evaluate("e => e.offsetHeight") == empty_h and empty_h <= 44, f"an empty text box is one line ({empty_h}px), even focused")
+    example.type("x")
+    typed_h = example.evaluate("e => e.offsetHeight")
+    f.check(w, typed_h > empty_h * 2, f"and opens up once typed in ({empty_h} -> {typed_h}px)")
+    example.fill("")
+    f.check(w, page.get_by_text("New chats open with the first").count() == 0, "no greetings explanation")
     f.check(w, page.locator(".field-label", has_text="First message").count() == 0, "no separate first message field")
     rows = page.locator("[role=group][aria-label=Greetings] .row.top")
     first = rows.nth(0).locator("textarea").input_value()

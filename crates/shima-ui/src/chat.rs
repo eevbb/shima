@@ -3,8 +3,7 @@
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::NavigateOptions;
-use leptos_router::hooks::{use_location, use_navigate, use_params_map};
+use leptos_router::hooks::{use_location, use_params_map};
 use shima_protocol::UserInfo;
 use std::collections::HashMap;
 
@@ -18,12 +17,13 @@ use uuid::Uuid;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
+use crate::OpenChatCharacter;
 use crate::api;
-use crate::chats::{Avatar, character_avatar, chats_href};
+use crate::chats::{Avatar, character_avatar};
 use crate::inspector::PromptInspector;
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker};
 use crate::markdown::to_html;
-use crate::panel::SidePanel;
+use crate::panel::{Here, SidePanel, close_chat_href, links};
 use crate::reply_with::{ReplyWith, next_reply};
 use crate::socket::{ChatView, Socket};
 use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, PageHeader, Pick};
@@ -286,6 +286,12 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     // A tool opens its page in the panel, or closes the panel if the page is
     // already open there.
     let location = use_location();
+    let here = Here::new();
+    let panel_open = move || location.pathname.with(|p| p.trim_end_matches('/') != panel_base.get_value());
+    // The top bar's Chats shows this character's.
+    let open_character = expect_context::<OpenChatCharacter>().0;
+    Effect::new(move |_| open_character.set(character_id.get()));
+    on_cleanup(move || open_character.set(None));
     let tool = move |page: Option<String>, label: String, title: &'static str| {
         let base = panel_base.get_value();
         let target = format!("{base}{}", page?);
@@ -298,7 +304,6 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         <div class="chat-split">
         <div class="chat">
             <header class="chat-head">
-                <a class="icon" href=move || chats_href(character_id.get()) title="Chats"><Icon icon=Ic::Back /></a>
                 {move || view! { <Avatar name=ctx.character_name() url=avatar.get() /> }}
                 {title_view}
                 <nav class="chat-tools" aria-label="Open beside the chat">
@@ -324,6 +329,13 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                     )}
                     {move || tool(Some("/prompt".into()), "Prompt".into(), "See the prompt the next reply will be written from")}
                 </nav>
+                <a
+                    class="icon chat-close"
+                    href=move || close_chat_href(&here.get())
+                    title=move || if panel_open() { "Close the chat (its side panel stays)" } else { "Close the chat" }
+                >
+                    <Icon icon=Ic::Close />
+                </a>
             </header>
             {move || view.closed.get().map(|reason| view! { <p class="error center">{reason}</p> })}
             <div class="messages" node_ref=scroll.scroller on:scroll=move |_| scroll.on_scroll()>
@@ -449,7 +461,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let editing = Memo::new(move |_| ctx.drafts.with(|d| d.contains_key(&id)));
     let swipe = message.current().clone();
     let (active, count, rev) = (message.active, message.swipes.len(), message.rev);
-    let navigate = StoredValue::new(use_navigate());
+    let links = links();
     let is_first =
         move || ctx.view.chat.with(|c| c.as_ref().and_then(|c| c.messages.first()).map(|m| m.id)) == Some(id);
 
@@ -486,10 +498,9 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let branch = move || {
         let error = ctx.error;
         let chat_id = ctx.view.id;
-        let navigate = navigate.get_value();
         spawn_local(async move {
             match api::branch_chat(chat_id, &BranchChat { message_id: id }).await {
-                Ok(chat) => navigate(&format!("/chat/{}", chat.id), NavigateOptions::default()),
+                Ok(chat) => links.go_chat(chat.id),
                 Err(e) => error.set(Some(e)),
             }
         });
@@ -1033,19 +1044,19 @@ impl ChatScroll {
         Effect::new(move |prev: Option<Option<(usize, bool)>>| {
             let now = shape.get();
             match (prev.flatten(), now) {
-                (None, Some(_)) => after_render(move || this.to_bottom()),
+                (None, Some(_)) => this.later(Self::to_bottom),
                 (Some((before, _)), Some((count, last_is_user))) if count > before && last_is_user => {
                     // You (or someone) wrote a message: the next reply anchors anew.
                     this.anchor.set_value(None);
                     let follow = this.at_bottom.get_value();
-                    after_render(move || {
-                        this.fit();
+                    this.later(move |s| {
+                        s.fit();
                         if follow {
-                            this.to_bottom();
+                            s.to_bottom();
                         }
                     });
                 }
-                (Some(_), Some(_)) => after_render(move || this.fit()),
+                (Some(_), Some(_)) => this.later(Self::fit),
                 _ => {}
             }
             now
@@ -1072,7 +1083,7 @@ impl ChatScroll {
                     _ => None,
                 };
                 if let Some(selector) = selector {
-                    after_render(move || this.align(&selector));
+                    this.later(move |s| s.align(&selector));
                 }
             }
             now
@@ -1080,7 +1091,7 @@ impl ChatScroll {
         // While it streams, only the spacer changes.
         Effect::new(move |_| {
             view.generation.with(|g| g.as_ref().map(|g| g.text.len() + g.reasoning.len()));
-            after_render(move || this.fit());
+            this.later(Self::fit);
         });
 
         // The list or what's in it changing size (the keyboard opening, the
@@ -1093,6 +1104,9 @@ impl ChatScroll {
                 return;
             }
             let callback = Closure::<dyn FnMut()>::new(move || {
+                if !this.alive() {
+                    return;
+                }
                 this.fit();
                 if this.at_bottom.get_value() && this.anchor.get_value().is_none() {
                     this.to_bottom();
@@ -1110,6 +1124,22 @@ impl ChatScroll {
             }
         });
         this
+    }
+
+    /// Whether the chat is still there (a frame or a resize can come after
+    /// it's closed).
+    fn alive(self) -> bool {
+        self.hold.try_get_value().is_some()
+    }
+
+    /// Run `f` once the DOM has been updated (before the next paint), if
+    /// the chat is still there then.
+    fn later(self, f: impl FnOnce(Self) + 'static) {
+        request_animation_frame(move || {
+            if self.alive() {
+                f(self);
+            }
+        });
     }
 
     fn on_scroll(self) {
@@ -1167,7 +1197,7 @@ impl ChatScroll {
         // Where the message's top is in the view.
         let on_screen = msg.offset_top() - el.scroll_top();
         change();
-        after_render(move || {
+        self.later(move |_| {
             let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked())
             else {
                 return;
@@ -1205,9 +1235,4 @@ impl ChatScroll {
         let height = anchored.max(self.hold.get_value());
         let _ = web_sys::HtmlElement::style(&spacer).set_property("height", &format!("{height}px"));
     }
-}
-
-/// Run `f` once the DOM has been updated (before the next paint).
-fn after_render(f: impl FnOnce() + 'static) {
-    request_animation_frame(f);
 }

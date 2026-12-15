@@ -347,6 +347,8 @@ fn PersonaEditor(
                     </Field>
                     <Field label="Description" hint="Who you are, as the character should know it ({{persona}}).">
                         <textarea
+                            class="fold-empty"
+                            placeholder=" "
                             rows=3
                             prop:value=get(|p| p.description.clone())
                             on:input=move |ev| {

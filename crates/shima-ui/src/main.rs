@@ -170,6 +170,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
     on_cleanup(move || socket.close());
     provide_context(socket);
     provide_context(user);
+    provide_context(OpenChatCharacter(RwSignal::new(None)));
     provide_context(Logout(Callback::new(move |()| {
         socket.close();
         spawn_local(async move {
@@ -201,6 +202,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
                         <Route path=path!("") view=|| () />
                         <Route path=path!("lore") view=chat::LorePanel />
                         <Route path=path!("prompt") view=chat::PromptPanel />
+                        <Route path=path!("chats") view=chats::ChatsPage />
                         <PageRoutes />
                     </ParentRoute>
                     <PageRoutes />
@@ -228,19 +230,31 @@ fn PageRoutes() -> impl MatchNestedRoutes + Clone {
     .into_inner()
 }
 
-/// The app's tabs. While a chat is open, the pages that can be used beside
-/// it open in its panel; Chats and Characters leave it.
+/// The character of the chat open, if any: the top bar's Chats shows its
+/// chats.
+#[derive(Clone, Copy)]
+pub struct OpenChatCharacter(pub RwSignal<Option<uuid::Uuid>>);
+
+/// The app's tabs. While a chat is open they all open in its panel.
 #[component]
 fn TopBar(live_dot: impl IntoView + 'static) -> impl IntoView {
     let location = use_location();
     let base = Memo::new(move |_| location.pathname.with(|p| panel::chat_base(p).map(str::to_owned)));
+    let character = expect_context::<OpenChatCharacter>().0;
     let beside = move |page: &'static str| move || format!("{}{page}", base.get().unwrap_or_default());
+    let chats = move || match base.get() {
+        Some(base) => match character.get() {
+            Some(c) => format!("{base}/chats?character={c}"),
+            None => format!("{base}/chats"),
+        },
+        None => "/".to_owned(),
+    };
     view! {
         <header class="topbar">
             <a class="brand" href="/">"shima"</a>
             <nav class="nav">
-                <A href="/" exact=true><Icon icon=Ic::Chats /><span>"Chats"</span></A>
-                <A href="/characters"><Icon icon=Ic::Characters /><span>"Characters"</span></A>
+                <A href=chats exact=true><Icon icon=Ic::Chats /><span>"Chats"</span></A>
+                <A href=beside("/characters")><Icon icon=Ic::Characters /><span>"Characters"</span></A>
                 <A href=beside("/presets")><Icon icon=Ic::Presets /><span>"Presets"</span></A>
                 <A href=beside("/lorebooks")><Icon icon=Ic::Lorebooks /><span>"Lorebooks"</span></A>
                 <A href=beside("/settings")><Icon icon=Ic::Settings /><span>"Settings"</span></A>

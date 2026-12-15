@@ -74,6 +74,12 @@ pub fn coarse_pointer() -> bool {
     window().match_media("(pointer: coarse)").ok().flatten().is_some_and(|m| m.matches())
 }
 
+/// A phone-sized screen (where the side panel is a sheet over the page).
+/// Matches the stylesheet's `max-width: 600px`.
+pub fn narrow_screen() -> bool {
+    window().match_media("(max-width: 600px)").ok().flatten().is_some_and(|m| m.matches())
+}
+
 /// The first file chosen in an `<input type="file">` change event.
 pub fn chosen_file(ev: &leptos::ev::Event) -> Option<web_sys::File> {
     let input = ev.target()?.dyn_into::<web_sys::HtmlInputElement>().ok()?;

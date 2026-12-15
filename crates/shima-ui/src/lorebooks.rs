@@ -426,6 +426,8 @@ fn LorebookEditor(
             <section class="card stack">
                 <Field label="Description">
                     <textarea
+                        class="fold-empty"
+                        placeholder=" "
                         rows=3
                         prop:value=move || meta.with(|m| m.description.clone().unwrap_or_default())
                         on:input=move |ev| {
@@ -640,7 +642,7 @@ fn EntryDetails(
                 />
             </Field>
             <Field label="Content" info=INFO_DECORATORS hint="Macros work. Lines starting with @@ at the top are decorators.">
-                <textarea rows=6 prop:value=get(|e| e.content.clone()) on:input=move |ev| {
+                <textarea class="fold-empty" placeholder=" " rows=6 prop:value=get(|e| e.content.clone()) on:input=move |ev| {
                     let v = event_target_value(&ev);
                     update(&|e| e.content.clone_from(&v));
                 }></textarea>

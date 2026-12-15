@@ -2,14 +2,14 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::NavigateOptions;
-use leptos_router::hooks::{use_navigate, use_query_map};
+use leptos_router::hooks::use_query_map;
 use shima_protocol::characters::CharacterSummary;
 use shima_protocol::chat::{ChatSummary, NewChat};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::api;
+use crate::panel::{Links, links};
 use crate::socket::Socket;
 use crate::ui::{Actions, Choose, Ic, Icon, Lead, PageHeader, Pick};
 use crate::util::{ago, chosen_file, confirm, initial, when};
@@ -81,16 +81,11 @@ pub fn new_chat_title(name: &str) -> String {
 }
 
 /// Start a chat with a character and open it.
-pub fn start_chat(
-    navigate: impl Fn(&str, NavigateOptions) + 'static,
-    character_id: Uuid,
-    name: &str,
-    error: RwSignal<Option<String>>,
-) {
+pub fn start_chat(links: Links, character_id: Uuid, name: &str, error: RwSignal<Option<String>>) {
     let title = Some(new_chat_title(name));
     spawn_local(async move {
         match api::create_chat(&NewChat { character_id, title }).await {
-            Ok(chat) => navigate(&format!("/chat/{}", chat.id), NavigateOptions::default()),
+            Ok(chat) => links.go_chat(chat.id),
             Err(e) => error.set(Some(e)),
         }
     });
@@ -112,7 +107,7 @@ pub fn ChatsPage() -> impl IntoView {
     };
     let picking = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
-    let navigate = StoredValue::new(use_navigate());
+    let links = links();
     // The filter lives in the address (`/?character=<id>`), so a chat's back
     // button and the browser's both come back to it.
     let query = use_query_map();
@@ -134,7 +129,7 @@ pub fn ChatsPage() -> impl IntoView {
     });
     let pick_filter = move |key: String| {
         let href = chats_href(Uuid::parse_str(&key).ok());
-        navigate.get_value()(&href, NavigateOptions { replace: true, ..NavigateOptions::default() });
+        links.replace(&href);
     };
     let only_name = move || {
         let id = only.get()?;
@@ -145,7 +140,7 @@ pub fn ChatsPage() -> impl IntoView {
         let Some(file) = chosen_file(&ev) else { return };
         spawn_local(async move {
             match api::import_chat(&file, None).await {
-                Ok(chat) => navigate.get_value()(&format!("/chat/{}", chat.id), NavigateOptions::default()),
+                Ok(chat) => links.go_chat(chat.id),
                 Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
             }
         });
@@ -176,7 +171,7 @@ pub fn ChatsPage() -> impl IntoView {
                                         let url = character_avatar(&c);
                                         view! {
                                             <li>
-                                                <button class="list-item" on:click=move |_| start_chat(navigate.get_value(), id, &name, error)>
+                                                <button class="list-item" on:click=move |_| start_chat(links, id, &name, error)>
                                                     <Avatar name=c.name.clone() url />
                                                     <span class="grow">
                                                         <strong>{c.name.clone()}</strong>
@@ -210,7 +205,7 @@ pub fn ChatsPage() -> impl IntoView {
         };
         view! {
             <li>
-                <a class="list-item" href=format!("/chat/{id}")>
+                <a class="list-item" href=move || links.chat(id)>
                     <Avatar name=chat.character_name.clone() url=avatar />
                     <span class="grow">
                         <span class="row-between">

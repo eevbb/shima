@@ -16,7 +16,7 @@ use crate::chats::{Avatar, by_activity, character_avatar, chat_list, chats_href,
 use crate::lorebooks::LorebookPicker;
 use crate::panel::links;
 use crate::socket::Socket;
-use crate::ui::{Actions, Choose, Field, Hint, Ic, Icon, Lead, PageHeader, Pick};
+use crate::ui::{Actions, Choose, Field, Ic, Icon, Lead, PageHeader, Pick};
 use crate::util::{ago, chosen_file, confirm, plural, when};
 
 /// The characters page's address: the search and the character open.
@@ -56,8 +56,8 @@ impl Tab {
 #[derive(Clone, Copy)]
 struct OpenTab(RwSignal<Tab>);
 
-/// The characters, and (from `?c=<id>`) one of them: beside the list on a
-/// wide screen, in its place on a phone or in a chat's panel.
+/// The characters, and (from `?c=<id>`) one of them in the list's place,
+/// with a back button to it. The list stays underneath, as it was.
 #[component]
 pub fn CharactersPage() -> impl IntoView {
     let socket = expect_context::<Socket>();
@@ -164,7 +164,7 @@ pub fn CharactersPage() -> impl IntoView {
     };
 
     view! {
-        <div class="characters stack" class:selected=move || selected.get().is_some() class:compact=links.in_panel()>
+        <div class="characters stack" class:selected=move || selected.get().is_some()>
             <PageHeader>
                 <h1>"Characters"</h1>
                 <Actions slot>
@@ -381,7 +381,7 @@ fn CharacterDetailView(
         let Some(file) = chosen_file(&ev) else { return };
         spawn_local(async move {
             match api::import_chat(&file, Some(id)).await {
-                Ok(chat) => links.go(&format!("/chat/{}", chat.id)),
+                Ok(chat) => links.go_chat(chat.id),
                 Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
             }
         });
@@ -457,7 +457,7 @@ fn CharacterDetailView(
         view! {
             <section class="stack">
                 <div class="row wrap">
-                    <a class="button secondary small" href=chats_href(Some(id))>"All chats"</a>
+                    <a class="button secondary small" href=links.to(&chats_href(Some(id)))>"All chats"</a>
                     <label class="button secondary small" title="Import a SillyTavern chat (.jsonl) with this character">
                         "Import chat"
                         <input type="file" accept=".jsonl,application/jsonl,text/plain" hidden on:change=import_chat />
@@ -472,7 +472,7 @@ fn CharacterDetailView(
                         <ul class="list card flush">
                             {list.into_iter().map(|c| view! {
                                 <li>
-                                    <a class="list-item" href=format!("/chat/{}", c.id)>
+                                    <a class="list-item" href={let chat = c.id; move || links.chat(chat)}>
                                         <span class="grow">
                                             <span class="row-between">
                                                 <strong class="clamp">{c.title.clone()}</strong>
@@ -544,9 +544,9 @@ fn CharacterDetailView(
                     <span class="muted small">{extras}</span>
                     <span class="muted small">{move || format!("{} · updated {}", plural(greetings(), "greeting"), ago(updated()))}</span>
                     <div class="row wrap">
-                        <button on:click=move |_| start_chat(move |path, _| links.go(path), id, &name(), error)>"New chat"</button>
+                        <button on:click=move |_| start_chat(links, id, &name(), error)>"New chat"</button>
                         {move || latest().map(|(chat, title)| view! {
-                            <a class="button secondary" href=format!("/chat/{chat}") title=format!("Go back to “{title}”")>"Resume"</a>
+                            <a class="button secondary" href=move || links.chat(chat) title=format!("Go back to “{title}”")>"Resume"</a>
                         })}
                     </div>
                 </div>
@@ -804,7 +804,7 @@ fn CharacterForm(form: FormState) -> impl IntoView {
     let area = |label: &'static str, hint: &'static str, value: RwSignal<String>, rows: u32| {
         view! {
             <Field label hint>
-                <textarea bind:value=value rows=rows></textarea>
+                <textarea class="fold-empty" placeholder=" " bind:value=value rows=rows></textarea>
             </Field>
         }
     };
@@ -838,7 +838,7 @@ fn CharacterForm(form: FormState) -> impl IntoView {
         let last = move || greeting_list.with(Vec::len).saturating_sub(1);
         view! {
             <div class="row top">
-                <textarea class="grow" rows=4 aria-label=format!("Greeting {}", i + 1) prop:value=value on:input=on_input></textarea>
+                <textarea class="grow fold-empty" placeholder=" " rows=4 aria-label=format!("Greeting {}", i + 1) prop:value=value on:input=on_input></textarea>
                 <div class="icon-column">
                     <button type="button" class="icon" title="Remove" on:click=remove><Icon icon=Ic::Close /></button>
                     <button type="button" class="icon" title="Move up" disabled=i == 0 on:click=move |_| swap(i.wrapping_sub(1))>
@@ -869,7 +869,6 @@ fn CharacterForm(form: FormState) -> impl IntoView {
                 <button type="button" class="secondary small" on:click=move |_| greeting_list.update(|a| a.push(String::new()))>
                     "Add a greeting"
                 </button>
-                <Hint text="New chats open with the first; the others are there to swipe to. Empty ones are dropped." />
             </div>
             {area("Example dialogue", "Start each example with <START>.", mes_example, 6)}
             {area("System prompt", "Replaces the default main prompt; {{original}} inserts it.", system_prompt, 3)}

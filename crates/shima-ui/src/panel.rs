@@ -13,14 +13,79 @@ use leptos_router::components::Outlet;
 use leptos_router::hooks::{use_location, use_navigate};
 use wasm_bindgen::JsCast;
 
-/// The pages that open in a chat's panel (and their sub-pages).
-/// Elsewhere (the chats list, another chat) a link leaves the chat.
+/// The pages that open in a chat's panel (and their sub-pages), at the
+/// same path there. The chats list (`/`) is at `/chats` in a panel.
 const PAGES: [&str; 5] = ["/characters", "/presets", "/lorebooks", "/settings", "/connections"];
 
 fn is_page(path: &str) -> bool {
     PAGES.iter().any(|p| {
         path.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
     })
+}
+
+/// Where the page at `path` (with its query) goes in a chat's panel, if it
+/// can be shown there.
+fn panel_path(path: &str) -> Option<String> {
+    if path == "/" || path.starts_with("/?") {
+        Some(format!("/chats{}", &path[1..]))
+    } else {
+        is_page(path).then(|| path.to_owned())
+    }
+}
+
+/// The page a panel at `rest` (its path after `/chat/<id>`) shows, at its
+/// own address; the chats list for the chat's own tools (Lore, Prompt) and
+/// for no panel.
+fn page_path(rest: &str) -> String {
+    match rest.strip_prefix("/chats") {
+        Some(q) if q.is_empty() || q.starts_with('?') => format!("/{q}"),
+        _ if is_page(rest) => rest.to_owned(),
+        _ => "/".to_owned(),
+    }
+}
+
+/// The page shown at `here` (a path with its query), as a panel path: the
+/// panel of a chat, or the page itself. Empty if neither.
+fn shown_page(here: &str) -> String {
+    match chat_base(here) {
+        Some(base) => here[base.len()..].to_owned(),
+        None => panel_path(here).unwrap_or_default(),
+    }
+}
+
+/// A link to the chat `id` from `here`: the page you're on (or the panel
+/// you have open) comes along, as the chat's panel.
+pub fn chat_href(id: impl std::fmt::Display, here: &str) -> String {
+    let page = shown_page(here);
+    let page = if page.starts_with("/lore") || page.starts_with("/prompt") { String::new() } else { page };
+    format!("/chat/{id}{page}")
+}
+
+/// Where closing the chat at `here` goes: its panel's page, on its own, or
+/// the chats list.
+pub fn close_chat_href(here: &str) -> String {
+    chat_base(here).map_or_else(|| "/".to_owned(), |base| page_path(&here[base.len()..]))
+}
+
+/// The current address: path and query.
+#[derive(Clone, Copy)]
+pub struct Here {
+    path: Memo<String>,
+    search: Memo<String>,
+}
+
+impl Here {
+    pub fn new() -> Self {
+        let l = use_location();
+        Self { path: l.pathname, search: l.search }
+    }
+
+    /// The path and query (tracked).
+    pub fn get(self) -> String {
+        let search = self.search.get();
+        let path = self.path.get();
+        if search.is_empty() { path } else { format!("{path}?{}", search.trim_start_matches('?')) }
+    }
 }
 
 /// Where the panel's pages hang off: `/chat/<id>`.
@@ -34,6 +99,7 @@ struct PanelBase(StoredValue<String>);
 pub struct Links {
     base: Option<StoredValue<String>>,
     navigate: StoredValue<Navigate>,
+    here: Here,
 }
 
 type Navigate = Arc<dyn Fn(&str, NavigateOptions) + Send + Sync>;
@@ -42,16 +108,25 @@ pub fn links() -> Links {
     Links {
         base: use_context::<PanelBase>().map(|b| b.0),
         navigate: StoredValue::new(Arc::new(use_navigate())),
+        here: Here::new(),
     }
 }
 
 impl Links {
     /// Where `path` (a page's own path, e.g. `/presets/<id>`) is shown.
     pub fn to(self, path: &str) -> String {
-        match self.base {
-            Some(base) if is_page(path) => format!("{}{path}", base.get_value()),
-            _ => path.to_owned(),
+        match self.base.zip(panel_path(path)) {
+            Some((base, page)) => format!("{}{page}", base.get_value()),
+            None => path.to_owned(),
         }
+    }
+
+    /// A link to the chat `id`, taking the page you're on along as its
+    /// panel (tracked: it follows the address). Not on a phone, where the
+    /// panel would cover the chat.
+    pub fn chat(self, id: impl std::fmt::Display) -> String {
+        let here = self.here.get();
+        chat_href(id, if crate::util::narrow_screen() { "" } else { &here })
     }
 
     /// Goes to `path`, as a link to it would.
@@ -68,9 +143,10 @@ impl Links {
         );
     }
 
-    /// Whether the page is in a chat's panel.
-    pub fn in_panel(self) -> bool {
-        self.base.is_some()
+    /// Opens the chat `id`, taking the page you're on along as its panel.
+    pub fn go_chat(self, id: impl std::fmt::Display) {
+        let href = untrack(|| self.chat(id));
+        self.navigate.get_value()(&href, NavigateOptions::default());
     }
 
     /// The chat this page is beside, which closing the panel goes back to.
@@ -171,5 +247,20 @@ mod tests {
         assert_eq!(chat_base("/chat/abc/presets/1"), Some("/chat/abc"));
         assert_eq!(chat_base("/chat/"), None);
         assert_eq!(chat_base("/presets"), None);
+    }
+
+    #[test]
+    fn chats_carry_the_page_along() {
+        assert_eq!(chat_href("b", "/"), "/chat/b/chats");
+        assert_eq!(chat_href("b", "/?character=1"), "/chat/b/chats?character=1");
+        assert_eq!(chat_href("b", "/characters?q=ak&c=1"), "/chat/b/characters?q=ak&c=1");
+        assert_eq!(chat_href("b", "/chat/a"), "/chat/b");
+        assert_eq!(chat_href("b", "/chat/a/presets/3"), "/chat/b/presets/3");
+        assert_eq!(chat_href("b", "/chat/a/lore"), "/chat/b");
+        assert_eq!(close_chat_href("/chat/a"), "/");
+        assert_eq!(close_chat_href("/chat/a/chats?character=1"), "/?character=1");
+        assert_eq!(close_chat_href("/chat/a/chats"), "/");
+        assert_eq!(close_chat_href("/chat/a/characters?c=1"), "/characters?c=1");
+        assert_eq!(close_chat_href("/chat/a/prompt"), "/");
     }
 }

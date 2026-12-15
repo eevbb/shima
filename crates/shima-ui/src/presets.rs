@@ -1026,7 +1026,7 @@ fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
                 </label>
             })}
             <Field label="Content">
-                <textarea rows=5 prop:value=get(|b| b.content.clone()) on:input=move |ev| {
+                <textarea class="fold-empty" placeholder=" " rows=5 prop:value=get(|b| b.content.clone()) on:input=move |ev| {
                     let v = event_target_value(&ev);
                     ed.edit_block(id, |b| b.content = v);
                 }></textarea>
@@ -1193,6 +1193,8 @@ fn SamplingSection() -> impl IntoView {
             <Show when=visible(SamplingParam::Stop)>
                 <Field label="Stop sequences" info=INFO_STOP hint="One per line" badge=tag(SamplingParam::Stop)>
                     <textarea
+                        class="fold-empty"
+                        placeholder=" "
                         rows=2
                         prop:value=stop_text
                         on:input=move |ev| {

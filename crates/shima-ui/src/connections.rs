@@ -604,7 +604,7 @@ fn ConnectionForm(
                             })
                     }}
                     <Field label="Extra headers" hint="One per line. Sent with every request.">
-                        <textarea bind:value=extra_headers rows="3" class="mono" placeholder="Header-Name: value"></textarea>
+                        <textarea bind:value=extra_headers rows="3" class="mono fold-empty" placeholder="Header-Name: value"></textarea>
                     </Field>
                     {move || {
                         (provider.get() == ProviderKind::Anthropic)

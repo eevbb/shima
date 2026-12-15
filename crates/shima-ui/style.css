@@ -365,27 +365,10 @@ button.info:hover { color: var(--accent); }
   font-weight: 600; text-align: center; text-shadow: 0 1px 2px rgb(0 0 0 / 0.6);
 }
 .character-head { flex-direction: row; align-items: flex-start; gap: var(--sp-4); }
-/* Characters: the list, and the one open beside it on a wide screen. */
-.page > .characters { max-width: 1400px; }
-.tile[aria-current] .avatar { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 .tile:focus-visible { outline: none; }
 .tile:focus-visible .avatar { box-shadow: 0 0 0 3px var(--accent); }
-.characters-hub .character-hub { max-width: none; }
-@media (min-width: 601px) {
-  .page:has(> .characters.selected:not(.compact)) { overflow: hidden; padding-bottom: 0; }
-  .characters.selected:not(.compact) { height: 100%; }
-  .characters.selected:not(.compact) > .characters-body {
-    flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(240px, 2fr) minmax(0, 3fr); gap: var(--sp-5);
-  }
-  .characters.selected:not(.compact) .characters-list,
-  .characters.selected:not(.compact) .characters-hub { min-height: 0; overflow-y: auto; padding: 4px 4px var(--sp-5); }
-  .characters.selected:not(.compact) .characters-hub .page-head { padding-top: 0; }
-}
-/* On a phone, or in a chat's panel, the one open takes the list's place. */
-@media (max-width: 600px) {
-  .characters.selected > .page-head, .characters.selected .characters-list { display: none; }
-}
-.characters.selected.compact > .page-head, .characters.selected.compact .characters-list { display: none; }
+/* A character opened from the list takes its place (the list stays, hidden). */
+.characters.selected > .page-head, .characters.selected .characters-list { display: none; }
 .avatar-upload { cursor: pointer; }
 .avatar-upload .avatar { --avatar: 120px; }
 /* Personas: one line each, the open one below its line. */
@@ -503,6 +486,10 @@ button.info:hover { color: var(--accent); }
   .panel-resize { display: none; }
   .panel-body { padding: 0 10px var(--sp-4); }
 }
+/* An empty text box is one line tall, until something is typed in it
+   (it needs a placeholder, even " ", for :placeholder-shown). */
+textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0; resize: none; overflow: hidden; }
+.chat-head .chat-close { margin-left: var(--sp-1); }
 .chat-tools { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-left: auto; }
 .chat-tools .button.active { border-color: var(--accent); color: var(--accent); }
 /* The tools go on a row of their own when the title would get too short. */
