@@ -23,6 +23,7 @@ use shima_protocol::chat::{
 };
 use shima_protocol::presets::{AssembledPrompt, Preset, Tokenizer};
 use shima_protocol::settings::UserSettings;
+use shima_protocol::usage::Used;
 use shima_protocol::ws::{ChatSync, Resource, ServerMsg};
 use shima_protocol::{UserId, UserInfo};
 use shima_providers::{ChatMessage, ChatRequest, Completion, Endpoint, Sampling, StreamEvent};
@@ -415,7 +416,9 @@ impl Actor {
                     Self::message_by(self.character_author().await?, text)
                 } else {
                     let settings = self.state.settings.get(user.id).await;
-                    Self::user_message(user, &playing(user, &settings, self.chat.header.persona_id), text)
+                    let playing = playing(user, &settings, self.chat.header.persona_id);
+                    self.state.used(user.id, playing.persona_id.map(|p| (Used::Persona, p))).await;
+                    Self::user_message(user, &playing, text)
                 };
                 self.commit(vec![op], by).await
             }
@@ -493,7 +496,14 @@ impl Actor {
                 if kept == self.chat.header.lorebooks {
                     return Ok(());
                 }
-                self.commit(vec![ChatOp::LorebooksSet { ids: kept }], by).await
+                let added: Vec<_> = kept
+                    .iter()
+                    .filter(|b| !self.chat.header.lorebooks.contains(b))
+                    .map(|b| (Used::Lorebook, *b))
+                    .collect();
+                self.commit(vec![ChatOp::LorebooksSet { ids: kept }], by).await?;
+                self.state.used(user.id, added).await;
+                Ok(())
             }
             ChatCommand::SetLoreOff { card, mut ids } => {
                 ids.sort_unstable();
@@ -512,7 +522,9 @@ impl Actor {
                 if id == self.chat.header.persona_id {
                     return Ok(());
                 }
-                self.commit(vec![ChatOp::PersonaSet { id }], by).await
+                self.commit(vec![ChatOp::PersonaSet { id }], by).await?;
+                self.state.used(user.id, id.map(|p| (Used::Persona, p))).await;
+                Ok(())
             }
             ChatCommand::InsertBefore { before } => {
                 let author = self.message(before)?.author.clone();
@@ -540,6 +552,7 @@ impl Actor {
                             return Err("That persona no longer exists.".into());
                         }
                         let p = playing(user, &settings, Some(id));
+                        self.state.used(user.id, [(Used::Persona, id)]).await;
                         Author::User { user_id: user.id, name: p.name, persona_id: p.persona_id }
                     }
                 };
@@ -638,6 +651,11 @@ impl Actor {
             return Err(format!("Choose a model for the connection \"{}\" first.", connection.name));
         }
         let prompt = self.prompt_context(user, None).await?;
+        // A reply is written with these.
+        let with = [(Used::Connection, connection.id), (Used::Preset, prompt.preset.id)]
+            .into_iter()
+            .chain(prompt.playing.persona_id.map(|p| (Used::Persona, p)));
+        state.used(user.id, with).await;
         Ok(Prepared { endpoint, model, connection: connection.name.clone(), prompt })
     }
 

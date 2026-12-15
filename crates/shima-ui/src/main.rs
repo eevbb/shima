@@ -17,6 +17,7 @@ mod markdown;
 mod nav;
 mod panel;
 mod presets;
+mod recent;
 mod reply_with;
 mod settings;
 mod socket;
@@ -172,6 +173,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
     provide_context(socket);
     provide_context(user);
     provide_context(OpenChatCharacter(RwSignal::new(None)));
+    recent::provide();
     provide_context(Logout(Callback::new(move |()| {
         socket.close();
         spawn_local(async move {

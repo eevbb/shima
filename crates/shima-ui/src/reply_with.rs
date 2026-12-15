@@ -8,10 +8,12 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shima_protocol::UserInfo;
 use shima_protocol::chat::{NextReply, PresetSource};
+use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::api;
+use crate::recent::recent;
 use crate::socket::Socket;
 use crate::ui::{Choose, Ic, Icon, Lead, Modal, Pick};
 
@@ -56,10 +58,12 @@ pub fn ReplyWith(
             error.set(Some(e));
         }
     };
+    let recent = recent();
+    // The one in use first, then the latest used.
     let connection_items = Signal::derive(move || {
-        connections
-            .get()
-            .into_iter()
+        let mut list = connections.get();
+        recent.sort(&mut list, Used::Connection, |c| c.id, next.get().and_then(|n| n.connection_id));
+        list.into_iter()
             .map(|c| Pick {
                 key: c.id.to_string(),
                 title: c.name,
@@ -134,11 +138,9 @@ pub fn ReplyWith(
     };
 
     let preset_items = Signal::derive(move || {
-        presets
-            .get()
-            .and_then(Result::ok)
-            .unwrap_or_default()
-            .into_iter()
+        let mut list = presets.get().and_then(Result::ok).unwrap_or_default();
+        recent.sort(&mut list, Used::Preset, |p| p.id, next.get().map(|n| n.preset_id));
+        list.into_iter()
             .map(|p| Pick {
                 key: p.id.to_string(),
                 title: p.name,

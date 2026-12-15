@@ -7,6 +7,7 @@ use leptos::task::spawn_local;
 use leptos_router::hooks::{use_params_map, use_query_map};
 use shima_protocol::characters::{CharacterDefaults, CharacterDetail, CharacterFields, RenameCharacter};
 use shima_protocol::presets::TokensRequest;
+use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
@@ -17,6 +18,7 @@ use crate::chats::{Avatar, by_activity, character_avatar, chat_list, chats_href,
 use crate::dialog::{Yes, confirm};
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker, LorebookRow};
 use crate::panel::{Here, links, with_param};
+use crate::recent::recent;
 use crate::socket::Socket;
 use crate::tokens::token_counts;
 use crate::ui::{Actions, Choose, Field, Ic, Icon, Lead, ListInput, Modal, PageHeader, Pick};
@@ -640,13 +642,15 @@ fn ChatDefaults(
         socket.version(Resource::Presets);
         api::list_presets()
     });
+    // The default in Settings first, then the latest used.
+    let recent = recent();
+    let settings = Memo::new(move |_| settings.get().and_then(Result::ok).unwrap_or_default());
     let personas = Signal::derive(move || {
-        settings
-            .get()
-            .and_then(Result::ok)
-            .map(|s| s.personas)
-            .unwrap_or_default()
-            .into_iter()
+        let s = settings.get();
+        let first = s.persona(None).map(|p| p.id);
+        let mut list = s.personas;
+        recent.sort(&mut list, Used::Persona, |p| p.id, first);
+        list.into_iter()
             .map(|p| Pick {
                 key: p.id.to_string(),
                 title: p.name.clone(),
@@ -656,11 +660,9 @@ fn ChatDefaults(
             .collect::<Vec<_>>()
     });
     let preset_items = Signal::derive(move || {
-        presets
-            .get()
-            .and_then(Result::ok)
-            .unwrap_or_default()
-            .into_iter()
+        let mut list = presets.get().and_then(Result::ok).unwrap_or_default();
+        recent.sort(&mut list, Used::Preset, |p| p.id, settings.with(|s| s.preset_id));
+        list.into_iter()
             .map(|p| Pick {
                 key: p.id.to_string(),
                 title: p.name,

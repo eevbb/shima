@@ -12,6 +12,7 @@ use leptos_router::hooks::use_params_map;
 use shima_protocol::Role;
 use shima_protocol::connections::{ProviderKind, SamplingParam};
 use shima_protocol::presets::{BlockKind, Preset, PromptBlock, TokensRequest};
+use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
@@ -23,6 +24,7 @@ use crate::chats::{chat_avatar, chat_list};
 use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
 use crate::panel::links;
+use crate::recent::recent;
 use crate::socket::Socket;
 use crate::tokens::token_counts;
 use crate::ui::{
@@ -45,6 +47,7 @@ pub fn PresetsPage() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let links = links();
     let open = move |p: Preset| links.go(&format!("/presets/{}", p.id));
+    let recent = recent();
 
     let create = move |_| {
         spawn_local(async move {
@@ -90,9 +93,10 @@ pub fn PresetsPage() -> impl IntoView {
                     let active = settings.get().and_then(Result::ok).and_then(|s| s.preset_id);
                     presets.get().map(|r| match r {
                         Err(e) => view! { <p class="error">{e}</p> }.into_any(),
-                        Ok(list) => {
+                        Ok(mut list) => {
                             // With no choice saved, the first preset is used.
                             let active = active.filter(|id| list.iter().any(|p| p.id == *id)).or(list.first().map(|p| p.id));
+                            recent.sort(&mut list, Used::Preset, |p| p.id, active);
                             view! {
                                 <ul class="list card flush">
                                     {list.into_iter().map(|p| {

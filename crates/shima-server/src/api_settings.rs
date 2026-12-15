@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use shima_protocol::settings::UserSettings;
+use shima_protocol::usage::LastUsed;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -92,7 +93,14 @@ async fn put_settings(
     if let Err(conflict) = if_match.check(&state.settings.get(user.id).await) {
         return Ok(conflict);
     }
+    let old = state.settings.get(user.id).await;
     let saved = state.settings.set(user.id, settings).await?;
     state.notify(Resource::Settings);
+    state.used(user.id, crate::usage::chosen_in_settings(&old, &saved)).await;
     Ok(versioned(&saved))
+}
+
+/// When each of the user's things was last used.
+pub async fn usage(AuthUser(user): AuthUser, State(state): State<AppState>) -> Json<LastUsed> {
+    Json(state.usage.get(user.id).await)
 }

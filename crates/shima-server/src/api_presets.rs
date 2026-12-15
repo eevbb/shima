@@ -9,6 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use shima_protocol::presets::Preset;
+use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -49,12 +50,13 @@ async fn get_one(
 }
 
 async fn create(
-    AuthUser(_): AuthUser,
+    AuthUser(user): AuthUser,
     State(state): State<AppState>,
     Json(preset): Json<Preset>,
 ) -> ApiResult<Json<Preset>> {
     let preset = state.presets.create(preset).await?;
     state.notify(Resource::Presets);
+    state.used(user.id, [(Used::Preset, preset.id)]).await;
     Ok(Json(preset))
 }
 
@@ -66,7 +68,7 @@ struct ImportQuery {
 /// The body is a preset file: shima's own export, or a SillyTavern Chat
 /// Completion preset (named after the file).
 async fn import(
-    AuthUser(_): AuthUser,
+    AuthUser(user): AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ImportQuery>,
     body: Bytes,
@@ -86,6 +88,7 @@ async fn import(
     };
     let preset = state.presets.create(preset).await?;
     state.notify(Resource::Presets);
+    state.used(user.id, [(Used::Preset, preset.id)]).await;
     Ok(Json(preset))
 }
 

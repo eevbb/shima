@@ -12,6 +12,7 @@ use shima_protocol::UserInfo;
 use shima_protocol::connections::{
     ConnectionInfo, ConnectionInput, KeyInfo, KeyInput, ModelInfo, ProbeModels, TestResult,
 };
+use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use shima_providers::{ChatMessage, ChatRequest, Endpoint, ProviderError, Sampling};
 use uuid::Uuid;
@@ -50,6 +51,7 @@ async fn add_key(
     require_admin(&user)?;
     let key = state.connections.add_key(input).await?;
     state.notify(Resource::Connections);
+    state.used(user.id, [(Used::Key, key.id)]).await;
     Ok(Json(key))
 }
 
@@ -116,6 +118,7 @@ async fn create(
     require_admin(&user)?;
     let info = state.connections.create(input).await?;
     state.notify(Resource::Connections);
+    state.used(user.id, [(Used::Connection, info.id)]).await;
     Ok(Json(info))
 }
 

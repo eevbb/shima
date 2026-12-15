@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
+use shima_protocol::UserId;
+use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use tokio::sync::{broadcast, watch};
+use uuid::Uuid;
 
 use crate::characters::CharacterStore;
 use crate::chats::ChatHub;
@@ -25,6 +28,7 @@ pub struct Inner {
     pub settings: SettingsStore,
     pub presets: PresetStore,
     pub lorebooks: LorebookStore,
+    pub usage: crate::usage::UsageStore,
     pub chats: ChatHub,
     /// Checks and applies saves of versioned things one at a time.
     pub edits: crate::versions::EditLock,
@@ -47,6 +51,28 @@ impl AppState {
     /// Let open tabs know they should refresh a list.
     pub fn notify(&self, resource: Resource) {
         let _ = self.changes.send(resource);
+    }
+
+    /// Marks `items` as just used by `user` (usage.rs); a connection's key
+    /// is used with it. Failing to record it fails nothing else.
+    pub async fn used(&self, user: UserId, items: impl IntoIterator<Item = (Used, Uuid)>) {
+        let mut items: Vec<_> = items.into_iter().collect();
+        if items.iter().any(|(kind, _)| *kind == Used::Connection) {
+            let connections = self.connections.list().await;
+            let keys = items
+                .iter()
+                .filter(|(kind, _)| *kind == Used::Connection)
+                .filter_map(|(_, id)| connections.iter().find(|c| c.id == *id)?.key_id)
+                .collect::<Vec<_>>();
+            items.extend(keys.into_iter().map(|k| (Used::Key, k)));
+        }
+        if items.is_empty() {
+            return;
+        }
+        match self.usage.touch(user, &items).await {
+            Ok(()) => self.notify(Resource::Usage),
+            Err(e) => tracing::warn!("couldn't record what was used: {e:#}"),
+        }
     }
 }
 

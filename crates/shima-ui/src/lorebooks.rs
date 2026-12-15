@@ -9,6 +9,7 @@ use shima_core::lorebook::{Lorebook, LorebookEntry};
 use shima_protocol::characters::card_lorebook_name;
 use shima_protocol::lorebooks::LorebookSummary;
 use shima_protocol::presets::TokensRequest;
+use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -16,6 +17,7 @@ use crate::api::{self, SaveError, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
 use crate::dialog::{Yes, confirm};
 use crate::panel::links;
+use crate::recent::recent;
 use crate::socket::Socket;
 use crate::tokens::{token_counts, tokens_label};
 use crate::ui::{Actions, Field, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick, SearchList, num};
@@ -30,6 +32,7 @@ pub fn LorebooksPage() -> impl IntoView {
     });
     let error = RwSignal::new(None::<String>);
     let links = links();
+    let recent = recent();
     let open = move |s: LorebookSummary| {
         links.go(&format!("/lorebooks/{}", s.id));
     };
@@ -73,7 +76,7 @@ pub fn LorebooksPage() -> impl IntoView {
                 {move || books.get().map(|r| match r {
                     Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                     Ok(list) if list.is_empty() => view! { <p class="muted center">"No lorebooks yet."</p> }.into_any(),
-                    Ok(list) => view! {
+                    Ok(mut list) => { recent.sort(&mut list, Used::Lorebook, |b| b.id, None); view! {
                         <ul class="list card flush">
                             {list.into_iter().map(|b| {
                                 let id = b.id;
@@ -98,7 +101,7 @@ pub fn LorebooksPage() -> impl IntoView {
                                 }
                             }).collect_view()}
                         </ul>
-                    }.into_any(),
+                    }.into_any() }
                 })}
             </Transition>
         </div>
@@ -833,11 +836,11 @@ pub fn LorebookPicker(
         }
         s.set.run((card, ids));
     };
+    let recent = recent();
     let options = Signal::derive(move || {
-        books
-            .get()
-            .unwrap_or_default()
-            .into_iter()
+        let mut list = books.get().unwrap_or_default();
+        recent.sort(&mut list, Used::Lorebook, |b| b.id, None);
+        list.into_iter()
             .filter(|b| !source(b.id) && !selected.with(|s| s.contains(&b.id)))
             .map(|b| Pick {
                 key: b.id.to_string(),

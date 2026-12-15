@@ -1830,6 +1830,67 @@ def check_sidebar(s, ids):
     s.shot("sidebar-chat-panel", whole=False)
 
 
+def check_recent(s, ids):
+    print(f"- {s.name} latest used first")
+    page, f, w = s.page, s.failures, s.where("recent")
+    api = s.context.request
+    # Made now, so used last: listed before older ones (by name they'd be last).
+    key = api.post("/api/keys", data={"name": "Zed", "value": "zed-secret-9999"}).json()
+    book = api.post("/api/lorebooks", data={"name": "Zzz notes"}).json()
+    preset = api.post("/api/presets", data={"name": "Zeta", "blocks": [], "id": "00000000-0000-0000-0000-000000000000"}).json()
+
+    s.goto("/keys")
+    appears(page.locator(".key-row", has_text="Zed"))
+    f.check(w, "Zed" in page.locator(".key-row").first.inner_text(), "a new key comes first")
+
+    s.goto("/lorebooks")
+    appears(page.locator(".list-item", has_text="Zzz notes"))
+    f.check(w, "Zzz notes" in page.locator(".list-item").first.inner_text(), "a new lorebook comes first")
+
+    s.goto("/presets")
+    appears(page.locator(".list-item", has_text="Zeta"))
+    rows = [r.inner_text() for r in page.locator(".list-item").all()]
+    f.check(w, len(rows) >= 2 and "Default" in rows[0] and "Zeta" in rows[1],
+            f"the default preset first, then the latest used ({[r.splitlines()[0] for r in rows]})")
+
+    s.goto("/connections")
+    cards = page.locator("article.card")
+    appears(cards.first.locator(".tag.accent"))
+    f.check(w, "Mock" in cards.first.inner_text(), "the connection set comes first")
+    page.locator("article.card", has_text="Claude").locator("button", has_text="Make default").click()
+    page.wait_for_function("document.querySelector('article.card')?.innerText.includes('Claude')", timeout=5000)
+    f.check(w, "Claude" in cards.first.inner_text(), "and moves there when another is set")
+    page.locator("article.card", has_text="Mock").locator("button", has_text="Make default").click()
+    page.wait_for_function("document.querySelector('article.card')?.innerText.includes('Mock')", timeout=5000)
+
+    # A new persona goes right after the default, at once.
+    s.goto("/personas")
+    before = page.locator("li.persona").count()
+    page.locator(".page-head button", has_text="New persona").click()
+    page.locator("li.persona").nth(before).wait_for()
+    second = page.locator("li.persona").nth(1)
+    f.check(w, page.locator("li.persona").first.evaluate("e => e.classList.contains('active')")
+            and second.evaluate("e => e.classList.contains('open')"),
+            "a new persona comes right after the default one")
+    wait_saved(page)
+    second.locator("button[title='Delete this persona']").click()
+    answer(page)
+    wait_saved(page)
+
+    # Pickers list the same way.
+    s.goto("/settings")
+    page.locator("button", has_text="Add lorebook").click()
+    first = page.locator(".search-pop li[role=option]").first
+    appears(first)
+    f.check(w, "Zzz notes" in first.inner_text(), "pickers put the latest used first too")
+    page.keyboard.press("Escape")
+
+    api.delete(f"/api/keys/{key['id']}")
+    api.delete(f"/api/lorebooks/{book['id']}")
+    api.delete(f"/api/presets/{preset['id']}")
+    s.no_errors("recent")
+
+
 def send_menu(page, item):
     """Pick one of the other ways to send, from the menu beside Send."""
     page.locator(".composer button[aria-label='More ways to send']").click()
@@ -2451,6 +2512,7 @@ CHECKS = [
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
+    check_recent,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

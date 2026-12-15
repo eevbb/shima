@@ -9,6 +9,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use shima_core::lorebook::{Lorebook, to_lorebook_file};
 use shima_protocol::lorebooks::LorebookSummary;
+use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -52,12 +53,13 @@ async fn get_one(
 }
 
 async fn create(
-    AuthUser(_): AuthUser,
+    AuthUser(user): AuthUser,
     State(state): State<AppState>,
     Json(book): Json<Lorebook>,
 ) -> ApiResult<Json<LorebookSummary>> {
     let summary = state.lorebooks.create(book).await?;
     state.notify(Resource::Lorebooks);
+    state.used(user.id, [(Used::Lorebook, summary.id)]).await;
     Ok(Json(summary))
 }
 
@@ -68,13 +70,14 @@ struct ImportQuery {
 
 /// The body is a lorebook file (`lorebook_v3`, or a bare character book).
 async fn import(
-    AuthUser(_): AuthUser,
+    AuthUser(user): AuthUser,
     State(state): State<AppState>,
     Query(query): Query<ImportQuery>,
     body: Bytes,
 ) -> ApiResult<Json<LorebookSummary>> {
     let summary = state.lorebooks.import(&body, query.filename.as_deref()).await?;
     state.notify(Resource::Lorebooks);
+    state.used(user.id, [(Used::Lorebook, summary.id)]).await;
     Ok(Json(summary))
 }
 

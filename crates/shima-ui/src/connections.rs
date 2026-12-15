@@ -7,12 +7,14 @@ use shima_protocol::connections::{
     AuthHeader, ConnectionInfo, ConnectionInput, HeaderPair, KeyInfo, KeyInput, ModelInfo, ProbeModels,
     ProviderKind, TestResult,
 };
+use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::api;
 use crate::dialog::{Yes, confirm};
 use crate::panel::links;
+use crate::recent::recent;
 use crate::socket::Socket;
 use crate::ui::{
     Actions, Choose, ComboOption, Combobox, Field, FieldLabel, Ic, Icon, Lead, PageHeader, Pick, SecretInput,
@@ -32,6 +34,7 @@ pub fn ConnectionsPage() -> impl IntoView {
         api::settings()
     });
     let default = Memo::new(move |_| settings.get().and_then(Result::ok).and_then(|s| s.connection_id));
+    let recent = recent();
 
     view! {
         <div class="stack narrow">
@@ -56,7 +59,8 @@ pub fn ConnectionsPage() -> impl IntoView {
                             }
                                 .into_any()
                         }
-                        Ok(items) => {
+                        Ok(mut items) => {
+                            recent.sort(&mut items, Used::Connection, |c| c.id, default.get());
                             items
                                 .into_iter()
                                 .map(|c| {
@@ -177,6 +181,7 @@ fn Keyring(
 ) -> impl IntoView {
     let editing = RwSignal::new(None::<Uuid>);
     let error = RwSignal::new(None::<String>);
+    let recent = recent();
     let names = move |ids: &[Uuid]| {
         connections.with(|list| {
             ids.iter()
@@ -245,7 +250,8 @@ fn Keyring(
     view! {
         <section class="card stack">
             {move || {
-                let list = keys.get();
+                let mut list = keys.get();
+                recent.sort(&mut list, Used::Key, |k| k.id, None);
                 if list.is_empty() {
                     view! { <p class="muted small">"No keys yet."</p> }.into_any()
                 } else {
@@ -549,9 +555,11 @@ fn ConnectionForm(
         });
     };
 
+    let recent = recent();
     let key_items = Signal::derive(move || {
-        keys.get()
-            .into_iter()
+        let mut list = keys.get();
+        recent.sort(&mut list, Used::Key, |k| k.id, None);
+        list.into_iter()
             .map(|k| Pick {
                 key: k.id.to_string(),
                 title: k.name,

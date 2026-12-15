@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shima_protocol::UserInfo;
 use shima_protocol::settings::{Persona, UserSettings};
+use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -16,6 +17,7 @@ use crate::chats::Avatar;
 use crate::dialog::{Yes, confirm};
 use crate::lorebooks::LorebookPicker;
 use crate::panel::links;
+use crate::recent::recent;
 use crate::socket::{ConnState, Socket};
 use crate::ui::{Actions, Choose, Field, Ic, Icon, Info, Lead, PageHeader, Pick};
 use crate::util::{chosen_file, new_id};
@@ -120,10 +122,13 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
         f.edit(&|s| set(s, id));
     };
     let username = StoredValue::new(user.username.clone());
+    let recent = recent();
     let persona_items = Signal::derive(move || {
         form.with(|s| {
-            s.personas
-                .iter()
+            let mut personas: Vec<_> = s.personas.iter().collect();
+            recent.sort(&mut personas, Used::Persona, |p| p.id, s.persona(None).map(|p| p.id));
+            personas
+                .into_iter()
                 .map(|p| {
                     let name = if p.name.trim().is_empty() { username.get_value() } else { p.name.clone() };
                     Pick {
@@ -137,11 +142,9 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
         })
     });
     let connection_items = Signal::derive(move || {
-        connections
-            .get()
-            .and_then(Result::ok)
-            .unwrap_or_default()
-            .into_iter()
+        let mut list = connections.get().and_then(Result::ok).unwrap_or_default();
+        recent.sort(&mut list, Used::Connection, |c| c.id, form.with(|s| s.connection_id));
+        list.into_iter()
             .map(|c| Pick {
                 key: c.id.to_string(),
                 title: c.name,
@@ -151,18 +154,6 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
             .collect::<Vec<_>>()
     });
     let preset_list = Memo::new(move |_| presets.get().and_then(Result::ok).unwrap_or_default());
-    let preset_items = Signal::derive(move || {
-        preset_list
-            .get()
-            .into_iter()
-            .map(|p| Pick {
-                key: p.id.to_string(),
-                title: p.name,
-                detail: None,
-                lead: Some(Lead::Icon(Ic::Presets)),
-            })
-            .collect::<Vec<_>>()
-    });
     // With none chosen (or it was deleted), replies use the first by name:
     // show that one.
     let current_preset = Signal::derive(move || {
@@ -172,6 +163,19 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                 .or_else(|| list.iter().min_by_key(|p| p.name.to_lowercase()).map(|p| p.id))
                 .map(|id| id.to_string())
         })
+    });
+    let preset_items = Signal::derive(move || {
+        let mut list = preset_list.get();
+        let first = current_preset.get().and_then(|k| Uuid::parse_str(&k).ok());
+        recent.sort(&mut list, Used::Preset, |p| p.id, first);
+        list.into_iter()
+            .map(|p| Pick {
+                key: p.id.to_string(),
+                title: p.name,
+                detail: None,
+                lead: Some(Lead::Icon(Ic::Presets)),
+            })
+            .collect::<Vec<_>>()
     });
 
     view! {
@@ -260,8 +264,10 @@ fn PersonasForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
     // One persona is open for editing at a time; the rest are one line each.
     let open = RwSignal::new(None::<Uuid>);
     let filter = RwSignal::new(String::new());
+    let recent = recent();
     let add_persona = move |_| {
         let persona = Persona { id: new_id(), ..Persona::default() };
+        recent.touch(Used::Persona, persona.id);
         edit(&|s| {
             s.personas.push(persona.clone());
             if s.personas.len() == 1 {
@@ -274,7 +280,7 @@ fn PersonasForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
     let default_id = move || form.with(|s| s.persona(None).map(|p| p.id));
     let ids = move || {
         let q = filter.get().to_lowercase();
-        form.with(|s| {
+        let mut ids = form.with(|s| {
             s.personas
                 .iter()
                 .filter(|p| {
@@ -285,7 +291,9 @@ fn PersonasForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                 })
                 .map(|p| p.id)
                 .collect::<Vec<_>>()
-        })
+        });
+        recent.sort(&mut ids, Used::Persona, |id| *id, default_id());
+        ids
     };
     let many = move || form.with(|s| s.personas.len() > 5);
 

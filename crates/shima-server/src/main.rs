@@ -24,6 +24,7 @@ mod sessions;
 mod settings;
 mod state;
 mod storage;
+mod usage;
 mod users;
 mod versions;
 mod ws;
@@ -126,6 +127,7 @@ async fn serve(
     let settings = SettingsStore::load(data.settings_file(), data.personas_dir())?;
     let presets = PresetStore::load(data.presets_dir())?;
     let lorebooks = LorebookStore::load(data.lorebooks_dir())?;
+    let usage = usage::UsageStore::load(data.usage_file())?;
     let chats = ChatHub::load(data.chats_dir())?;
     let http = shima_providers::http_client();
     let (changes, _) = broadcast::channel(64);
@@ -138,6 +140,7 @@ async fn serve(
         settings,
         presets,
         lorebooks,
+        usage,
         chats,
         edits: versions::EditLock::default(),
         models: model_cache::ModelCache::default(),
@@ -157,6 +160,7 @@ async fn serve(
         .nest("/presets", api_presets::routes())
         .nest("/lorebooks", api_lorebooks::routes())
         .route("/tokens", axum::routing::post(api_tokens::count))
+        .route("/usage", get(api_settings::usage))
         .route("/ws", get(ws::upgrade))
         .fallback(|| async { ApiErr::new(StatusCode::NOT_FOUND, "no such API endpoint") });
 

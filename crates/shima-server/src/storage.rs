@@ -40,6 +40,11 @@ impl DataDir {
         self.root.join("settings.json")
     }
 
+    /// When things were last used (usage.rs).
+    pub fn usage_file(&self) -> PathBuf {
+        self.root.join("usage.json")
+    }
+
     /// Persona pictures, one file per persona id.
     pub fn personas_dir(&self) -> PathBuf {
         self.root.join("personas")

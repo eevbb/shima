@@ -66,6 +66,7 @@ async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
         settings: SettingsStore::load(dir.join("settings.json"), dir.join("personas")).unwrap(),
         presets: PresetStore::load(dir.join("presets")).unwrap(),
         lorebooks: LorebookStore::load(dir.join("lorebooks")).unwrap(),
+        usage: crate::usage::UsageStore::load(dir.join("usage.json")).unwrap(),
         edits: crate::versions::EditLock::default(),
         models: crate::model_cache::ModelCache::default(),
         chats: ChatHub::load(dir.join("chats")).unwrap(),
@@ -192,6 +193,13 @@ async fn two_watchers_see_the_same_live_chat() {
         assert_eq!(outcome, GenerationOutcome::Done);
         assert_eq!(streamed, "Hello, {{user}}!");
     }
+
+    // Writing it used the connection, the preset and the persona.
+    let last = state.usage.get(user.id).await;
+    let connection = state.settings.get(user.id).await.connection_id.unwrap();
+    assert!(last.connections.contains_key(&connection));
+    assert!(last.personas.contains_key(&Uuid::from_u128(1)));
+    assert_eq!(last.presets.len(), 1);
 
     // The prompt had the greeting and the user's message, macros rendered.
     let request = &mock.received_requests().await.unwrap()[0];

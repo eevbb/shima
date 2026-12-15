@@ -541,6 +541,64 @@ pub mod settings {
     }
 }
 
+pub mod usage {
+    //! When each of a user's things was last used, so lists can show the
+    //! latest first (`GET /api/usage`).
+    use std::collections::HashMap;
+
+    use super::{Deserialize, Serialize, Uuid};
+
+    /// The kinds of things whose use is kept.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Used {
+        Persona,
+        Preset,
+        Connection,
+        Lorebook,
+        Key,
+    }
+
+    /// Milliseconds since the epoch, by kind and id; what was never used
+    /// isn't there.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct LastUsed {
+        pub personas: HashMap<Uuid, u64>,
+        pub presets: HashMap<Uuid, u64>,
+        pub connections: HashMap<Uuid, u64>,
+        pub lorebooks: HashMap<Uuid, u64>,
+        pub keys: HashMap<Uuid, u64>,
+    }
+
+    impl LastUsed {
+        pub fn of(&self, kind: Used) -> &HashMap<Uuid, u64> {
+            match kind {
+                Used::Persona => &self.personas,
+                Used::Preset => &self.presets,
+                Used::Connection => &self.connections,
+                Used::Lorebook => &self.lorebooks,
+                Used::Key => &self.keys,
+            }
+        }
+
+        pub fn of_mut(&mut self, kind: Used) -> &mut HashMap<Uuid, u64> {
+            match kind {
+                Used::Persona => &mut self.personas,
+                Used::Preset => &mut self.presets,
+                Used::Connection => &mut self.connections,
+                Used::Lorebook => &mut self.lorebooks,
+                Used::Key => &mut self.keys,
+            }
+        }
+
+        /// When `id` was last used (0: never).
+        pub fn at(&self, kind: Used, id: Uuid) -> u64 {
+            self.of(kind).get(&id).copied().unwrap_or(0)
+        }
+    }
+}
+
 pub mod lorebooks {
     //! Standalone lorebooks (the books themselves are `shima_core::lorebook::Lorebook`).
 
@@ -608,6 +666,8 @@ pub mod ws {
         Settings,
         Presets,
         Lorebooks,
+        /// When things were last used (`usage::LastUsed`).
+        Usage,
     }
 
     /// Messages sent by the server over `/api/ws`.

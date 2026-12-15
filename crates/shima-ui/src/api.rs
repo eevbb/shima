@@ -311,6 +311,11 @@ pub async fn delete_chat(id: Uuid) -> Result<(), String> {
     delete(&format!("/api/chats/{id}")).await
 }
 
+/// When the user's things were last used (recent.rs).
+pub async fn usage() -> Result<shima_protocol::usage::LastUsed, String> {
+    get_json("/api/usage").await
+}
+
 pub async fn settings() -> Result<UserSettings, String> {
     get_json("/api/settings").await
 }

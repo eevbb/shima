@@ -12,6 +12,7 @@ use shima_protocol::chat::{
     Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply,
 };
 use shima_protocol::settings::{Persona, UserSettings};
+use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
@@ -25,6 +26,7 @@ use crate::inspector::PromptInspector;
 use crate::lorebooks::{Locked, LockedBook, LoreSwitch, LorebookPicker};
 use crate::markdown::to_html;
 use crate::panel::{Here, SidePanel, close_chat_href, links};
+use crate::recent::recent;
 use crate::reply_with::{ReplyWith, next_reply};
 use crate::socket::{ChatView, Socket};
 use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, PageHeader, Pick};
@@ -622,6 +624,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
 
     // Who it's from, while editing: the character, then the persona you're
     // using, then your other personas.
+    let recent = recent();
     let author_items = Signal::derive(move || {
         let mut items = vec![Pick {
             key: "character".into(),
@@ -631,7 +634,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         }];
         let current = ctx.persona().map(|p| p.id);
         let mut personas = ctx.settings.with(|s| s.as_ref().map(|s| s.personas.clone()).unwrap_or_default());
-        personas.sort_by_key(|p| Some(p.id) != current);
+        recent.sort(&mut personas, Used::Persona, |p| p.id, current);
         items.extend(personas.into_iter().map(|p| Pick {
             key: p.id.to_string(),
             title: p.name.clone(),
@@ -892,6 +895,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
     });
     let personas = move || ctx.settings.with(|s| s.as_ref().map(|s| s.personas.clone()).unwrap_or_default());
     let playing = move || ctx.persona().map(|p| p.id);
+    let recent = recent();
     // Who you write as, picked as a message's author is: the character, or
     // one of your personas (picking one makes it the chat's persona). The
     // picture beside the box is theirs.
@@ -929,7 +933,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
             });
         }
         let playing = playing();
-        personas.sort_by_key(|p| Some(p.id) != playing);
+        recent.sort(&mut personas, Used::Persona, |p| p.id, playing);
         items.extend(personas.into_iter().map(|p| Pick {
             key: p.id.to_string(),
             title: display(&p),

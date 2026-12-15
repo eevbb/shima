@@ -12,6 +12,7 @@ use shima_protocol::characters::{
     CharacterDefaults, CharacterDetail, CharacterFields, CharacterRenamed, CharacterSummary, ExportFormat,
     RenameCharacter, card_lorebook_name,
 };
+use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -119,13 +120,16 @@ async fn set_lorebook(
 
 /// Link standalone lorebooks to the character (replacing the list).
 async fn set_linked_lorebooks(
-    AuthUser(_): AuthUser,
+    AuthUser(user): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Json(ids): Json<Vec<Uuid>>,
 ) -> ApiResult<Json<CharacterDetail>> {
+    let old = state.characters.linked_lorebooks(id).await;
+    let added: Vec<_> = ids.iter().filter(|b| !old.contains(b)).map(|b| (Used::Lorebook, *b)).collect();
     state.characters.set_linked_lorebooks(id, ids).await?;
     state.notify(Resource::Characters);
+    state.used(user.id, added).await;
     Ok(Json(state.characters.detail(id).await?))
 }
 
@@ -145,8 +149,14 @@ async fn set_defaults(
     {
         return Err(ApiErr::bad_request("that preset no longer exists"));
     }
+    let old = state.characters.defaults(id).await;
+    let chosen = [
+        defaults.persona_id.filter(|p| old.persona_id != Some(*p)).map(|p| (Used::Persona, p)),
+        defaults.preset_id.filter(|p| old.preset_id != Some(*p)).map(|p| (Used::Preset, p)),
+    ];
     state.characters.set_defaults(id, defaults).await?;
     state.notify(Resource::Characters);
+    state.used(user.id, chosen.into_iter().flatten()).await;
     Ok(Json(state.characters.detail(id).await?))
 }
 
