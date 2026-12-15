@@ -28,6 +28,8 @@ pub struct Inner {
     pub chats: ChatHub,
     /// Checks and applies saves of versioned things one at a time.
     pub edits: crate::versions::EditLock,
+    /// The models each provider lists, fetched once.
+    pub models: crate::model_cache::ModelCache,
     /// Shared HTTP client for provider requests (connection pooling).
     pub http: shima_providers::reqwest::Client,
     /// Tells every WebSocket when a list (characters, chats...) changed.

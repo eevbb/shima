@@ -31,6 +31,15 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/model-lists":
+            # How many times the model list was asked for.
+            body = str(LISTED[0]).encode()
+            self.send_response(200)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        LISTED[0] += 1
         # A long list, the real ones in the middle, to see the picker open
         # around the picked one.
         models = [f"filler-{i:02}" for i in range(40)] + ["mock-large", "mock-small", "other-model"] + [f"zfill-{i:02}" for i in range(40)]
@@ -58,5 +67,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 LAST = [b"{}"]
+LISTED = [0]
 DELAY = float(sys.argv[2]) if len(sys.argv) > 2 else 0.02
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()

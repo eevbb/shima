@@ -210,7 +210,7 @@ pub mod connections {
     }
 
     /// How the credential is attached to requests.
-    #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
     pub enum AuthHeader {
         /// Whatever the provider normally uses.
@@ -290,6 +290,9 @@ pub mod connections {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ProbeModels {
         pub input: ConnectionInput,
+        /// Ask the provider again instead of using the list fetched before.
+        #[serde(default)]
+        pub refresh: bool,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

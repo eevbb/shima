@@ -75,18 +75,28 @@ pub fn ReplyWith(
         );
     };
 
-    // The provider's models, fetched when the list opens; until then, the
-    // current one.
+    // The provider's models, asked for when the list opens (the server
+    // keeps them after the first time); until then, the current one. They're
+    // kept here until the connection is another one: picking a model changes
+    // the connection, but not its list.
+    let connection_id = Memo::new(move |_| connection.with(|c| c.as_ref().map(|c| c.id)));
     let models = RwSignal::new(None::<Result<Vec<String>, String>>);
     Effect::new(move |_| {
-        connection.track();
+        connection_id.track();
         models.set(None);
     });
     let fetch_models = Callback::new(move |()| {
-        let Some(id) = connection.get_untracked().map(|c| c.id) else { return };
+        let Some(id) = connection_id.get_untracked() else { return };
+        if matches!(models.get_untracked(), Some(Ok(_))) {
+            return;
+        }
         spawn_local(async move {
             let list = api::connection_models(id).await.map(|l| l.into_iter().map(|m| m.id).collect());
-            models.set(Some(list));
+            // The list is for the connection it was asked for, and the chat
+            // may have closed meanwhile.
+            if connection_id.try_get_untracked() == Some(Some(id)) {
+                let _ = models.try_set(Some(list));
+            }
         });
     });
     let model_items = Signal::derive(move || {

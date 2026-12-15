@@ -2,10 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use serde::Deserialize;
 use shima_core::Role;
 use shima_protocol::UserInfo;
 use shima_protocol::connections::{
@@ -152,14 +153,23 @@ async fn remove(
     Ok(Json(()))
 }
 
+#[derive(Deserialize)]
+struct ModelsQuery {
+    /// Ask the provider again instead of using the list fetched before.
+    #[serde(default)]
+    refresh: bool,
+}
+
+/// The models the connection's provider lists (fetched once, then kept).
 async fn models(
     AuthUser(user): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    Query(query): Query<ModelsQuery>,
 ) -> ApiResult<Json<Vec<ModelInfo>>> {
     require_admin(&user)?;
     let (endpoint, _) = state.connections.endpoint(id).await?;
-    Ok(Json(shima_providers::list_models(&state.http, &endpoint).await?))
+    Ok(Json(state.models.get(&state.http, endpoint, query.refresh).await?))
 }
 
 async fn probe_models(
@@ -169,7 +179,7 @@ async fn probe_models(
 ) -> ApiResult<Json<Vec<ModelInfo>>> {
     require_admin(&user)?;
     let endpoint = state.connections.probe_endpoint(probe.input).await?;
-    Ok(Json(shima_providers::list_models(&state.http, &endpoint).await?))
+    Ok(Json(state.models.get(&state.http, endpoint, probe.refresh).await?))
 }
 
 /// Send a tiny real request and report what came back.

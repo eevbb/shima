@@ -67,6 +67,7 @@ async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
         presets: PresetStore::load(dir.join("presets")).unwrap(),
         lorebooks: LorebookStore::load(dir.join("lorebooks")).unwrap(),
         edits: crate::versions::EditLock::default(),
+        models: crate::model_cache::ModelCache::default(),
         chats: ChatHub::load(dir.join("chats")).unwrap(),
         http: shima_providers::http_client(),
         changes: broadcast::channel(16).0,

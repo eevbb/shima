@@ -404,17 +404,22 @@ fn ConnectionForm(
     };
 
     let fetched = RwSignal::new(false);
-    let fetch_models = move || {
+    // The server keeps each provider's list once fetched; `refresh` asks
+    // the provider again.
+    let fetch_models = move |refresh: bool| {
         fetched.set(true);
         models_status.set(Some(Ok("Fetching the model list…".into())));
-        let probe = ProbeModels { input: input() };
+        let probe = ProbeModels { input: input(), refresh };
         spawn_local(async move {
+            // The editor may have closed meanwhile.
             match api::probe_models(&probe).await {
                 Ok(list) => {
-                    models.set(list);
-                    models_status.set(None);
+                    let _ = models.try_set(list);
+                    let _ = models_status.try_set(None);
                 }
-                Err(e) => models_status.set(Some(Err(e))),
+                Err(e) => {
+                    let _ = models_status.try_set(Some(Err(e)));
+                }
             }
         });
     };
@@ -548,12 +553,12 @@ fn ConnectionForm(
             })}
             {move || key_error.get().map(|e| view! { <p class="error small">{e}</p> })}
             <div class="field">
-                <span class="field-head"><FieldLabel text="Model" info="The model replies are written by. Type any model name, or open the list beside it to search the provider's models (fetched when you open it). Whatever is in the box is sent as is.\n\nSome servers (local ones, proxies) don't list models; type the name then." /></span>
+                <span class="field-head"><FieldLabel text="Model" info="The model replies are written by. Type any model name, or open the list beside it to search the provider's models (fetched the first time, then kept; ↻ fetches them again). Whatever is in the box is sent as is.\n\nSome servers (local ones, proxies) don't list models; type the name then." /></span>
                 <div class="row tight">
                     <Combobox
                         value=model
                         options=Signal::derive(move || models.get().into_iter().map(|m| ComboOption { value: m.id, label: m.name }).collect::<Vec<_>>())
-                        on_open=Callback::new(move |()| if !fetched.get_untracked() { fetch_models() })
+                        on_open=Callback::new(move |()| if !fetched.get_untracked() { fetch_models(false) })
                         empty=Signal::derive(move || {
                             if fetched.get() {
                                 "This server lists no models: type the name in the box.".to_owned()
@@ -564,7 +569,7 @@ fn ConnectionForm(
                         placeholder="e.g. gpt-4o, claude-sonnet-5-5"
                         search="Search models"
                     />
-                    <button type="button" class="icon" title="Fetch the model list again" on:click=move |_| fetch_models()>
+                    <button type="button" class="icon" title="Fetch the model list again from the provider" on:click=move |_| fetch_models(true)>
                         <Icon icon=Ic::Refresh />
                     </button>
                 </div>

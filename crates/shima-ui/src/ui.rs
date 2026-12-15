@@ -906,7 +906,8 @@ pub fn SearchList(
         let Some(i) = shown.with_untracked(|s| s.iter().position(|o| o.key == key)) else { return };
         highlight.set(Some(i));
         request_animation_frame(move || {
-            let Some(ul) = list_ref.get_untracked() else { return };
+            // The list may have closed within the frame.
+            let Some(ul) = list_ref.try_get_untracked().flatten() else { return };
             let Some(li) = ul.children().item(u32::try_from(i).unwrap_or(u32::MAX)) else { return };
             let (l, u) = (li.get_bounding_client_rect(), ul.get_bounding_client_rect());
             let mid = l.top() - u.top() + f64::from(ul.scroll_top())

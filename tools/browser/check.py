@@ -17,7 +17,12 @@ desktop and a phone size. It:
 Needs: Python 3.10+, `pip install playwright`, `python -m playwright install chromium`,
 and for building: cargo and trunk.
 
-    python tools/browser/check.py [--no-build] [--out DIR] [--only NAME] [--headed]
+    python tools/browser/check.py [--no-build] [--only NAME,...] [--size desktop|phone] [-j N] [--headed]
+
+Pages and checks run in parallel workers (-j per size), each with its own
+shima and data; each worker's output is in the output directory. How long
+each took is kept in target/browser-check-times.json to share them out
+evenly next time.
 
 Exits non-zero if anything failed; the screenshots are kept either way.
 """
@@ -489,7 +494,11 @@ def check_message_editor(s, ids):
     f.check(w, 0 <= top < vh, "the editor is in view")
     s.shot("message-editor", whole=False)
     page.locator("button", has_text="Cancel").click()
-    # A short message gets a small editor that grows while typing.
+    # A short message gets a small editor that grows while typing. Its own
+    # message: checks run in any order.
+    page.locator(".composer textarea").fill("A short one.")
+    page.locator(".composer button[type=submit]").click()
+    page.wait_for_selector(".composer button[type=submit]", timeout=20000)  # the reply is done
     last = page.locator("article.msg.user").last
     last.hover()
     last.locator("button[title=Edit]").click()
@@ -1492,7 +1501,7 @@ def check_character_browsing(s, ids):
         f.check(w, page.locator(".side-panel.open").count() == 0, "on a phone a chat opens on its own")
         page.go_back()
     else:
-        f.check(w, page.locator(".side-panel.open .character-hub h1", has_text="Aki").count() == 1,
+        f.check(w, appears(page.locator(".side-panel.open .character-hub h1", has_text="Aki")),
                 "the page a chat was opened from stays beside it")
         page.locator(".chat-head a.chat-close").click()
     hub.locator(".character-head").wait_for()
@@ -1541,6 +1550,16 @@ def check_character_browsing(s, ids):
     s.no_errors("browsing")
 
 
+def appears(locator, timeout=3000):
+    """Whether `locator` shows up within `timeout` ms (what follows a click
+    may take a moment)."""
+    try:
+        locator.first.wait_for(timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
 def wait_saved(page):
     """Wait for every open editor to have saved (autosave.rs)."""
     page.wait_for_timeout(100)  # the editor notices a change on the next tick
@@ -1559,6 +1578,54 @@ def go(page, path):
 def mock_last():
     with urllib.request.urlopen(f"http://127.0.0.1:{MOCK_PORT}/last") as r:
         return r.read().decode()
+
+
+def mock_model_lists():
+    """How many times the mock provider was asked for its models."""
+    with urllib.request.urlopen(f"http://127.0.0.1:{MOCK_PORT}/model-lists") as r:
+        return int(r.read())
+
+
+def check_model_cache(s, ids):
+    print(f"- {s.name} model lists are kept")
+    page, f, w = s.page, s.failures, s.where("model cache")
+    api = s.context.request
+    conn = next(c for c in api.get("/api/connections").json() if c["name"] == "Mock")
+    api.post(f"/api/connections/{conn['id']}/models")
+    start = mock_model_lists()
+    # In a chat: opening the model list again, and after picking, asks nobody.
+    chat = api.post("/api/chats", data={"character_id": ids["aki"]}).json()
+    s.goto(f"/chat/{chat['id']}")
+    chip = page.locator(".reply-with button.choose-button[aria-label=Model]")
+    current = chip.inner_text().strip()
+    for _ in range(2):
+        chip.click()
+        page.wait_for_selector(".search-pop li[role=option]", timeout=5000)
+        page.keyboard.press("Escape")
+    other = "mock-small" if "mock-small" not in current else "mock-large"
+    chip.click()
+    page.locator(".search-pop li[role=option]", has_text=other).click()
+    page.wait_for_function(f"document.querySelector('.reply-with button[aria-label=Model]').innerText.includes('{other}')", timeout=5000)
+    chip.click()
+    page.wait_for_selector(".search-pop li[role=option]", timeout=5000)
+    page.keyboard.press("Escape")
+    f.check(w, mock_model_lists() == start, f"the chat's model list is fetched once and kept ({mock_model_lists() - start} more fetches)")
+    # Editing the connection: the same list, until ↻ asks again.
+    s.goto("/connections")
+    page.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()
+    page.locator(".combobox-toggle").click()
+    page.wait_for_selector(".combobox-list li[role=option]", timeout=5000)
+    page.keyboard.press("Escape")
+    f.check(w, mock_model_lists() == start, "the connection editor uses the same list")
+    page.locator("button[title='Fetch the model list again from the provider']").click()
+    for _ in range(50):  # the fetch goes through the server
+        if mock_model_lists() > start:
+            break
+        page.wait_for_timeout(100)
+    f.check(w, mock_model_lists() == start + 1, f"↻ fetches it again ({mock_model_lists() - start})")
+    api.put(f"/api/connections/{conn['id']}/model", data=json.dumps(current), headers={"content-type": "application/json"})
+    api.delete(f"/api/chats/{chat['id']}")
+    s.no_errors("model cache")
 
 
 def picked_centred(page):
@@ -1800,7 +1867,8 @@ def check_library(s, ids):
     shapes_ok("the chat page")
     phone = page.viewport_size["width"] <= 600
     if not phone:
-        f.check(w, page.locator(".side-panel.open ul.list.card .list-item").count() == 1,
+        f.check(w, appears(page.locator(".side-panel.open ul.list.card .list-item")) and
+                page.locator(".side-panel.open ul.list.card .list-item").count() == 1,
                 "the filtered chats list stays beside the chat opened from it")
     page.locator(".chat-head a.chat-close").click()
     if phone:
@@ -2032,9 +2100,18 @@ def fresh_server(exe, log_path):
         shutil.rmtree(data, ignore_errors=True)
 
 
-def run_viewport(browser, name, opts, out, failures, ids, only):
-    s = Session(browser, name, opts, out, failures)
-    pages = [
+# ---------------------------------------------------------------- runner
+#
+# The work is split into items (a page pass or a check, at one size) shared
+# out between workers that run side by side. Each worker is this script run
+# again with --worker: its own shima, data, mock provider and browser, so
+# workers can't change each other's data. Within a worker items run one
+# after another on one fresh set of data per size, as the whole suite once
+# did; a check mustn't rely on another having run before it.
+
+def pages(ids):
+    """Every page, screenshotted and checked for layout: (label, path, prepare)."""
+    return [
         ("chats", "/", None),
         ("chat", f"/chat/{ids['chat']}", None),
         ("characters", "/characters", None),
@@ -2056,31 +2133,94 @@ def run_viewport(browser, name, opts, out, failures, ids, only):
         ("chat-prompt", f"/chat/{ids['chat']}/prompt", None),
         ("connection-edit", "/connections", lambda pg: pg.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()),
     ]
-    checks = [check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
-              check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
-              check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
-              check_character_editor, check_stop_sequences]
-    for label, path, prep in pages:
-        if only and not any(o in label for o in only.split(",")):
-            continue
-        try:
-            # The page's own header: on a phone, a character opened from the
-            # list replaces the list's.
-            s.page_pass(label, path, ready=".character-hub .page-head" if label == "characters-open" else ".page-head, .chat-head", before_shot=prep)
-        except Exception as e:
-            failures.add(s.where(label), f"{label}: crashed: {e}")
-    for check in checks:
-        if only and not any(o in check.__name__ for o in only.split(",")):
-            continue
-        try:
-            check(s, ids)
-        except Exception as e:
-            failures.add(s.where(check.__name__), f"{check.__name__} crashed: {e}\n{traceback.format_exc(limit=3)}")
+
+
+CHECKS = [
+    check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
+    check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
+    check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
+    check_character_editor, check_stop_sequences, check_model_cache,
+]
+
+SIZES = {"desktop": DESKTOP, "phone": PHONE}
+TIMES = ROOT / "target" / "browser-check-times.json"
+
+
+class Placeholder(dict):
+    """Ids for listing the page labels before anything is seeded."""
+    def __missing__(self, key):
+        return "x"
+
+
+def all_items(only):
+    names = [label for label, _, _ in pages(Placeholder())] + [c.__name__ for c in CHECKS]
+    if only:
+        names = [n for n in names if any(o in n for o in only.split(","))]
+    return [(size, n) for size in SIZES for n in names]
+
+
+def run_items(browser, size, items, out, failures, ids, times):
+    s = Session(browser, size, SIZES[size], out, failures)
+    by_label = {label: (path, prep) for label, path, prep in pages(ids)}
+    by_name = {c.__name__: c for c in CHECKS}
+    for name in items:
+        began = time.monotonic()
+        if name in by_label:
+            path, prep = by_label[name]
             try:
-                s.shot(f"crash-{check.__name__}", whole=False)
-            except Exception:
-                pass
+                # The page's own header: on a phone, a character opened from the
+                # list replaces the list's.
+                s.page_pass(name, path, ready=".character-hub .page-head" if name == "characters-open" else ".page-head, .chat-head", before_shot=prep)
+            except Exception as e:
+                failures.add(s.where(name), f"{name}: crashed: {e}")
+        else:
+            try:
+                by_name[name](s, ids)
+            except Exception as e:
+                failures.add(s.where(name), f"{name} crashed: {e}\n{traceback.format_exc(limit=3)}")
+                try:
+                    s.shot(f"crash-{name}", whole=False)
+                except Exception:
+                    pass
+        times[f"{size}:{name}"] = round(time.monotonic() - began, 1)
     s.context.close()
+
+
+def worker(spec):
+    """Run one share of the items; results go to a JSON file."""
+    global PORT, MOCK_PORT, BASE
+    PORT, MOCK_PORT = spec["port"], spec["mock_port"]
+    BASE = f"http://127.0.0.1:{PORT}"
+    out = Path(spec["out"])
+    failures, times = Failures(), {}
+    mock = subprocess.Popen([sys.executable, str(Path(__file__).with_name("mock_provider.py")), str(MOCK_PORT), "0.05"])
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=not spec["headed"])
+            with fresh_server(Path(spec["exe"]), out / f"server-{spec['size']}-{spec['n']}.log") as ids:
+                run_items(browser, spec["size"], spec["items"], out, failures, ids, times)
+            browser.close()
+    except Exception as e:
+        failures.add(f"[{spec['size']}] worker {spec['n']}", f"worker crashed: {e}\n{traceback.format_exc(limit=3)}")
+    finally:
+        mock.terminate()
+        mock.wait()
+    Path(spec["result"]).write_text(json.dumps({"failures": failures.items, "times": times}))
+
+
+def share(items, jobs, times):
+    """Split each size's items between `jobs` workers, longest first, by
+    how long they took last time."""
+    shares = []
+    for size in SIZES:
+        mine = sorted((n for sz, n in items if sz == size), key=lambda n: -times.get(f"{size}:{n}", 20))
+        bins = [[0.0, []] for _ in range(min(jobs, len(mine)))]
+        for n in mine:
+            b = min(bins, key=lambda b: b[0])
+            b[0] += times.get(f"{size}:{n}", 20)
+            b[1].append(n)
+        shares += [(size, b[1]) for b in bins]
+    return shares
 
 
 def main():
@@ -2088,9 +2228,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--out", default=str(ROOT / "target" / "browser-check"))
-    ap.add_argument("--only", help="run only checks whose name contains this (or one of these, comma-separated)")
+    ap.add_argument("--only", help="run only pages and checks whose name contains this (or one of these, comma-separated)")
+    ap.add_argument("--size", choices=list(SIZES), help="only this size (default: all)")
+    ap.add_argument("-j", "--jobs", type=int, default=max(1, min(8, (os.cpu_count() or 2) // 3)),
+                    help="workers per size, side by side (default: a third of the CPUs, at most 8)")
     ap.add_argument("--headed", action="store_true")
+    ap.add_argument("--worker", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.worker:
+        worker(json.loads(args.worker))
+        return
     out = Path(args.out)
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True, exist_ok=True)
@@ -2104,30 +2251,48 @@ def main():
     # Trunk runs from the UI's folder: a relative CARGO_TARGET_DIR would put
     # a second build there.
     os.environ["CARGO_TARGET_DIR"] = str(target)
+    began = time.monotonic()
     if not args.no_build:
         subprocess.run(["trunk", "build"], cwd=ROOT / "crates" / "shima-ui", check=True)
         subprocess.run(["cargo", "build", "-p", "shima-server"], cwd=ROOT, check=True)
+    built = time.monotonic()
 
-    mock = subprocess.Popen([sys.executable, str(Path(__file__).with_name("mock_provider.py")), str(MOCK_PORT), "0.05"])
-    failures = Failures()
+    items = [(sz, n) for sz, n in all_items(args.only) if not args.size or sz == args.size]
+    if not items:
+        sys.exit(f"nothing matches --only {args.only}")
     try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=not args.headed)
-            for name, opts in [("desktop", DESKTOP), ("phone", PHONE)]:
-                # Each viewport starts from the same fresh data, so what one
-                # run changes (order, personas...) can't affect the other.
-                with fresh_server(exe, out / f"server-{name}.log") as ids:
-                    run_viewport(browser, name, opts, out, failures, ids, args.only)
-            browser.close()
-    finally:
-        mock.terminate()
-        mock.wait()
+        times = json.loads(TIMES.read_text())
+    except (OSError, ValueError):
+        times = {}
+    shares = share(items, args.jobs, times)
+    procs = []
+    for n, (size, names) in enumerate(shares):
+        spec = {"n": n, "size": size, "items": names, "port": PORT + 2 * n, "mock_port": MOCK_PORT + 2 * n,
+                "out": str(out), "exe": str(exe), "headed": args.headed, "result": str(out / f"worker-{n}.json")}
+        log = open(out / f"worker-{n}.log", "w", encoding="utf-8")
+        procs.append((spec, log, subprocess.Popen([sys.executable, __file__, "--worker", json.dumps(spec)],
+                                                  stdout=log, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUTF8": "1"})))
+    print(f"{len(items)} pages and checks, {len(procs)} workers (logs in {out})")
+    failures = []
+    for spec, log, proc in procs:
+        proc.wait()
+        log.close()
+        try:
+            result = json.loads(Path(spec["result"]).read_text())
+        except (OSError, ValueError):
+            result = {"failures": [f"[{spec['size']}] worker {spec['n']}: it stopped without results; see worker-{spec['n']}.log"], "times": {}}
+        failures += result["failures"]
+        times.update(result["times"])
+    TIMES.write_text(json.dumps(times, indent=1, sort_keys=True))
 
-    print(f"\nScreenshots: {out}")
-    if failures.items:
-        print(f"{len(failures.items)} failed:")
-        for item in failures.items:
-            print("  " + item.split("\n")[0])
+    slowest = sorted(((t, k) for k, t in times.items() if k.split(":", 1)[1] in {n for _, n in items}), reverse=True)[:5]
+    print(f"build {built - began:.0f}s, checks {time.monotonic() - built:.0f}s; slowest: "
+          + ", ".join(f"{k} {t:.0f}s" for t, k in slowest))
+    print(f"Screenshots: {out}")
+    if failures:
+        print(f"{len(failures)} failed:")
+        for item in failures:
+            print("  " + item.replace("\n", "\n    "))
         sys.exit(1)
     print("all good")
 

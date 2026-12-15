@@ -199,7 +199,8 @@ pub async fn delete_key(id: Uuid) -> Result<(), String> {
     delete(&format!("/api/keys/{id}")).await
 }
 
-/// The models a saved connection's provider lists.
+/// The models a saved connection's provider lists (the server keeps the
+/// list it fetched first).
 pub async fn connection_models(id: Uuid) -> Result<Vec<ModelInfo>, String> {
     let req = Request::post(&format!("/api/connections/{id}/models"));
     decode(req.send().await.map_err(network_error)?).await

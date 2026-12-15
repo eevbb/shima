@@ -102,7 +102,7 @@ pub enum ProviderError {
 }
 
 /// Everything needed to talk to one provider account.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Endpoint {
     pub provider: ProviderKind,
     /// Overrides the provider's default URL (reverse proxies, custom servers).

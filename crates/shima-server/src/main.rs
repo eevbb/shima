@@ -18,6 +18,7 @@ mod connections;
 mod error;
 mod host_guard;
 mod lorebooks;
+mod model_cache;
 mod presets;
 mod sessions;
 mod settings;
@@ -139,6 +140,7 @@ async fn serve(
         lorebooks,
         chats,
         edits: versions::EditLock::default(),
+        models: model_cache::ModelCache::default(),
         http,
         changes,
         shutdown: shutdown_rx,
