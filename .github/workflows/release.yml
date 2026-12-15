@@ -1,0 +1,125 @@
+# A release for each version tag (v1.2.3): the checks run first, then the
+# UI is built once (it's the same everywhere) and compiled into a server
+# binary for each platform, and the archives go on a GitHub release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # rustup reads rust-toolchain.toml: the pinned version, clippy,
+      # rustfmt and the wasm target.
+      - name: Install Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: The tag matches the version in Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml says $version."
+            exit 1
+          fi
+      # Format, clippy (native and wasm) and every test.
+      - name: cargo xtask check
+        run: cargo xtask check
+
+  ui:
+    name: Build the UI
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - name: trunk build --release
+        working-directory: crates/shima-ui
+        run: trunk build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          path: crates/shima-ui/dist
+          if-no-files-found: error
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: ui
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 so the binary runs on older glibc too.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, archive: tar.gz }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, archive: zip }
+          - { os: macos-latest, target: aarch64-apple-darwin, archive: tar.gz }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        shell: bash
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      # Release builds compile these files into the binary.
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: crates/shima-ui/dist
+      - name: cargo build --release
+        run: cargo build --release --package shima-server
+      - name: Package
+        shell: bash
+        run: |
+          name="shima-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir "$name"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/release/shima.exe "$name/"
+            7z a "$name.zip" "$name" > /dev/null
+          else
+            cp target/release/shima "$name/"
+            tar czf "$name.tar.gz" "$name"
+          fi
+          echo "ASSET=$name.${{ matrix.archive }}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: assets
+      - name: Checksums
+        working-directory: assets
+        run: sha256sum * > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: assets/*
+          generate_release_notes: true
+          # v1.2.3-rc.1 and the like are marked as pre-releases.
+          prerelease: ${{ contains(github.ref_name, '-') }}
