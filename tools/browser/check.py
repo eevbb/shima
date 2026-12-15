@@ -50,6 +50,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PORT = 18450
 MOCK_PORT = 18451
 BASE = f"http://127.0.0.1:{PORT}"
+# Narrower than this, a page opened beside a chat covers it instead (the
+# stylesheet's .side-panel media query).
+ONE_COLUMN = 800
 USER = {"username": "tester", "password": "correct horse battery"}
 
 DESKTOP = {"viewport": {"width": 1280, "height": 800}}
@@ -1174,6 +1177,50 @@ def check_chat_actions(s, ids):
     s.no_errors("chat actions")
 
 
+def check_chat_layout(s, ids):
+    print(f"- {s.name} chat layout")
+    s.goto(f"/chat/{ids['chat']}")
+    page, f, w = s.page, s.failures, s.where("chat layout")
+    page.wait_for_selector("article.msg")
+    phone = page.viewport_size["width"] <= 600
+    pic = page.locator("article.msg .avatar").first.bounding_box()
+    f.check(w, pic["width"] >= (48 if phone else 80) - 1, f"pictures in the chat are big ({pic['width']:.0f}px)")
+    # The empty box fills the height beside the picture.
+    mine = page.locator(".composer-avatar .avatar").bounding_box()
+    box = page.locator(".composer textarea").bounding_box()
+    f.check(w, abs(mine["width"] - pic["width"]) < 1, "the picture by the box is as big as the messages'")
+    if not phone:  # on a phone the pickers take two rows, already as tall
+        bottom, pic_bottom = box["y"] + box["height"], mine["y"] + mine["height"]
+        f.check(w, abs(bottom - pic_bottom) <= 3, f"the empty box reaches the bottom of the picture ({bottom:.0f} vs {pic_bottom:.0f})")
+    # The header: as it narrows, the tools and ✕ go to the next row together.
+    size = page.viewport_size
+    split = []
+    for width in range(1280 if not phone else 600, 299, -20):
+        page.set_viewport_size({"width": width, "height": size["height"]})
+        page.wait_for_timeout(30)
+        rows = page.evaluate("""() => {
+            const y = s => Math.round(document.querySelector(s).getBoundingClientRect().top);
+            return [y('.chat-title, .chat-head .rename'), y('.chat-tools .button'), y('.chat-close')];
+        }""")
+        if rows[1] != rows[2] and abs(rows[1] - rows[2]) > 8:
+            split.append((width, rows))
+        if width in (1000, 520, 340):
+            page.locator(".chat-head").screenshot(path=s.out / f"{s.name}-chat-head-{width}.png")
+    page.set_viewport_size(size)
+    f.check(w, not split, f"the first tool and ✕ stay on one row at every width ({split[:3]})")
+    # Two columns need room: in a small window a page opened from the chat
+    # covers it.
+    if not phone:
+        page.set_viewport_size({"width": 760, "height": size["height"]})
+        page.locator(".chat-tools a", has_text="Preset").click()
+        page.wait_for_selector(".side-panel.open .page-head")
+        panel = page.locator(".side-panel.open").bounding_box()
+        f.check(w, panel["x"] <= 1 and panel["width"] >= 759, f"at 760px a panel covers the chat ({panel})")
+        page.set_viewport_size(size)
+        page.go_back()
+    s.no_errors("chat layout")
+
+
 def check_keyring(s, ids):
     print(f"- {s.name} keyring")
     s.goto("/connections")
@@ -1355,7 +1402,7 @@ def check_lore_panel(s, ids):
 def check_side_panel(s, ids):
     print(f"- {s.name} pages beside a chat")
     page, f, w = s.page, s.failures, s.where("side panel")
-    phone = page.viewport_size["width"] <= 600
+    phone = page.viewport_size["width"] <= ONE_COLUMN
     chat = f"/chat/{ids['chat']}"
     s.goto(chat)
     panel = page.locator(".side-panel.open")
@@ -1471,7 +1518,7 @@ def check_side_panel(s, ids):
         page.evaluate("() => document.querySelector('.chat-head a.chat-close').click()")
     else:
         page.locator(".chat-head a.chat-close").click()
-    page.wait_for_function("location.pathname === (window.innerWidth <= 600 ? '/settings' : '/characters')", timeout=5000)
+    page.wait_for_function("location.pathname === (window.innerWidth <= " + str(ONE_COLUMN) + " ? '/settings' : '/characters')", timeout=5000)
     page.wait_for_selector(".page-head")
     f.check(w, page.locator(".chat-head").count() == 0, "closing the chat leaves its panel's page as the page")
     s.goto(chat)
@@ -1517,7 +1564,7 @@ def check_scroll_kept(s, ids):
 def check_character_browsing(s, ids):
     print(f"- {s.name} browsing characters")
     page, f, w = s.page, s.failures, s.where("browsing")
-    phone = page.viewport_size["width"] <= 600
+    phone = page.viewport_size["width"] <= ONE_COLUMN
     api = s.context.request
     brannoch = next(c["id"] for c in api.get("/api/characters").json() if c["name"].startswith("Brannoch"))
     s.goto("/characters")
@@ -1936,7 +1983,7 @@ def check_library(s, ids):
     page.locator("ul.list.card .list-item").first.click()
     page.wait_for_selector(".chat-head")
     shapes_ok("the chat page")
-    phone = page.viewport_size["width"] <= 600
+    phone = page.viewport_size["width"] <= ONE_COLUMN
     if not phone:
         f.check(w, appears(page.locator(".side-panel.open ul.list.card .list-item")) and
                 page.locator(".side-panel.open ul.list.card .list-item").count() == 1,
@@ -2210,7 +2257,7 @@ CHECKS = [
     check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
-    check_character_editor, check_stop_sequences, check_model_cache,
+    check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

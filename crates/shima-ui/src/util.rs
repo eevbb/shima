@@ -178,10 +178,10 @@ fn scroll_back(el: web_sys::Element, top: i32, restoring: StoredValue<bool>, unt
     }
 }
 
-/// A phone-sized screen (where the side panel is a sheet over the page).
-/// Matches the stylesheet's `max-width: 600px`.
+/// Too narrow for two columns: the side panel is a sheet over the page.
+/// Matches the stylesheet's `max-width: 800px` for `.side-panel`.
 pub fn narrow_screen() -> bool {
-    window().match_media("(max-width: 600px)").ok().flatten().is_some_and(|m| m.matches())
+    window().match_media("(max-width: 800px)").ok().flatten().is_some_and(|m| m.matches())
 }
 
 /// The first file chosen in an `<input type="file">` change event.

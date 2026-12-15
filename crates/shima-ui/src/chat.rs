@@ -321,6 +321,9 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
             <header class="chat-head">
                 {move || view! { <Avatar name=ctx.character_name() url=avatar.get() /> }}
                 {title_view}
+                // The tools and the close button go to the next row together
+                // when the title would get too short.
+                <div class="chat-head-end">
                 <nav class="chat-tools" aria-label="Open beside the chat">
                     {move || tool(
                         character_id.get().map(|c| format!("/characters/{c}?tab=card")),
@@ -351,6 +354,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 >
                     <Icon icon=Ic::Close />
                 </a>
+                </div>
             </header>
             {move || view.closed.get().map(|reason| view! { <p class="error center">{reason}</p> })}
             <div class="messages" node_ref=scroll.scroller on:scroll=move |_| scroll.on_scroll()>

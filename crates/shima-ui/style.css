@@ -524,8 +524,10 @@ button.info.warn { color: var(--warn); }
 /* Narrower than a page: the preset editor's preview goes below. */
 .panel-body .preset-layout { grid-template-columns: minmax(0, 1fr); }
 .panel-body .preset-preview { position: static; max-height: none; }
-/* On a phone: a sheet over the chat, which stays as it was underneath. */
-@media (max-width: 600px) {
+/* Too narrow for two columns (a phone, a small window): a sheet over the
+   chat, which stays as it was underneath. Keep in step with
+   `util::narrow_screen`. */
+@media (max-width: 800px) {
   .side-panel.open { position: fixed; inset: 0; z-index: 30; max-width: none; border: 0; }
   .panel-resize { display: none; }
   .panel-body { padding: 0 10px var(--sp-4); }
@@ -533,8 +535,9 @@ button.info.warn { color: var(--warn); }
 /* An empty text box is one line tall, until something is typed in it
    (it needs a placeholder, even " ", for :placeholder-shown). */
 textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0; resize: none; overflow: hidden; }
+.chat-head-end { display: flex; align-items: flex-start; gap: var(--sp-1); margin-left: auto; max-width: 100%; }
 .chat-head .chat-close { margin-left: var(--sp-1); }
-.chat-tools { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-left: auto; }
+.chat-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-1); }
 .chat-tools .button.active { border-color: var(--accent); color: var(--accent); }
 /* The tools go on a row of their own when the title would get too short. */
 .chat-head {
@@ -555,6 +558,9 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 .creator-notes { margin: var(--sp-2) 0; }
 .creator-notes summary { font-size: 0.85rem; padding: var(--sp-1) 0; }
 .creator-notes .text { margin-top: var(--sp-1); padding: var(--sp-2) var(--sp-3); border-left: 3px solid var(--border); font-size: 0.92rem; }
+/* Pictures in the chat: the messages' and the one beside the message box. */
+.chat { --chat-avatar: 80px; }
+.msg .avatar, .composer-avatar .avatar { --avatar: var(--chat-avatar); }
 .msg { display: flex; gap: 10px; padding: 10px var(--sp-1); }
 .msg + .msg { border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
 .msg .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
@@ -596,7 +602,12 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 .reply-with .chip-text { padding: 0 var(--sp-1); }
 .composer-wrap .tools { flex-wrap: wrap; row-gap: var(--sp-2); }
 .composer { display: flex; gap: var(--sp-2); align-items: flex-end; }
-.composer textarea { flex: 1; resize: none; max-height: calc(var(--app-h, 100dvh) * 0.3); min-height: 44px; overscroll-behavior: contain; }
+/* At least as tall as the rest of the picture beside it (under the row of
+   pickers above the box). */
+.composer textarea {
+  flex: 1; resize: none; max-height: calc(var(--app-h, 100dvh) * 0.3); overscroll-behavior: contain;
+  min-height: max(44px, calc(var(--chat-avatar) / (var(--avatar-ratio)) - var(--composer-tools-h, 32px) - 6px));
+}
 /* The message editor: sized to the text by fit_textarea, never taller than most of the screen. */
 textarea.edit { resize: vertical; min-height: 5.5em; max-height: calc(var(--app-h, 100dvh) * 0.6); overscroll-behavior: contain; }
 .composer button { min-height: 44px; }
@@ -725,7 +736,7 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
   .page { padding: 0 10px var(--sp-4); }
   .page-head { padding-top: var(--sp-3); flex-wrap: wrap; }
   .card { padding: var(--sp-4); }
-  .msg .avatar, .composer-avatar .avatar { --avatar: 36px; }
+  .chat { --chat-avatar: 48px; }
   .messages { padding: var(--sp-1) var(--sp-2) var(--sp-3); }
   .composer-wrap { padding-left: var(--sp-2); padding-right: var(--sp-2); }
   .character-head { flex-direction: column; align-items: center; }
