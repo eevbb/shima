@@ -810,21 +810,30 @@ def check_lorebook(s, ids):
     f.check(w, box["x"] + box["width"] <= parent["x"] + parent["width"] + 1, "an entry with many keywords stays inside the list")
     head = entry.locator(".entry-head").bounding_box()
     f.check(w, head["height"] < 140, f"its header stays compact ({head['height']:.0f}px)")
-    # Export from the editor itself.
-    export = page.locator(".page-head a.button[download]", has_text="Export")
-    f.check(w, export.count() == 1 and export.get_attribute("href") == f"/api/lorebooks/{ids['world']}/export",
-            "the editor has an Export button")
-    # Keywords: one chip each; several can be added at once with commas.
+    # Export and Delete side by side, at the end of the book's own panel.
+    actions = page.locator("section.card .row", has=page.locator("a.button[download]"))
+    export = actions.locator("a.button[download]", has_text="Export")
+    f.check(w, export.count() == 1 and export.get_attribute("href") == f"/api/lorebooks/{ids['world']}/export"
+            and actions.locator("button", has_text="Delete").count() == 1, "the book's panel has Export and Delete side by side")
+    f.check(w, page.locator(".page-head a[download]").count() == 0, "not in the header")
+    # Keywords: one chip each, commas and all.
     entry.locator(".block-name").click()
     keys = entry.locator(".field[role=group]", has=page.locator(".field-label", has_text=re.compile("^Keywords")))
     chips = lambda: [c.inner_text().strip() for c in keys.locator(".chip-text").all()]
     before = chips()
-    keys.locator("input[aria-label='Add a keyword']").fill("alpha, beta")
-    keys.locator("input[aria-label='Add a keyword']").press("Enter")
-    f.check(w, chips() == before + ["alpha", "beta"], f"keywords typed with commas become one chip each ({chips()[-3:]})")
+    for key in ["alpha", "Smith, John"]:
+        keys.locator("input[aria-label='Add a keyword']").fill(key)
+        keys.locator("input[aria-label='Add a keyword']").press("Enter")
+    f.check(w, chips() == before + ["alpha", "Smith, John"], f"a keyword can have a comma ({chips()[-3:]})")
     f.check(w, keys.locator("input[aria-label='Add a keyword']").input_value() == "", "and the box empties")
-    keys.locator("button[aria-label='Remove keyword beta']").click()
+    keys.locator("button[aria-label='Remove keyword Smith, John']").click()
     f.check(w, chips() == before + ["alpha"], "× removes a keyword")
+    # The decorators' explanation lists them, as code.
+    entry.locator("button[aria-label='About Content']").click()
+    items = page.locator(".modal .info-list li")
+    f.check(w, items.count() >= 5 and items.first.locator("code").inner_text().startswith("@@"),
+            f"the content's (i) lists the decorators as code, one a line ({items.count()})")
+    page.keyboard.press("Escape")
     keys.locator(".chip-text", has_text="alpha").click()
     f.check(w, keys.locator("input[aria-label='Add a keyword']").input_value() == "alpha" and "alpha" not in chips(),
             "clicking a keyword puts it back in the box to edit")
@@ -850,7 +859,9 @@ def check_model_picker(s, ids):
     print(f"- {s.name} model picker")
     s.goto("/connections")
     page, f, w = s.page, s.failures, s.where("model picker")
-    page.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()
+    page.locator("article.card", has_text="Mock").locator("a", has_text="Edit").click()
+    page.wait_for_url("**/connections/*", timeout=5000)
+    f.check(w, appears(page.locator(".page-head h1", has_text="Edit connection")), "Edit opens the connection's own page")
     model = page.locator(".combobox > input").first
     model.fill("my-own-model")
     f.check(w, page.locator(".search-pop").count() == 0, "typing a model doesn't open the list")
@@ -882,6 +893,29 @@ def check_personas(s, ids):
     print(f"- {s.name} personas")
     s.goto("/settings")
     page, f, w = s.page, s.failures, s.where("personas")
+    defaults = page.locator("section", has=page.locator("h2", has_text="Defaults"))
+    persona = defaults.locator("button.choose-button[aria-label=Persona]")
+    f.check(w, "Mo" in persona.inner_text(), f"Settings shows the default persona ({persona.inner_text()!r})")
+    preset = defaults.locator("button.choose-button[aria-label=Preset]").inner_text().strip()
+    f.check(w, preset and "Choose" not in preset, f"the preset picker names the preset ({preset!r})")
+    defaults.locator("button.choose-button[aria-label=Connection]").click()
+    f.check(w, page.locator(".search-pop li[role=option]").count() >= 1, "connections are picked from a list")
+    page.keyboard.press("Escape")
+    links = {a.inner_text().strip(): a.get_attribute("href") for a in defaults.locator("a.button").all()}
+    f.check(w, links == {"Edit personas": "/personas", "Edit connections": "/connections", "Edit presets": "/presets",
+                         "Manage keys": "/keys"}, f"each default opens its page ({links})")
+    f.check(w, page.locator("h2", has_text="Global lorebooks").count() == 1, "global lorebooks are called that")
+    account = page.locator("section", has=page.locator("h2", has_text="Account")).inner_text()
+    f.check(w, "tester admin" in account, "a space before the admin tag")
+    persona.click()
+    page.locator(".search-pop li[role=option]", has_text="Sir Reginald").click()
+    wait_saved(page)
+    f.check(w, s.context.request.get("/api/settings").json()["persona_id"] is not None
+            and "Sir Reginald" in persona.inner_text(), "the default persona is picked there")
+    persona.click()
+    page.locator(".search-pop li[role=option]", has_text="Mo").click()
+    wait_saved(page)
+    s.goto("/personas")
     cards = page.locator(".persona")
     f.check(w, cards.count() == 2, f"both personas listed ({cards.count()})")
     f.check(w, page.locator(".persona.active", has_text="Mo").count() == 1, "the default persona is marked")
@@ -896,21 +930,12 @@ def check_personas(s, ids):
     wait_saved(page)
     f.check(w, page.locator(".persona").count() == 3, "a new persona can be added")
     f.check(w, page.locator(".persona-row", has_text="Vex").locator("text=A thief.").count() == 1, "its line shows the description")
-    preset = page.locator("button.choose-button[aria-label=Preset]").inner_text().strip()
-    f.check(w, preset and "Choose" not in preset, f"the preset picker names the preset ({preset!r})")
-    connection = page.locator("button.choose-button[aria-label=Connection]")
-    connection.click()
-    f.check(w, page.locator(".search-pop li[role=option]").count() >= 1, "connections are picked from a list")
-    page.keyboard.press("Escape")
-    f.check(w, page.locator("h2", has_text="Global lorebooks").count() == 1, "global lorebooks are called that")
     page.locator("button[aria-label='About Personas']").click()
     modal = page.locator(".modal[aria-label=Personas]")
     weight = modal.locator(".modal-body p").first.evaluate("e => getComputedStyle(e).fontWeight")
     f.check(w, weight == "400", f"the (i) explanation isn't bold ({weight})")
-    f.check(w, modal.evaluate("e => !e.closest('h2')"), "dialogs open at the page root, not inside what opened them")
+    f.check(w, modal.evaluate("e => !e.closest('h1')"), "dialogs open at the page root, not inside what opened them")
     page.keyboard.press("Escape")
-    account = page.locator("section", has=page.locator("h2", has_text="Account")).inner_text()
-    f.check(w, "tester admin" in account, "a space before the admin tag")
     s.shot("personas")
     s.layout("personas")
     # Switch persona from the chat.
@@ -1115,6 +1140,22 @@ def check_chat_actions(s, ids):
     f.check(w, page.locator("textarea.edit").count() == 1 and page.locator("textarea.edit").input_value() == "",
             "the new message opens for writing")
     page.locator("article.msg.editing").locator("button", has_text="Cancel").click()
+    page.wait_for_timeout(500)
+    f.check(w, msgs.count() == count, f"Cancel takes the new message away again ({msgs.count()} messages, {count} before)")
+    # Written and saved, it stays; cancelling a later edit of it doesn't delete it.
+    target.hover()
+    target.locator("button[aria-haspopup=menu]").click()
+    page.locator(".action-menu [role=menuitem]", has_text="Add a message above").click()
+    page.locator("textarea.edit").wait_for()
+    page.locator("textarea.edit").fill("Written above")
+    page.locator("article.msg.editing").locator("button", has_text="Save").first.click()
+    page.wait_for_timeout(400)
+    added = page.locator("article.msg", has_text="Written above")
+    added.hover()
+    added.locator("button[title=Edit]").click()
+    page.locator("article.msg.editing").locator("button", has_text="Cancel").click()
+    page.wait_for_timeout(400)
+    f.check(w, msgs.count() == count + 1 and added.count() == 1, "a saved one stays, also after cancelling an edit")
 
     # Swipes: a button for a new one, arrows only move between them.
     page.locator(".composer textarea").fill("Tell me about the tea.")
@@ -1223,17 +1264,38 @@ def check_chat_layout(s, ids):
 
 def check_keyring(s, ids):
     print(f"- {s.name} keyring")
-    s.goto("/connections")
+    s.goto("/keys")
     page, f, w = s.page, s.failures, s.where("keyring")
-    ring = page.locator("section", has=page.locator("h2", has_text="Keyring"))
-    row = ring.locator(".key-row", has_text="Anthropic")
-    f.check(w, row.count() == 1, "keys are listed by name")
+    row = page.locator(".key-row", has_text="Anthropic")
+    f.check(w, appears(row), "keys are listed by name, on their own page")
     text = row.inner_text()
     f.check(w, "sk-…abcd" in text and "used by Claude" in text and "0123456789" not in text,
             f"with a hint, never the key, and what uses it ({text!r})")
+    page.locator(".page-head button", has_text="New key").click()
+    editor = page.locator(".new-key")
+    editor.locator("input").first.fill("Spare")
+    editor.locator(".secret-input input").fill("spare-secret-1111")
+    editor.locator("button", has_text="Add to keyring").click()
+    f.check(w, appears(page.locator(".key-row", has_text="Spare")), "a key can be added on the keys page")
+    page.once("dialog", lambda d: d.accept())
+    page.locator(".key-row", has_text="Spare").locator("button[title=Delete]").click()
+    page.wait_for_timeout(300)
+    s.goto("/connections")
     f.check(w, "key: Anthropic" in page.locator("article.card", has_text="Claude").inner_text(), "a connection names its key")
-    page.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()
+    f.check(w, page.locator(".page-head a", has_text="Manage keys").get_attribute("href") == "/keys",
+            "the connections page links to the keys")
+    page.locator("article.card", has_text="Mock").locator("a", has_text="Edit").click()
     form = page.locator("form.card")
+    manage = form.locator("a", has_text="Manage keys")
+    f.check(w, appears(manage) and manage.count() == 1 and manage.evaluate("e => e.previousElementSibling.textContent.includes('New key')"),
+            "Manage keys is next to New key")
+    form.locator("label", has_text="Name").locator("input").first.fill("Mock, renamed")
+    asked = []
+    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    manage.click()
+    page.wait_for_timeout(200)
+    f.check(w, asked and "/connections/" in page.url, f"leaving with unsaved changes asks first, and can stay ({asked})")
+    form.locator("label", has_text="Name").locator("input").first.fill("Mock")
     form.locator("button", has_text="New key").click()
     editor = form.locator(".new-key")
     editor.locator("input").first.fill("Local server")
@@ -1254,6 +1316,7 @@ def check_keyring(s, ids):
     f.check(w, len(names) == 2, f"...which stays in the keyring ({names})")
     page.keyboard.press("Escape")
     form.locator("button", has_text="Cancel").click()
+    page.wait_for_url("**/connections", timeout=5000)
     s.layout("keyring")
     s.no_errors("keyring")
 
@@ -1444,7 +1507,7 @@ def check_side_panel(s, ids):
     # The top bar's Settings opens beside the chat; its links stay there.
     page.locator(".topbar a", has_text="Settings").click()
     page.wait_for_url(f"**{chat}/settings", timeout=5000)
-    panel.locator("a", has_text="Manage connections").click()
+    panel.locator("a", has_text="Edit connections").click()
     page.wait_for_url(f"**{chat}/connections", timeout=5000)
     f.check(w, kept(), "Settings and its links open in the panel")
     panel.locator("a.panel-close").click()
@@ -1730,7 +1793,7 @@ def check_model_cache(s, ids):
     f.check(w, mock_model_lists() == start, f"the chat's model list is fetched once and kept ({mock_model_lists() - start} more fetches)")
     # Editing the connection: the same list, until ↻ asks again.
     s.goto("/connections")
-    page.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()
+    page.locator("article.card", has_text="Mock").locator("a", has_text="Edit").click()
     page.locator(".combobox-toggle").click()
     page.wait_for_selector(".combobox-list li[role=option]", timeout=5000)
     page.keyboard.press("Escape")
@@ -2245,11 +2308,15 @@ def pages(ids):
         ("character-lorebook", f"/characters/{ids['aki']}/lorebook", None),
         ("settings", "/settings", None),
         ("connections", "/connections", None),
+        ("connection-new", "/connections/new", None),
+        ("keys", "/keys", None),
+        ("personas", "/personas", None),
         ("chat-preset", f"/chat/{ids['chat']}/presets/{ids['preset']}", None),
         ("chat-character", f"/chat/{ids['chat']}/characters/{ids['aki']}", None),
         ("chat-settings", f"/chat/{ids['chat']}/settings", None),
         ("chat-prompt", f"/chat/{ids['chat']}/prompt", None),
-        ("connection-edit", "/connections", lambda pg: pg.locator("article.card", has_text="Mock").locator("button", has_text="Edit").click()),
+        ("connection-edit", "/connections", lambda pg: (pg.locator("article.card", has_text="Mock").locator("a", has_text="Edit").click(),
+                                                        pg.wait_for_url("**/connections/*", timeout=5000))),
     ]
 
 

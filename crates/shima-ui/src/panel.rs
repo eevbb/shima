@@ -15,7 +15,8 @@ use wasm_bindgen::JsCast;
 
 /// The pages that open in a chat's panel (and their sub-pages), at the
 /// same path there. The chats list (`/`) is at `/chats` in a panel.
-const PAGES: [&str; 5] = ["/characters", "/presets", "/lorebooks", "/settings", "/connections"];
+const PAGES: [&str; 7] =
+    ["/characters", "/presets", "/lorebooks", "/settings", "/personas", "/connections", "/keys"];
 
 fn is_page(path: &str) -> bool {
     PAGES.iter().any(|p| {

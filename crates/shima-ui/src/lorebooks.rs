@@ -65,8 +65,7 @@ pub fn LorebooksPage() -> impl IntoView {
                 </Actions>
             </PageHeader>
             <p class="muted small">
-                "Entries are added to the prompt when their keywords come up in the chat. "
-                "Use a lorebook in every chat (Settings), with a character (its page), or in one chat (its Lore button)."
+                "Entries are added to the prompt when their keywords come up in the chat."
             </p>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
             <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
@@ -213,30 +212,6 @@ pub fn CharacterLorebookPage() -> impl IntoView {
     }
 }
 
-/// Keys as typed: comma-separated, except inside a `/regex/flags` key.
-fn split_keys(text: &str) -> Vec<String> {
-    let mut keys: Vec<String> = Vec::new();
-    let mut open_regex = false;
-    for piece in text.split(',') {
-        match keys.last_mut() {
-            Some(last) if open_regex => {
-                last.push(',');
-                last.push_str(piece);
-            }
-            _ => keys.push(piece.to_owned()),
-        }
-        let last = keys.last().map(|k| k.trim()).unwrap_or_default();
-        open_regex = last.starts_with('/') && !is_regex_literal(last);
-    }
-    keys.into_iter().map(|k| k.trim().to_owned()).filter(|k| !k.is_empty()).collect()
-}
-
-fn is_regex_literal(key: &str) -> bool {
-    key.len() > 2
-        && key.starts_with('/')
-        && key.rfind('/').is_some_and(|end| end > 0 && key[end + 1..].chars().all(|c| "gimsuyd".contains(c)))
-}
-
 fn entry_title(e: &LorebookEntry) -> String {
     let named = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     named(&e.name)
@@ -365,14 +340,19 @@ fn LorebookEditor(
             .boxed_local()
         }),
     });
-    let remove_embedded = move |_| {
-        let Target::Character(id) = target else { return };
+    let delete_book = move |_| {
         if confirm_delete() {
             spawn_local(async move {
-                match api::set_character_lorebook(id, None, None).await {
-                    Ok(_) => links.go(&back.get_value()),
-                    Err(SaveError::Failed(e)) => error.set(Some(e)),
-                    Err(SaveError::Conflict(_)) => {}
+                let deleted = match target {
+                    Target::Standalone(id) => api::delete_lorebook(id).await,
+                    Target::Character(id) => match api::set_character_lorebook(id, None, None).await {
+                        Ok(_) | Err(SaveError::Conflict(_)) => Ok(()),
+                        Err(SaveError::Failed(e)) => Err(e),
+                    },
+                };
+                match deleted {
+                    Ok(()) => links.go(&back.get_value()),
+                    Err(e) => error.set(Some(e)),
                 }
             });
         }
@@ -433,7 +413,6 @@ fn LorebookEditor(
         })
     };
     let count = move || entries.with(Vec::len);
-    let is_character = matches!(target, Target::Character(_));
     let recursive = move || match meta.with(|m| m.recursive_scanning) {
         None => "",
         Some(true) => "on",
@@ -465,18 +444,6 @@ fn LorebookEditor(
                 />
                 <Actions slot>
                     <AutosaveBar auto />
-                    <a
-                        class="button secondary"
-                        title="Download this lorebook as a file"
-                        href=match target {
-                            Target::Standalone(id) => api::lorebook_export_url(id),
-                            Target::Character(id) => api::character_lorebook_export_url(id),
-                        }
-                        download
-                        on:click=download_saved()
-                    >
-                        "Export"
-                    </a>
                 </Actions>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
@@ -516,6 +483,21 @@ fn LorebookEditor(
                         </select>
                     </Field>
                 </div>
+                <div class="row">
+                    <a
+                        class="button secondary"
+                        title="Download this lorebook as a file"
+                        href=match target {
+                            Target::Standalone(id) => api::lorebook_export_url(id),
+                            Target::Character(id) => api::character_lorebook_export_url(id),
+                        }
+                        download
+                        on:click=download_saved()
+                    >
+                        "Export"
+                    </a>
+                    <button class="danger secondary" on:click=delete_book>"Delete"</button>
+                </div>
             </section>
 
             <div class="row wrap">
@@ -531,11 +513,6 @@ fn LorebookEditor(
                 />
             </ul>
             {move || (count() == 0).then(|| view! { <p class="muted center">"No entries yet."</p> })}
-            {is_character.then(|| view! {
-                <div class="row">
-                    <button class="danger secondary" on:click=remove_embedded>"Delete this lorebook"</button>
-                </div>
-            })}
         </div>
     }
 }
@@ -620,19 +597,23 @@ fn EntryRow(
 }
 
 const INFO_KEYS: &str = "The entry is added to the prompt when one of these appears in the recent messages. \
-Add them one at a time, or several at once separated by commas. They match whole words, in any case, \
+They match whole words, in any case, \
 unless \"Case-sensitive\" is ticked.\n\n\
 A keyword written as /pattern/flags is a regular expression (JavaScript syntax), e.g. /drag(on|ons)\\b/i.";
 const INFO_SECONDARY: &str = "Optional. If set, the entry only activates when one of the keywords above and \
 one of these appear.";
-const INFO_ORDER: &str = "Where the entry goes among the other activated entries: lower comes first.";
+const INFO_ORDER: &str = "Where the entry goes among the other activated entries. Lower comes first.";
 const INFO_PRIORITY: &str = "When more entries activate than the token budget allows, those with the highest \
 priority are kept. Empty means the order is used instead.";
-const INFO_DECORATORS: &str = "Lines at the top of the content that start with @@ change how the entry behaves; \
-they aren't sent. For example:\n\n\
-@@depth 2 — insert into the chat, 2 messages from the end. @@role user — send it as a user message. \
-@@activate_only_after 5 — only after 5 messages. @@activate_only_every 3 — every third message. \
-@@probability 50 — half the time. @@exclude_keys a,b — not when these appear. @@scan_depth 10 — search further back.";
+const INFO_DECORATORS: &str = "Lines at the top of the content that start with `@@` change how the entry behaves. \
+They aren't sent. For example:\n\n\
+- `@@depth 2` inserts it into the chat, 2 messages from the end\n\
+- `@@role user` sends it as a user message\n\
+- `@@activate_only_after 5` only after 5 messages\n\
+- `@@activate_only_every 3` every third message\n\
+- `@@probability 50` half the time\n\
+- `@@exclude_keys a,b` not when these appear\n\
+- `@@scan_depth 10` searches further back";
 
 /// The fields of an open entry. Every input shows the entry as it is now,
 /// never as it was when opened.
@@ -687,7 +668,6 @@ fn EntryDetails(
                     items=Signal::derive(move || entry.with(|e| e.as_ref().map(|e| e.keys.clone()).unwrap_or_default()))
                     on_change=move |keys| update(&|e| e.keys.clone_from(&keys))
                     noun="keyword"
-                    split=split_keys
                 />
             </Field>
             <Field label="And also one of" info=INFO_SECONDARY group=true>
@@ -698,10 +678,9 @@ fn EntryDetails(
                         e.secondary_keys = Some(keys.clone());
                     })
                     noun="keyword"
-                    split=split_keys
                 />
             </Field>
-            <Field label="Content" info=INFO_DECORATORS hint="Macros work. Lines starting with @@ at the top are decorators.">
+            <Field label="Content" info=INFO_DECORATORS hint="Macros work. Lines starting with `@@` at the top are decorators.">
                 <textarea class="fold-empty" placeholder=" " rows=6 prop:value=get(|e| e.content.clone()) on:input=move |ev| {
                     let v = event_target_value(&ev);
                     update(&|e| e.content.clone_from(&v));
@@ -957,17 +936,5 @@ pub fn LorebookPicker(
                 })}
             </div>
         </div>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keys_split_on_commas_but_not_inside_regexes() {
-        assert_eq!(split_keys(" dragon, wyrm ,, "), ["dragon", "wyrm"]);
-        assert_eq!(split_keys("/a{1,3}/i, b"), ["/a{1,3}/i", "b"]);
-        assert_eq!(split_keys("/unclosed, b"), ["/unclosed, b"]);
     }
 }

@@ -226,7 +226,11 @@ fn PageRoutes() -> impl MatchNestedRoutes + Clone {
         <Route path=path!("/lorebooks") view=lorebooks::LorebooksPage />
         <Route path=path!("/lorebooks/:id") view=lorebooks::LorebookPage />
         <Route path=path!("/settings") view=settings::SettingsPage />
+        <Route path=path!("/personas") view=settings::PersonasPage />
         <Route path=path!("/connections") view=connections::ConnectionsPage />
+        <Route path=path!("/connections/new") view=connections::ConnectionPage />
+        <Route path=path!("/connections/:id") view=connections::ConnectionPage />
+        <Route path=path!("/keys") view=connections::KeysPage />
     }
     .into_inner()
 }

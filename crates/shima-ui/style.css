@@ -248,6 +248,7 @@ button.info.warn { color: var(--warn); }
 }
 .modal.wide { width: min(760px, 100%); }
 .modal { width: min(520px, 100%); max-height: calc(100dvh - 2 * var(--sp-4)); overflow-y: auto; color: var(--text); font-size: 0.95rem; line-height: 1.5; }
+.info-list { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; }
 
 /* Combobox */
 .combobox { position: relative; width: 100%; display: flex; }
@@ -282,6 +283,8 @@ button.info.warn { color: var(--warn); }
 }
 /* The keyring: named keys connections share. */
 .key-list { list-style: none; padding: 0; margin: 0; }
+/* The key picker keeps its room; the buttons beside it wrap below on a phone. */
+.key-pick > .choose { flex-basis: 14rem; min-width: 0; }
 .key-row { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) 0; }
 .key-row + .key-row { border-top: 1px solid var(--border); }
 .new-key { padding: var(--sp-3); border: 1px dashed var(--border); border-radius: var(--radius); }

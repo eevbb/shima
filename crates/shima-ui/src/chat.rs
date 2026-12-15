@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_location, use_params_map};
 use shima_protocol::UserInfo;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use shima_protocol::characters::CharacterDetail;
 use shima_protocol::chat::{
@@ -53,6 +53,9 @@ struct Ctx {
     /// rows: a row is rebuilt when its message changes (moved, new author),
     /// and the text must survive that.
     drafts: RwSignal<HashMap<Uuid, String>>,
+    /// Messages added empty to be written ("Add a message above") and not
+    /// saved yet: cancelling takes them away again.
+    inserted: StoredValue<HashSet<Uuid>>,
     /// The message whose swipes are listed.
     swipe_list: RwSignal<Option<Uuid>>,
     scroll: ChatScroll,
@@ -77,13 +80,16 @@ impl Ctx {
     /// Save a message's edited text.
     fn save_edit(self, id: Uuid, swipe: usize, rev: u64) {
         let Some(text) = self.drafts.with_untracked(|d| d.get(&id).cloned()) else { return };
-        let (error, drafts) = (self.error, self.drafts);
+        let (error, drafts, inserted) = (self.error, self.drafts, self.inserted);
         error.set(None);
         self.socket.command(
             self.view.id,
             ChatCommand::Edit { message_id: id, swipe, text, expected_rev: rev },
             move |r| match r {
                 Ok(()) => self.scroll.keep_still(id, move || {
+                    inserted.update_value(|i| {
+                        i.remove(&id);
+                    });
                     drafts.update(|d| {
                         d.remove(&id);
                     });
@@ -94,6 +100,13 @@ impl Ctx {
     }
 
     fn cancel_edit(self, id: Uuid) {
+        if self.inserted.try_update_value(|i| i.remove(&id)).unwrap_or(false) {
+            self.drafts.update(|d| {
+                d.remove(&id);
+            });
+            self.run(ChatCommand::DeleteMessage { message_id: id });
+            return;
+        }
         let drafts = self.drafts;
         self.scroll.keep_still(id, move || {
             drafts.update(|d| {
@@ -105,7 +118,7 @@ impl Ctx {
     /// Add an empty message above `before`, from the same author, and open it
     /// for editing.
     fn insert_above(self, before: Uuid) {
-        let (error, view, drafts) = (self.error, self.view, self.drafts);
+        let (error, view, drafts, inserted) = (self.error, self.view, self.drafts, self.inserted);
         error.set(None);
         self.socket.command(view.id, ChatCommand::InsertBefore { before }, move |r| match r {
             // The chat's events arrive before the reply: the new message is there.
@@ -116,6 +129,9 @@ impl Ctx {
                     c.messages.get(i.checked_sub(1)?).filter(|m| m.text().is_empty()).map(|m| m.id)
                 });
                 if let Some(new) = new {
+                    inserted.update_value(|i| {
+                        i.insert(new);
+                    });
                     drafts.update(|d| {
                         d.insert(new, String::new());
                     });
@@ -165,10 +181,12 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let settings = Memo::new(move |_| settings.get().and_then(Result::ok));
     let error = RwSignal::new(None::<String>);
     let drafts = RwSignal::new(HashMap::new());
+    let inserted = StoredValue::new(HashSet::new());
     let swipe_list = RwSignal::new(None);
     let scroll = ChatScroll::new(view);
     let next = next_reply(id);
-    let ctx = Ctx { socket, view, avatar, settings, character, error, drafts, swipe_list, scroll, next };
+    let ctx =
+        Ctx { socket, view, avatar, settings, character, error, drafts, inserted, swipe_list, scroll, next };
     let chat_lorebooks = Signal::derive(move || {
         view.chat.with(|c| c.as_ref().map(|c| c.header.lorebooks.clone()).unwrap_or_default())
     });
@@ -586,7 +604,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                             on:click=move |_| ctx.run(ChatCommand::Regenerate)>
                             <Icon icon=Ic::Regenerate />
                         </button>
-                        <button class="icon" title="Continue: make this reply longer" disabled=generating
+                        <button class="icon" title="Continue this reply" disabled=generating
                             on:click=move |_| ctx.run(ChatCommand::Continue)>
                             <Icon icon=Ic::Continue />
                         </button>
@@ -837,7 +855,7 @@ fn SwipeList(id: Uuid, ctx: Ctx) -> impl IntoView {
         <Modal title="Swipes" class="wide" on_close=close>
             <ul class="swipe-items">{rows}</ul>
             <div class="row">
-                <button class="secondary" title="Add an empty swipe at the end, to write yourself"
+                <button class="secondary" title="Add an empty swipe at the end"
                     on:click=move |_| ctx.run(ChatCommand::AddSwipe { message_id: id })>
                     <Icon icon=Ic::Plus />
                     "New swipe"

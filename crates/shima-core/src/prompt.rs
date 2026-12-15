@@ -433,6 +433,16 @@ mod tests {
     }
 
     #[test]
+    fn card_post_history_keeps_the_presets_with_original() {
+        let card = card();
+        let mut preset = Preset::default_named("p");
+        let block = preset.blocks.iter_mut().find(|b| b.kind == BlockKind::PostHistory).unwrap();
+        block.content = "Stay in {{char}}'s voice.".into();
+        let out = assemble(&input(&preset, &card, &[]));
+        assert_eq!(texts(&out).last(), Some(&"Be brief. Stay in Aki's voice."));
+    }
+
+    #[test]
     fn order_toggles_custom_blocks_and_depth_injection() {
         let card = card();
         let mut preset = Preset::default_named("p");

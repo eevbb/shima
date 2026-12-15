@@ -510,21 +510,20 @@ You can also drag blocks into the chat history block.";
 const INFO_CONTEXT: &str = "The most tokens the prompt and the reply may use together. Older messages are left \
 out to stay within it.\n\nSet it to the model's context window or less: smaller is cheaper and faster, \
 larger lets the character remember more of the chat.";
-const INFO_REPLY: &str = "The longest reply the model may write, in tokens (roughly ¾ of a word each). \
-A reply that hits it is cut off; you can then continue it.";
+const INFO_REPLY: &str = "The longest reply the model may write, in tokens. \
+A reply that hits it is cut off.";
 const INFO_TEMPERATURE: &str = "How random the wording is. Low values pick the likeliest words (focused, \
 repetitive); high values allow unlikely ones (varied, eventually incoherent).\n\nAround 0.7–1.0 suits \
 roleplay. Empty uses the provider's default.";
 const INFO_TOP_P: &str = "Only words among the likeliest, adding up to this probability, are considered: 0.9 \
 drops the least likely tenth. Usually change temperature or this, not both. Empty uses the provider's default.";
-const INFO_TOP_K: &str = "Only the K likeliest words are considered at each step. Lower is more focused. \
-Not every provider accepts it; those that don't are sent nothing.";
+const INFO_TOP_K: &str = "Only the K likeliest words are considered at each step. Lower is more focused.";
 const INFO_FREQUENCY: &str = "Positive values make the model less likely to repeat words in proportion to how \
 often they already appeared. Helps with loops; too high makes the wording odd. −2 to 2, usually 0–0.5.";
 const INFO_PRESENCE: &str = "Positive values make the model less likely to reuse any word that already appeared, \
 nudging it towards new topics. −2 to 2, usually 0–0.5.";
 const INFO_STOP: &str = "The reply ends as soon as the model writes one of these. Useful to stop a model from \
-writing the user's lines, e.g. \"{{user}}:\". One per line.";
+writing the user's lines, e.g. \"{{user}}:\".";
 const INFO_SCAN_DEPTH: &str = "How many of the latest messages are searched for lorebook keywords. Higher finds \
 more but activates entries for things mentioned long ago.";
 const INFO_BUDGET: &str = "The most lorebook text added to one prompt, in tokens. When more entries activate, \
@@ -532,8 +531,7 @@ those with the highest priority (insertion order) are kept.";
 const INFO_RECURSION: &str = "With recursive scanning, the text of activated entries is searched for keywords \
 too, so one entry can bring in another. This limits how many rounds of that there are.";
 const INFO_PROVIDER: &str = "Providers accept different settings. This shows the ones the chosen provider uses; \
-settings marked \"shared\" are sent to every provider.\n\nIt starts on the provider of the connection you chat \
-with. The settings are saved in the preset either way: switching connections later keeps them.";
+settings marked \"shared\" are sent to every provider.";
 
 #[component]
 fn PresetEditor(mut initial: Preset, version: Option<String>) -> impl IntoView {

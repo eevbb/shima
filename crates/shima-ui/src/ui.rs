@@ -188,30 +188,52 @@ pub fn Info(#[prop(into)] title: String, text: &'static str) -> impl IntoView {
         </button>
         {move || open.get().then(|| view! {
             <Modal title=title.get_value() on_close=move || open.set(false)>
-                {text.split("\n\n").map(|p| view! { <p>{rich(p.trim())}</p> }).collect_view()}
+                {text.split("\n\n").map(info_paragraph).collect_view()}
             </Modal>
         })}
     }
 }
 
-/// UI text, with macros (`{{user}}`) shown as code. Hints, (i) explanations
-/// and [`Hint`] go through this, so any text that names a macro gets it.
+/// A paragraph of an (i) explanation: lines starting with "- " are a list.
+fn info_paragraph(text: &str) -> AnyView {
+    let text = text.trim();
+    if text.lines().all(|l| l.starts_with("- ")) {
+        view! { <ul class="info-list">{text.lines().map(|l| view! { <li>{rich(&l[2..])}</li> }).collect_view()}</ul> }
+            .into_any()
+    } else {
+        view! { <p>{rich(text)}</p> }.into_any()
+    }
+}
+
+/// UI text, with macros (`{{user}}`) and `` `code` `` shown as code. Hints,
+/// (i) explanations and [`Hint`] go through this, so any text that names a
+/// macro gets it.
 pub fn rich(text: &str) -> Vec<AnyView> {
     let mut parts = Vec::new();
     let mut rest = text;
-    while let Some(start) = rest.find("{{") {
-        let Some(len) = rest[start..].find("}}") else { break };
-        let end = start + len + 2;
+    while let Some((start, end, code)) = next_code(rest) {
         if start > 0 {
             parts.push(rest[..start].to_owned().into_any());
         }
-        parts.push(view! { <code class="macro">{rest[start..end].to_owned()}</code> }.into_any());
+        parts.push(view! { <code class="macro">{code.to_owned()}</code> }.into_any());
         rest = &rest[end..];
     }
     if !rest.is_empty() {
         parts.push(rest.to_owned().into_any());
     }
     parts
+}
+
+/// The first code span in `text`: where it starts and ends, and what it shows
+/// (a macro with its braces, a `` `span` `` without its backticks).
+fn next_code(text: &str) -> Option<(usize, usize, &str)> {
+    let macro_at = text.find("{{").and_then(|s| text[s..].find("}}").map(|len| (s, s + len + 2)));
+    let tick_at = text.find('`').and_then(|s| text[s + 1..].find('`').map(|len| (s, s + len + 2)));
+    match (macro_at, tick_at) {
+        (Some((s, e)), t) if t.is_none_or(|(ts, _)| s < ts) => Some((s, e, &text[s..e])),
+        (_, Some((s, e))) => Some((s, e, &text[s + 1..e - 1])),
+        _ => None,
+    }
 }
 
 /// A paragraph of help text (see [`rich`]).
@@ -318,7 +340,7 @@ pub fn ListInput(
         let text = draft.get_untracked();
         let new = match split {
             Some(split) => split(&text),
-            None => vec![text],
+            None => vec![text.trim().to_owned()],
         };
         let new: Vec<String> = new.into_iter().filter(|t| !t.trim().is_empty()).collect();
         if new.is_empty() {

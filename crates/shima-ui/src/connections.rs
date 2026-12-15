@@ -1,7 +1,8 @@
-//! Settings page for AI provider connections.
+//! AI provider connections, and the keyring they take their keys from.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::hooks::use_params_map;
 use shima_protocol::connections::{
     AuthHeader, ConnectionInfo, ConnectionInput, HeaderPair, KeyInfo, KeyInput, ModelInfo, ProbeModels,
     ProviderKind, TestResult,
@@ -9,55 +10,32 @@ use shima_protocol::connections::{
 use uuid::Uuid;
 
 use crate::api;
+use crate::panel::links;
 use crate::ui::{
     Actions, Choose, ComboOption, Combobox, Field, FieldLabel, Ic, Icon, Lead, PageHeader, Pick, SecretInput,
 };
 use crate::util::confirm;
 
-#[derive(Debug, Clone, PartialEq)]
-enum Editing {
-    None,
-    New,
-    Existing(ConnectionInfo),
-}
-
 #[component]
 pub fn ConnectionsPage() -> impl IntoView {
+    let links = links();
     let list = LocalResource::new(api::list_connections);
     let key_list = LocalResource::new(api::list_keys);
     let keys = Memo::new(move |_| key_list.get().and_then(Result::ok).unwrap_or_default());
-    let reload_keys = Callback::new(move |()| key_list.refetch());
-    let editing = RwSignal::new(Editing::None);
-    let reload = Callback::new(move |()| {
-        editing.set(Editing::None);
-        list.refetch();
-        key_list.refetch();
-    });
-    let cancel = Callback::new(move |()| editing.set(Editing::None));
+    let reload = Callback::new(move |()| list.refetch());
 
     view! {
         <div class="stack narrow">
         <PageHeader back="/settings">
             <h1>"AI connections"</h1>
             <Actions slot>
-                <button
-                    on:click=move |_| editing.set(Editing::New)
-                    disabled=move || editing.get() != Editing::None
-                >
-                    "Add connection"
-                </button>
+                <a class="button secondary" href=links.to("/keys")>"Manage keys"</a>
+                <a class="button" href=links.to("/connections/new")>"Add connection"</a>
             </Actions>
         </PageHeader>
         <p class="muted small">
             "To use a reverse proxy, set its URL as the base URL and its password as the key."
         </p>
-        {move || match editing.get() {
-            Editing::New => view! { <ConnectionForm existing=None keys reload_keys on_saved=reload on_cancel=cancel /> }.into_any(),
-            Editing::Existing(c) => {
-                view! { <ConnectionForm existing=Some(c) keys reload_keys on_saved=reload on_cancel=cancel /> }.into_any()
-            }
-            Editing::None => ().into_any(),
-        }}
         <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
             {move || {
                 list.get()
@@ -72,19 +50,108 @@ pub fn ConnectionsPage() -> impl IntoView {
                         Ok(items) => {
                             items
                                 .into_iter()
-                                .map(|c| {
-                                    let on_edit = Callback::new(move |c: ConnectionInfo| {
-                                        editing.set(Editing::Existing(c));
-                                    });
-                                    view! { <ConnectionCard connection=c keys on_edit on_deleted=reload /> }
-                                })
+                                .map(|c| view! { <ConnectionCard connection=c keys on_deleted=reload /> })
                                 .collect_view()
                                 .into_any()
                         }
                     })
             }}
         </Transition>
-        <Keyring keys connections=Signal::derive(move || list.get().and_then(Result::ok).unwrap_or_default()) on_change=reload />
+        </div>
+    }
+}
+
+/// A connection's own page: `/connections/new`, or `/connections/<id>` to
+/// change one.
+#[component]
+pub fn ConnectionPage() -> impl IntoView {
+    let links = links();
+    let params = use_params_map();
+    // `None` for a new one; `Some(None)` when the address names none.
+    let id = Memo::new(move |_| params.read().get("id").map(|s| Uuid::parse_str(&s).ok()));
+    let key_list = LocalResource::new(api::list_keys);
+    let keys = Memo::new(move |_| key_list.get().and_then(Result::ok).unwrap_or_default());
+    let reload_keys = Callback::new(move |()| key_list.refetch());
+    let done = Callback::new(move |()| links.go("/connections"));
+    let form = move |existing: Option<ConnectionInfo>| {
+        let editing = existing.is_some();
+        view! {
+            <PageHeader back="/connections">
+                <h1>{if editing { "Edit connection" } else { "New connection" }}</h1>
+            </PageHeader>
+            <ConnectionForm existing keys reload_keys on_saved=done on_cancel=done />
+        }
+    };
+    view! {
+        <div class="stack narrow">
+            {move || match id.get() {
+                None => form(None).into_any(),
+                Some(None) => view! { <p class="muted center">"No such connection."</p> }.into_any(),
+                Some(Some(id)) => {
+                    let list = LocalResource::new(api::list_connections);
+                    view! {
+                        <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
+                            {move || list.get().map(|r| match r.map(|l| l.into_iter().find(|c| c.id == id)) {
+                                Ok(Some(c)) => form(Some(c)).into_any(),
+                                Ok(None) => view! { <p class="muted center">"No such connection."</p> }.into_any(),
+                                Err(e) => view! { <p class="error">{e}</p> }.into_any(),
+                            })}
+                        </Transition>
+                    }
+                    .into_any()
+                }
+            }}
+        </div>
+    }
+}
+
+/// The keyring's own page.
+#[component]
+pub fn KeysPage() -> impl IntoView {
+    let key_list = LocalResource::new(api::list_keys);
+    let connections = LocalResource::new(api::list_connections);
+    let keys = Memo::new(move |_| key_list.get().and_then(Result::ok).unwrap_or_default());
+    let reload = Callback::new(move |()| {
+        key_list.refetch();
+        connections.refetch();
+    });
+    let adding = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let add = Callback::new(move |input: KeyInput| {
+        spawn_local(async move {
+            match api::add_key(&input).await {
+                Ok(_) => {
+                    adding.set(false);
+                    error.set(None);
+                    reload.run(());
+                }
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    });
+    view! {
+        <div class="stack narrow">
+            <PageHeader back="/connections">
+                <h1>"Keys"</h1>
+                <Actions slot>
+                    <button on:click=move |_| adding.set(true) disabled=adding>"New key"</button>
+                </Actions>
+            </PageHeader>
+            <p class="muted small">
+                "API keys and proxy passwords, by name. A connection uses one of these; several can share one. "
+                "They're kept on the shima server and never sent back to the browser."
+            </p>
+            {move || adding.get().then(|| view! {
+                <section class="card">
+                    <KeyEditor save=add on_cancel=Callback::new(move |()| adding.set(false)) />
+                </section>
+            })}
+            {move || error.get().map(|e| view! { <p class="error small">{e}</p> })}
+            <Keyring
+                keys
+                connections=Signal::derive(move || connections.get().and_then(Result::ok).unwrap_or_default())
+                on_change=reload
+            />
         </div>
     }
 }
@@ -165,12 +232,10 @@ fn Keyring(
     };
     view! {
         <section class="card stack">
-            <h2>"Keyring"</h2>
-            <p class="hint">"API keys and proxy passwords, by name. A connection uses one of these; several can share one. They're kept on the shima server and never sent back to the browser."</p>
             {move || {
                 let list = keys.get();
                 if list.is_empty() {
-                    view! { <p class="muted small">"No keys yet: add one while editing a connection."</p> }.into_any()
+                    view! { <p class="muted small">"No keys yet."</p> }.into_any()
                 } else {
                     view! { <ul class="key-list">{list.into_iter().map(row).collect_view()}</ul> }.into_any()
                 }
@@ -235,9 +300,9 @@ fn describe_test(result: &TestResult) -> String {
 fn ConnectionCard(
     connection: ConnectionInfo,
     keys: Memo<Vec<KeyInfo>>,
-    on_edit: Callback<ConnectionInfo>,
     on_deleted: Callback<()>,
 ) -> impl IntoView {
+    let links = links();
     let test = RwSignal::new(None::<Result<TestResult, String>>);
     let testing = RwSignal::new(false);
     let id = connection.id;
@@ -254,7 +319,6 @@ fn ConnectionCard(
             None => "no key set".to_owned(),
         };
     let missing_key = key_id.is_none() && !optional;
-    let edit_copy = connection.clone();
 
     let run_test = move |_| {
         testing.set(true);
@@ -294,7 +358,7 @@ fn ConnectionCard(
                 <button on:click=run_test disabled=testing>
                     {move || if testing.get() { "Testing…" } else { "Test" }}
                 </button>
-                <button class="secondary" on:click=move |_| on_edit.run(edit_copy.clone())>"Edit"</button>
+                <a class="button secondary" href=links.to(&format!("/connections/{id}"))>"Edit"</a>
                 <button class="secondary danger" on:click=delete>"Delete"</button>
             </div>
             {move || {
@@ -357,6 +421,7 @@ fn ConnectionForm(
     on_saved: Callback<()>,
     on_cancel: Callback<()>,
 ) -> impl IntoView {
+    let links = links();
     let existing_id = existing.as_ref().map(|c| c.id);
     let initial = existing.unwrap_or(ConnectionInfo {
         id: Uuid::default(),
@@ -401,6 +466,14 @@ fn ConnectionForm(
         extra_headers: text_to_headers(&extra_headers.get_untracked()),
         api_version: Some(api_version.get_untracked()),
         key_id: key_id.get_untracked(),
+    };
+
+    // Leaving for the keys page loses what isn't saved here: ask first.
+    let unchanged = StoredValue::new(input());
+    let leave = move |ev: leptos::ev::MouseEvent| {
+        if unchanged.with_value(|u| *u != input()) && !confirm("Leave without saving this connection?") {
+            ev.prevent_default();
+        }
     };
 
     let fetched = RwSignal::new(false);
@@ -485,7 +558,6 @@ fn ConnectionForm(
 
     view! {
         <form class="card stack" on:submit=save>
-            <h2>{if existing_id.is_some() { "Edit connection" } else { "New connection" }}</h2>
             <div class="fields two">
             <Field label="Provider">
                 <select on:change=move |ev| {
@@ -522,7 +594,7 @@ fn ConnectionForm(
                 <input bind:value=base_url placeholder=url_placeholder inputmode="url" autocapitalize="none" spellcheck="false" />
             </Field>
             <Field label="API key" hint=key_hint group=true>
-                <div class="row tight">
+                <div class="row tight wrap key-pick">
                     <Choose
                         label="Key"
                         search="Search keys"
@@ -542,6 +614,7 @@ fn ConnectionForm(
                     <button type="button" class="secondary" on:click=move |_| adding_key.update(|a| *a = !*a)>
                         <Icon icon=Ic::Plus />"New key"
                     </button>
+                    <a class="button secondary" href=links.to("/keys") on:click=leave>"Manage keys"</a>
                 </div>
             </Field>
             {move || adding_key.get().then(|| view! {
@@ -608,7 +681,7 @@ fn ConnectionForm(
                                 }
                             })
                     }}
-                    <Field label="Extra headers" hint="One per line. Sent with every request.">
+                    <Field label="Extra headers" hint="Sent with every request.">
                         <textarea bind:value=extra_headers rows="3" class="mono fold-empty" placeholder="Header-Name: value"></textarea>
                     </Field>
                     {move || {

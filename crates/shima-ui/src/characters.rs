@@ -707,7 +707,7 @@ fn ChatDefaults(
                         {clear("Use the default persona", |d, v| d.persona_id = v, persona_set)}
                     </div>
                 </Field>
-                <Field label="Preset override" hint="The preset used for chats with this character." group=true>
+                <Field label="Preset override" hint="Used for chats with this character." group=true>
                     <div class="row tight">
                         <Choose
                             class="grow"
@@ -1111,8 +1111,8 @@ fn CharacterForm(
                 </div>
             </details>
             {area(3, "Start each example with <START>. They're left out, last first, when the chat needs the room.", 6)}
-            {area(4, "Replaces the default main prompt; {{original}} inserts it.", 3)}
-            {area(5, "Sent after the chat history.", 3)}
+            {area(4, "Replaces the preset's main prompt. Write {{original}} where its text should go.", 3)}
+            {area(5, "Replaces the preset's post-history instructions. Write {{original}} where its text should go.", 3)}
             <Field label="Creator's notes" hint="Shown to users, never sent to the model.">
                 <textarea class="fold-empty" placeholder=" " bind:value=creator_notes rows=3></textarea>
             </Field>

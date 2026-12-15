@@ -1,5 +1,5 @@
-//! The user's settings (personas, connection, preset, lorebooks), links to
-//! connections, and the server status.
+//! The user's settings: what chats use by default (persona, connection,
+//! preset, lorebooks), the personas page, and the server status.
 
 use futures::FutureExt;
 use leptos::prelude::*;
@@ -19,30 +19,66 @@ use crate::socket::{ConnState, Socket};
 use crate::ui::{Actions, Choose, Field, Ic, Icon, Info, Lead, PageHeader, Pick};
 use crate::util::{chosen_file, confirm, new_id};
 
+/// The settings, loaded once: the page keeps its own copy, saved as it
+/// changes.
+#[component]
+fn WithSettings(
+    title: &'static str,
+    children: impl Fn(UserSettings, Option<String>) -> AnyView + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let settings = LocalResource::new(api::settings_versioned);
+    view! {
+        <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
+            {move || settings.get().map(|r| match r {
+                Ok(s) => children(s.value, s.version),
+                Err(e) => view! {
+                    <PageHeader><h1>{title}</h1></PageHeader>
+                    <p class="error">{e}</p>
+                }.into_any(),
+            })}
+        </Transition>
+    }
+}
+
+/// The settings being edited here, saved as they change.
+#[derive(Clone, Copy)]
+struct Form {
+    form: RwSignal<UserSettings>,
+    auto: Autosave,
+}
+
+impl Form {
+    fn new(settings: UserSettings, version: Option<String>) -> Self {
+        let form = RwSignal::new(settings);
+        let auto = Autosave::new(Spec {
+            label: "your settings".into(),
+            resource: Resource::Settings,
+            version,
+            read: Box::new(move || form.get()),
+            write: Box::new(move |s| {
+                let _ = form.try_set(s);
+            }),
+            save: Box::new(|s, version| {
+                async move { api::save_settings(&s, version.as_deref()).await }.boxed_local()
+            }),
+            load: Box::new(|| api::settings_versioned().boxed_local()),
+        });
+        Self { form, auto }
+    }
+
+    fn edit(self, f: &dyn Fn(&mut UserSettings)) {
+        self.form.update(|s| f(s));
+    }
+}
+
 #[component]
 pub fn SettingsPage() -> impl IntoView {
-    let links = links();
     let socket = expect_context::<Socket>();
     let user = expect_context::<UserInfo>();
     let Logout(logout) = expect_context::<Logout>();
-    // Loaded once: the form keeps its own copy, saved as it changes.
-    let settings = LocalResource::new(api::settings_versioned);
     view! {
         <div class="stack narrow">
-            <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
-                {move || settings.get().map(|r| match r {
-                    Ok(s) => view! { <SettingsForm settings=s.value version=s.version /> }.into_any(),
-                    Err(e) => view! {
-                        <PageHeader><h1>"Settings"</h1></PageHeader>
-                        <p class="error">{e}</p>
-                    }.into_any(),
-                })}
-            </Transition>
-            <section class="card stack">
-                <h2>"AI connections"</h2>
-                <p class="muted">"API keys, reverse proxies and local servers."</p>
-                <div class="row"><a class="button secondary" href=links.to("/connections")>"Manage connections"</a></div>
-            </section>
+            <WithSettings title="Settings" children=|s, version| view! { <SettingsForm settings=s version /> }.into_any() />
             <ServerStatus socket />
             <section class="card stack">
                 <h2>"Account"</h2>
@@ -76,57 +112,30 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
         socket.version(Resource::Presets);
         api::list_presets()
     });
-    let form = RwSignal::new(settings);
-    let edit = move |f: &dyn Fn(&mut UserSettings)| form.update(|s| f(s));
-    let auto = Autosave::new(Spec {
-        label: "your settings".into(),
-        resource: Resource::Settings,
-        version,
-        read: Box::new(move || form.get()),
-        write: Box::new(move |s| {
-            let _ = form.try_set(s);
-        }),
-        save: Box::new(|s, version| {
-            async move { api::save_settings(&s, version.as_deref()).await }.boxed_local()
-        }),
-        load: Box::new(|| api::settings_versioned().boxed_local()),
-    });
-    // One persona is open for editing at a time; the rest are one line each.
-    let open = RwSignal::new(None::<Uuid>);
-    let filter = RwSignal::new(String::new());
-    let add_persona = move |_| {
-        let persona = Persona { id: new_id(), ..Persona::default() };
-        edit(&|s| {
-            s.personas.push(persona.clone());
-            if s.personas.len() == 1 {
-                s.persona_id = Some(persona.id);
-            }
-        });
-        filter.set(String::new());
-        open.set(Some(persona.id));
-    };
-    let default_id = move || form.with(|s| s.persona(None).map(|p| p.id));
-    let ids = move || {
-        let q = filter.get().to_lowercase();
-        form.with(|s| {
-            s.personas
-                .iter()
-                .filter(|p| {
-                    q.is_empty()
-                        || open.get() == Some(p.id)
-                        || p.name.to_lowercase().contains(&q)
-                        || p.description.to_lowercase().contains(&q)
-                })
-                .map(|p| p.id)
-                .collect::<Vec<_>>()
-        })
-    };
-    let many = move || form.with(|s| s.personas.len() > 5);
+    let f = Form::new(settings, version);
+    let (form, auto) = (f.form, f.auto);
 
     let choose = move |key: &str, set: fn(&mut UserSettings, Option<Uuid>)| {
         let id = Uuid::parse_str(key).ok();
-        edit(&|s| set(s, id));
+        f.edit(&|s| set(s, id));
     };
+    let username = StoredValue::new(user.username.clone());
+    let persona_items = Signal::derive(move || {
+        form.with(|s| {
+            s.personas
+                .iter()
+                .map(|p| {
+                    let name = if p.name.trim().is_empty() { username.get_value() } else { p.name.clone() };
+                    Pick {
+                        key: p.id.to_string(),
+                        title: name.clone(),
+                        detail: None,
+                        lead: Some(Lead::Avatar { name, url: api::persona_avatar_url(p) }),
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+    });
     let connection_items = Signal::derive(move || {
         connections
             .get()
@@ -174,38 +183,24 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
         </PageHeader>
 
         <section class="card stack">
-            <div class="row">
-                <h2 class="grow row tight">"Personas" <Info title="Personas" text=INFO_PERSONAS /></h2>
-                <button class="secondary" on:click=add_persona>"New persona"</button>
-            </div>
-            {move || form.with(|s| s.personas.is_empty()).then(|| view! {
-                <p class="muted">{format!("No personas yet: characters call you {}.", user.username)}</p>
-            })}
-            {move || many().then(|| view! {
-                <input
-                    type="search"
-                    placeholder="Find a persona"
-                    aria-label="Find a persona"
-                    prop:value=filter
-                    on:input=move |ev| filter.set(event_target_value(&ev))
-                />
-            })}
-            <ul class="personas">
-                <For
-                    each=ids
-                    key=|id| *id
-                    children=move |id| view! {
-                        <PersonaEditor id form edit open is_default=Signal::derive(move || default_id() == Some(id)) />
-                    }
-                />
-            </ul>
-            {move || (many() && ids().is_empty()).then(|| view! { <p class="muted small">"No persona matches."</p> })}
-        </section>
-
-        <section class="card stack">
-            <h2>"Replies"</h2>
-            <div class="fields two">
-                <Field label="Connection" group=true>
+            <h2>"Defaults"</h2>
+            <Field label="Persona" group=true>
+                <div class="row tight">
+                    <Choose
+                        label="Persona"
+                        search="Search personas"
+                        none=""
+                        items=persona_items
+                        current=Signal::derive(move || form.with(|s| s.persona(None).map(|p| p.id.to_string())))
+                        on_pick=move |key| choose(&key, |s, id| s.persona_id = id)
+                        empty=Signal::derive(move || format!("No personas yet: characters call you {}.", username.get_value()))
+                        class="grow"
+                    />
+                    <a class="button secondary" href=links.to("/personas")>"Edit personas"</a>
+                </div>
+            </Field>
+            <Field label="Connection" group=true>
+                <div class="row tight">
                     <Choose
                         label="Connection"
                         search="Search connections"
@@ -213,30 +208,116 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                         items=connection_items
                         current=Signal::derive(move || form.with(|s| s.connection_id).map(|id| id.to_string()))
                         on_pick=move |key| choose(&key, |s, id| s.connection_id = id)
-                        empty=Signal::derive(|| "No connections yet: add one under AI connections.".to_owned())
+                        empty=Signal::derive(|| "No connections yet.".to_owned())
+                        class="grow"
                     />
-                </Field>
-                <Field label="Preset" hint="How prompts are put together, and sampling settings." group=true>
+                    <a class="button secondary" href=links.to("/connections")>"Edit connections"</a>
+                </div>
+            </Field>
+            <Field label="Preset" hint="Prompt building and sampling settings." group=true>
+                <div class="row tight">
                     <Choose
                         label="Preset"
                         search="Search presets"
                         items=preset_items
                         current=current_preset
                         on_pick=move |key| choose(&key, |s, id| s.preset_id = id)
+                        class="grow"
                     />
-                </Field>
-            </div>
-            <div class="row"><a class="button secondary" href=links.to("/presets")>"Edit presets"</a></div>
+                    <a class="button secondary" href=links.to("/presets")>"Edit presets"</a>
+                </div>
+            </Field>
+            <div class="row"><a class="button secondary" href=links.to("/keys")>"Manage keys"</a></div>
         </section>
 
         <section class="card stack">
             <h2>"Global lorebooks"</h2>
-            <p class="hint">"Used in every chat, along with the character's own and each chat's."</p>
+            <p class="hint">"Used in every chat."</p>
             <LorebookPicker
                 selected=Signal::derive(move || form.with(|s| s.lorebook_ids.clone()))
-                on_change={move |ids: Vec<Uuid>| edit(&|s| s.lorebook_ids.clone_from(&ids))}
+                on_change={move |ids: Vec<Uuid>| f.edit(&|s| s.lorebook_ids.clone_from(&ids))}
             />
         </section>
+    }
+}
+
+#[component]
+pub fn PersonasPage() -> impl IntoView {
+    view! {
+        <div class="stack narrow">
+            <WithSettings title="Personas" children=|s, version| view! { <PersonasForm settings=s version /> }.into_any() />
+        </div>
+    }
+}
+
+#[component]
+fn PersonasForm(settings: UserSettings, version: Option<String>) -> impl IntoView {
+    let user = expect_context::<UserInfo>();
+    let f = Form::new(settings, version);
+    let (form, auto) = (f.form, f.auto);
+    let edit = move |g: &dyn Fn(&mut UserSettings)| f.edit(g);
+    // One persona is open for editing at a time; the rest are one line each.
+    let open = RwSignal::new(None::<Uuid>);
+    let filter = RwSignal::new(String::new());
+    let add_persona = move |_| {
+        let persona = Persona { id: new_id(), ..Persona::default() };
+        edit(&|s| {
+            s.personas.push(persona.clone());
+            if s.personas.len() == 1 {
+                s.persona_id = Some(persona.id);
+            }
+        });
+        filter.set(String::new());
+        open.set(Some(persona.id));
+    };
+    let default_id = move || form.with(|s| s.persona(None).map(|p| p.id));
+    let ids = move || {
+        let q = filter.get().to_lowercase();
+        form.with(|s| {
+            s.personas
+                .iter()
+                .filter(|p| {
+                    q.is_empty()
+                        || open.get() == Some(p.id)
+                        || p.name.to_lowercase().contains(&q)
+                        || p.description.to_lowercase().contains(&q)
+                })
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        })
+    };
+    let many = move || form.with(|s| s.personas.len() > 5);
+
+    view! {
+        <PageHeader back="/settings">
+            <h1 class="row tight">"Personas" <Info title="Personas" text=INFO_PERSONAS /></h1>
+            <Actions slot>
+                <AutosaveBar auto />
+                <button on:click=add_persona>"New persona"</button>
+            </Actions>
+        </PageHeader>
+        {move || form.with(|s| s.personas.is_empty()).then(|| view! {
+            <p class="muted center">{format!("No personas yet: characters call you {}.", user.username)}</p>
+        })}
+        {move || many().then(|| view! {
+            <input
+                type="search"
+                placeholder="Find a persona"
+                aria-label="Find a persona"
+                prop:value=filter
+                on:input=move |ev| filter.set(event_target_value(&ev))
+            />
+        })}
+        <ul class="personas">
+            <For
+                each=ids
+                key=|id| *id
+                children=move |id| view! {
+                    <PersonaEditor id form edit open is_default=Signal::derive(move || default_id() == Some(id)) />
+                }
+            />
+        </ul>
+        {move || (many() && ids().is_empty()).then(|| view! { <p class="muted small">"No persona matches."</p> })}
     }
 }
 
