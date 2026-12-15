@@ -400,6 +400,10 @@ pub fn lorebook_export_url(id: Uuid) -> String {
     format!("/api/lorebooks/{id}/export")
 }
 
+pub fn character_lorebook_export_url(id: Uuid) -> String {
+    format!("/api/characters/{id}/lorebook/export")
+}
+
 /// A character's embedded lorebook (`None` if the card has none).
 pub async fn character_lorebook(id: Uuid) -> Result<Versioned<Option<Lorebook>>, String> {
     get_versioned(&format!("/api/characters/{id}/lorebook")).await

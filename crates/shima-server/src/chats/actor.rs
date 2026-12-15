@@ -563,10 +563,8 @@ impl Actor {
         let linked = state.characters.linked_lorebooks(character_id).await;
         let chat_books = &self.chat.header.lorebooks;
         let mut books = Vec::new();
-        // Left out of the chat: as if already added. The chat's own are
-        // never left out.
+        // Left out of the chat: as if already added.
         let mut seen = header.lorebooks_off.clone();
-        seen.retain(|s| !chat_books.contains(s));
         let mut add_books = async |ids: &[Uuid], books: &mut Vec<(String, Arc<Lorebook>)>| {
             for id in ids {
                 if seen.contains(id) {

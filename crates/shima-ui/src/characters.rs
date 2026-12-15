@@ -13,7 +13,7 @@ use wasm_bindgen::JsCast;
 use crate::api::{self, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::chats::{Avatar, by_activity, character_avatar, chat_list, chats_href, start_chat};
-use crate::lorebooks::{Locked, LockedBook, LorebookPicker};
+use crate::lorebooks::{Locked, LockedBook, LorebookPicker, LorebookRow};
 use crate::panel::{Here, links, with_param};
 use crate::socket::Socket;
 use crate::ui::{Actions, Choose, Field, Ic, Icon, Lead, PageHeader, Pick};
@@ -401,15 +401,12 @@ fn CharacterDetailView(
             }
         });
     };
-    let entries = move || current.with(|d| d.lorebook_entries);
+    let card_lorebook = move || current.with(|d| d.card_lorebook.clone());
     let name = move || current.with(|d| d.summary.name.clone());
     // The card's own lorebook, among the others in Settings.
     let card_book = Signal::derive(move || {
-        (entries() > 0)
-            .then(|| Locked {
-                book: LockedBook::Card { name: format!("{}'s card lorebook", name()), entries: entries() },
-                from: "card",
-            })
+        card_lorebook()
+            .map(|b| Locked { book: LockedBook::Card { name: b.name, entries: b.entries }, from: "card" })
             .into_iter()
             .collect::<Vec<_>>()
     });
@@ -418,8 +415,7 @@ fn CharacterDetailView(
         current.with(|d| {
             let f = &d.fields;
             [
-                (d.lorebook_entries > 0)
-                    .then(|| format!("lorebook with {}", plural(d.lorebook_entries, "entry"))),
+                d.card_lorebook.as_ref().map(|b| format!("lorebook with {}", plural(b.entries, "entry"))),
                 (d.asset_count > 0).then(|| format!("{} assets", d.asset_count)),
                 (!f.creator.is_empty()).then(|| format!("by {}", f.creator)),
             ]
@@ -508,24 +504,41 @@ fn CharacterDetailView(
         let back = String::from(js_sys::encode_uri_component(&here.get()));
         links.to(&format!("/characters/{id}/lorebook?back={back}"))
     };
+    let remove_lorebook = move |()| {
+        if confirm("Delete this card's lorebook? Its entries will be lost.") {
+            spawn_local(async move {
+                if let Err(api::SaveError::Failed(e)) = api::set_character_lorebook(id, None, None).await {
+                    error.set(Some(e));
+                }
+            });
+        }
+    };
     let card_tab = move || {
         view! {
             <AutosaveBar auto />
             <CharacterForm form />
-            <section class="card stack">
+            <section class="card stack card-lorebook">
                 <h2>"Lorebook"</h2>
-                <ul class="lore-picked">
-                    <li class="lore-pick">
-                        <Icon icon=Ic::Lorebooks />
-                        <span class="grow clamp">
-                            {move || if entries() > 0 { format!("{}'s card lorebook", name()) } else { "None yet".to_owned() }}
-                            {move || (entries() > 0).then(|| view! { <span class="muted small">{format!(" · {}", plural(entries(), "entry"))}</span> })}
-                        </span>
-                        <a class="button secondary small" href=lorebook_href>
-                            {move || if entries() > 0 { "Edit" } else { "Create one" }}
-                        </a>
-                    </li>
-                </ul>
+                {move || match card_lorebook() {
+                    Some(b) => view! {
+                        <ul class="list flush">
+                            <LorebookRow
+                                href=Signal::derive(lorebook_href)
+                                name=b.name
+                                description=b.description
+                                entries=b.entries
+                                export=api::character_lorebook_export_url(id)
+                                on_delete=Callback::new(remove_lorebook)
+                            />
+                        </ul>
+                    }.into_any(),
+                    None => view! {
+                        <div class="row">
+                            <span class="muted grow">"This card has no lorebook."</span>
+                            <a class="button secondary small" href=lorebook_href>"Create one"</a>
+                        </div>
+                    }.into_any(),
+                }}
             </section>
             <section class="card stack">
                 <h2>"Card file"</h2>
@@ -664,33 +677,33 @@ fn ChatDefaults(
         <section class="card stack">
             <h2>"Chats with this character"</h2>
             <div class="fields two">
-                <Field label="New chat persona" hint="New chats with this character start as this persona. Chats already started keep theirs." group=true>
+                <Field label="New chat persona" hint="New chats with this character start as this persona." group=true>
                     <div class="row tight">
                         <Choose
                             class="grow"
                             label="New chat persona"
                             search="Search personas"
-                            none="Your default persona"
+                            none="Default persona"
                             items=personas
                             current=Signal::derive(move || defaults.get().persona_id.map(|p| p.to_string()))
                             on_pick=move |k: String| set(|d, v| d.persona_id = v, Uuid::parse_str(&k).ok())
                             empty=Signal::derive(|| "No personas yet: add them in Settings.".to_owned())
                         />
-                        {clear("Use your default persona", |d, v| d.persona_id = v, persona_set)}
+                        {clear("Use the default persona", |d, v| d.persona_id = v, persona_set)}
                     </div>
                 </Field>
-                <Field label="Preset" hint="How prompts are built, instead of the one in Settings." group=true>
+                <Field label="Preset override" hint="The preset used for chats with this character." group=true>
                     <div class="row tight">
                         <Choose
                             class="grow"
-                            label="Preset"
+                            label="Preset override"
                             search="Search presets"
-                            none="The one in Settings"
+                            none="None"
                             items=preset_items
                             current=Signal::derive(move || defaults.get().preset_id.map(|p| p.to_string()))
                             on_pick=move |k: String| set(|d, v| d.preset_id = v, Uuid::parse_str(&k).ok())
                         />
-                        {clear("Use the preset in Settings", |d, v| d.preset_id = v, preset_set)}
+                        {clear("No override: use the preset in Settings", |d, v| d.preset_id = v, preset_set)}
                     </div>
                 </Field>
             </div>

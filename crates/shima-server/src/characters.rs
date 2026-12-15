@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use shima_core::card::{self, Asset, CardData, CharacterCard, URI_EMBEDDED};
 use shima_core::lorebook::Lorebook;
 use shima_protocol::characters::{
-    CharacterDefaults, CharacterDetail, CharacterFields, CharacterSummary, ExportFormat,
+    CardLorebook, CharacterDefaults, CharacterDetail, CharacterFields, CharacterSummary, ExportFormat,
+    card_lorebook_name,
 };
 use shima_protocol::chat::CharacterId;
 use tokio::sync::RwLock;
@@ -204,7 +205,11 @@ impl CharacterStore {
         Ok(CharacterDetail {
             summary: summary(id, entry),
             fields: fields_of(d),
-            lorebook_entries: d.character_book.as_ref().map_or(0, |b| b.entries.len()),
+            card_lorebook: d.character_book.as_ref().map(|b| CardLorebook {
+                name: card_lorebook_name(&d.name, b.name.as_deref()),
+                description: b.description.clone().unwrap_or_default(),
+                entries: b.entries.len(),
+            }),
             asset_count: d.assets.as_ref().map_or(0, Vec::len),
             lorebooks: entry.meta.lorebooks.clone(),
             defaults: entry.meta.defaults,

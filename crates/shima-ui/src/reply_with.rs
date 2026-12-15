@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::socket::Socket;
-use crate::ui::{Choose, Ic, Icon, Lead, Pick};
+use crate::ui::{Choose, Ic, Icon, Lead, Modal, Pick};
 
 /// What `chat`'s next reply will be written with, kept up to date.
 pub fn next_reply(chat_id: Uuid) -> Memo<Option<NextReply>> {
@@ -141,10 +141,11 @@ pub fn ReplyWith(
             });
         });
     };
-    let use_settings_preset = move |_| {
+    let remove_override = move || {
         let Some(c) = character_id.get_untracked() else { return };
         spawn_local(async move { fail(set_character_preset(c, None).await) });
     };
+    let explaining = RwSignal::new(false);
 
     view! {
         <div class="reply-with" aria-label="The next reply is written with">
@@ -189,9 +190,27 @@ pub fn ReplyWith(
                     on_pick=pick_preset
                 />
                 {move || from_character().then(|| view! {
-                    <button class="icon small" title="Stop using this character's own preset: use the one in Settings" on:click=use_settings_preset>
-                        <Icon icon=Ic::Close />
+                    <button
+                        type="button"
+                        class="info warn"
+                        title="This character has a preset override"
+                        aria-label="About the preset override"
+                        on:click=move |_| explaining.set(true)
+                    >
+                        <Icon icon=Ic::Warning />
                     </button>
+                })}
+                {move || explaining.get().then(|| view! {
+                    <Modal title="Preset override" on_close=move || explaining.set(false)>
+                        <p>"This character has a preset override: its chats use that preset instead of the one in Settings."</p>
+                        <p>"Changing the preset here changes the override, not the preset in Settings."</p>
+                        <div class="row">
+                            <button class="secondary" on:click=move |_| {
+                                remove_override();
+                                explaining.set(false);
+                            }>"Remove the override"</button>
+                        </div>
+                    </Modal>
                 })}
             </span>
         </div>

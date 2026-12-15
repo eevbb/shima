@@ -25,6 +25,8 @@ pub enum Ic {
     Down,
     Grip,
     Info,
+    /// Something that works differently than it looks.
+    Warning,
     Check,
     Refresh,
     Trash,
@@ -71,6 +73,9 @@ impl Ic {
             Ic::Down => "M12 5v14M19 12l-7 7-7-7",
             Ic::Grip => "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01",
             Ic::Info => "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-5M12 8h.01",
+            Ic::Warning => {
+                "M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0zM12 9v4M12 17h.01"
+            }
             Ic::Check => "M20 6L9 17l-5-5",
             Ic::Refresh => "M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5",
             Ic::Trash => "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6",

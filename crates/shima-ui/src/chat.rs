@@ -182,11 +182,10 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
             .collect();
         character.with(|c| {
             let Some(c) = c else { return };
-            if c.lorebook_entries > 0 {
-                let name = format!("{}'s card lorebook", c.summary.name);
+            if let Some(b) = &c.card_lorebook {
                 books.push(Locked {
-                    book: LockedBook::Card { name, entries: c.lorebook_entries },
-                    from: "character",
+                    book: LockedBook::Card { name: b.name.clone(), entries: b.entries },
+                    from: "card",
                 });
             }
             for id in &c.lorebooks {
@@ -217,7 +216,9 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 .count()
         });
         for id in chat_lorebooks.get() {
-            if !other_lorebooks.with(|o| o.iter().any(|b| b.book == LockedBook::Library(id))) {
+            if !off.contains(&id)
+                && !other_lorebooks.with(|o| o.iter().any(|b| b.book == LockedBook::Library(id)))
+            {
                 n += 1;
             }
         }
@@ -598,7 +599,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         let mut items = vec![Pick {
             key: "character".into(),
             title: ctx.character_name(),
-            detail: Some("the character".into()),
+            detail: Some("character".into()),
             lead: Some(Lead::Avatar { name: ctx.character_name(), url: ctx.avatar.get() }),
         }];
         let current = ctx.persona().map(|p| p.id);
@@ -607,7 +608,11 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         items.extend(personas.into_iter().map(|p| Pick {
             key: p.id.to_string(),
             title: p.name.clone(),
-            detail: Some(if Some(p.id) == current { "you, here".to_owned() } else { "you".to_owned() }),
+            detail: Some(if Some(p.id) == current {
+                "current persona".to_owned()
+            } else {
+                "persona".to_owned()
+            }),
             lead: Some(Lead::Avatar { name: p.name.clone(), url: api::persona_avatar_url(&p) }),
         }));
         items

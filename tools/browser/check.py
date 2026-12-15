@@ -612,6 +612,10 @@ def check_preset_editor(s, ids):
             "standard blocks show their kind in a pill with an icon")
     f.check(w, page.locator("li.block.standard", has_text="Main prompt").first.locator(".tag.role-system").count() == 1,
             "system role pills are shown")
+    gaps = page.evaluate("""() => [...document.querySelectorAll('li.block.custom .block-name')].map(b => {
+        const name = b.querySelector('.clamp').getBoundingClientRect(), tag = b.querySelector('.tag');
+        return tag ? tag.getBoundingClientRect().left - name.right : 0; })""")
+    f.check(w, gaps and all(g <= 12 for g in gaps), f"the role pill follows a block's name, however short ({gaps})")
     clipped = page.evaluate("""() => [...document.querySelectorAll('.block-name .clamp')]
         .filter(e => e.scrollHeight > e.clientHeight + 1).map(e => e.textContent)""")
     f.check(w, not clipped, f"block names aren't cut off at the bottom ({clipped})")
@@ -1197,7 +1201,7 @@ def check_lore_panel(s, ids):
     texts = [t.replace("\n", " ") for t in panel.locator(".lore-pick").all_inner_texts()]
     def row(name):
         return next((t for t in texts if name in t), "")
-    f.check(w, "character" in row("card lorebook"), f"the card's own book, from the character ({texts})")
+    f.check(w, "card" in row("card lorebook"), f"the card's own book, tagged as such ({texts})")
     f.check(w, "character" in row("World"), "a book linked to the character")
     f.check(w, "global" in row("Willowmere"), "a global book")
     f.check(w, not row("Old magic"), "books not in use aren't listed")
@@ -1221,9 +1225,21 @@ def check_lore_panel(s, ids):
     texts = [t.replace("\n", " ") for t in panel.locator(".lore-pick").all_inner_texts()]
     f.check(w, "Old magic" in texts[-1], f"the chat's own books come last ({texts})")
     s.shot("lore-panel", whole=False)
+    own = panel.locator(".lore-pick", has_text="Old magic").locator("input[type=checkbox]")
+    f.check(w, own.count() == 1 and own.is_checked(), "the chat's own books have a box too")
+    own.uncheck()
+    page.wait_for_timeout(300)
+    f.check(w, button.inner_text().strip() == "Lore · 3", "unticking one leaves it out")
     panel.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
     page.wait_for_timeout(300)
     f.check(w, button.inner_text().strip() == "Lore · 3", "and it can be removed")
+    panel.locator("button", has_text="Add lorebook").click()
+    panel.locator(".search-pop input").fill("magic")
+    panel.locator(".search-pop input").press("Enter")
+    page.wait_for_timeout(300)
+    f.check(w, button.inner_text().strip() == "Lore · 4" and own.is_checked(), "added again, it's used again")
+    panel.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
+    page.wait_for_timeout(300)
     # Books from elsewhere can be left out of the chat.
     prompt = lambda: json.dumps(s.context.request.post(f"/api/chats/{ids['chat']}/prompt", data={}).json())
     willow = panel.locator(".lore-pick", has_text="Willowmere").locator("input[type=checkbox]")
@@ -1436,18 +1452,20 @@ def check_character_browsing(s, ids):
     # The card's lorebook, and back: the same tab, scrolled as it was.
     f.check(w, hub.locator(".tabs + .autosave, .tabs ~ .autosave").count() >= 1 and page.locator(".page-head .autosave").count() == 0,
             "the save state sits under the tabs, not in the header")
-    link = hub.locator(".lore-pick a.button")
+    link = hub.locator(".card-lorebook a.button")
     link.scroll_into_view_if_needed()
     page.wait_for_timeout(200)
     top = page.evaluate("document.querySelector('.page').scrollTop")
-    link.click()
-    page.wait_for_selector(".lorebook-editor")
-    page.locator(".lorebook-editor .page-head a[title=Back]").click()
-    hub.locator(".character-head").wait_for()
-    page.wait_for_timeout(300)
-    back_top = page.evaluate("document.querySelector('.page').scrollTop")
-    f.check(w, hub.locator(".tab.active").inner_text().strip() == "Card" and top > 0 and abs(back_top - top) <= 2,
-            f"back from the card's lorebook returns to the same tab and scroll ({top} -> {back_top})")
+    tops = []
+    for _ in range(3):  # every time, not just once
+        link.click()
+        page.wait_for_selector(".lorebook-editor")
+        page.locator(".lorebook-editor .page-head a[title=Back]").click()
+        hub.locator(".character-head").wait_for()
+        page.wait_for_timeout(300)
+        tops.append(page.evaluate("document.querySelector('.page').scrollTop"))
+    f.check(w, hub.locator(".tab.active").inner_text().strip() == "Card" and top > 0 and all(abs(t - top) <= 2 for t in tops),
+            f"back from the card's lorebook returns to the same tab and scroll ({top} -> {tops})")
 
     if not phone:
         hub.locator(".page-head a[title=Back]").click()
@@ -1545,13 +1563,17 @@ def check_reply_with(s, ids):
     page.wait_for_function("document.querySelector('.reply-with button[aria-label=Preset]').innerText.includes('Terse')", timeout=5000)
     f.check(w, api.get("/api/settings").json()["preset_id"] == other["id"], "picking a preset changes the one in Settings")
     api.put(f"/api/characters/{ids['aki']}/defaults", data={"preset_id": ids["preset"]})
-    clear = bar.locator("button[title^='Stop using this character']")
-    clear.wait_for(timeout=5000)
+    warn = bar.locator("button.info.warn[aria-label='About the preset override']")
+    warn.wait_for(timeout=5000)
     f.check(w, "Terse" not in chip("Preset").inner_text(), "a character's own preset shows instead, as it's what's used")
-    clear.click()
+    f.check(w, bar.locator("button[title^='Stop using']").count() == 0, "with a warning, not a button that drops it")
+    warn.click()
+    modal = page.locator(".modal")
+    f.check(w, "changes the override, not the preset in Settings" in modal.inner_text(), "which explains what changing it here does")
+    modal.locator("button", has_text="Remove the override").click()
     page.wait_for_function("document.querySelector('.reply-with button[aria-label=Preset]').innerText.includes('Terse')", timeout=5000)
     f.check(w, api.get(f"/api/characters/{ids['aki']}").json().get("preset_id") is None,
-            "and it can be dropped from the chat")
+            "and the override can be removed from there")
     api.put("/api/settings", data={**api.get("/api/settings").json(), "preset_id": ids["preset"]})
     s.goto("/")  # leave the chat before it goes
     api.delete(f"/api/presets/{other['id']}")
@@ -1730,6 +1752,23 @@ def check_character_page(s, ids):
     page, f, w = s.page, s.failures, s.where("character page")
     # Linking a lorebook updates in place: the page isn't rebuilt.
     page.evaluate("document.querySelector('.page h1').dataset.mark = 'kept'")
+    # The card's own lorebook, at the end of the card, as other lorebooks are listed.
+    page.locator(".tabs .tab", has_text="Card").click()
+    book = page.locator(".card-lorebook .list-item")
+    f.check(w, book.count() == 1 and "Aki's card lorebook" in book.inner_text() and "1 entry" in book.inner_text(),
+            f"the card's lorebook is listed by name ({book.inner_text() if book.count() else None!r})")
+    f.check(w, book.locator("a[title=Export]").get_attribute("href") == f"/api/characters/{ids['aki']}/lorebook/export"
+            and book.locator("button[title=Delete]").count() == 1, "with Export and Delete, as in Lorebooks")
+    exported = s.context.request.get(f"/api/characters/{ids['aki']}/lorebook/export")
+    f.check(w, exported.ok and "nine tails" in exported.text() and "Aki" in (exported.headers.get("content-disposition") or ""),
+            "it exports as a lorebook file")
+    book.locator("a.grow").click()
+    page.wait_for_selector(".lorebook-editor")
+    f.check(w, page.locator(".lorebook-editor input.title-input").get_attribute("placeholder") == "Aki's card lorebook",
+            "its editor calls it the same")
+    page.locator(".lorebook-editor .page-head a[title=Back]").click()
+    page.wait_for_selector(".character-hub .tabs")
+    page.evaluate("document.querySelector('.page h1').dataset.mark = 'kept'")
     page.locator(".tabs .tab", has_text="Settings").click()
     # The card's own lorebook is listed with the others, marked, not removable.
     card_row = page.locator(".lore-pick", has_text="card lorebook")
@@ -1755,7 +1794,7 @@ def check_character_page(s, ids):
     older = json.dumps(s.context.request.post(f"/api/chats/{ids['chat']}/prompt", data={}).json())
     f.check(w, "A knight." not in older, "chats already started keep theirs")
     s.context.request.delete(f"/api/chats/{chat['id']}")
-    section.locator("button[title='Use your default persona']").click()
+    section.locator("button[title='Use the default persona']").click()
     page.wait_for_timeout(400)
     f.check(w, s.context.request.get(f"/api/characters/{ids['aki']}").json().get("persona_id") is None, "and it can be cleared")
     # The first message and the alternates are one list, in order.

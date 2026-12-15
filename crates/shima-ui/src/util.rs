@@ -104,6 +104,8 @@ where
     };
     let listener =
         StoredValue::new_local(None::<(web_sys::Element, wasm_bindgen::closure::Closure<dyn FnMut()>)>);
+    // While it's being put back: what it scrolls through then isn't kept.
+    let restoring = StoredValue::new(false);
     let attach = move || {
         // Not if it's gone already, or done.
         if listener.try_with_value(Option::is_none) != Some(true) {
@@ -113,12 +115,15 @@ where
         // Back where it was. What's below may still be loading, so the page
         // may not reach that far yet: keep at it for a moment.
         if let Some(top) = SCROLLS.with(|s| s.borrow().get(&address()).copied()) {
-            scroll_back(el.clone(), top, None, js_sys::Date::now() + 1500.0);
+            restoring.set_value(true);
+            scroll_back(el.clone(), top, restoring, js_sys::Date::now() + 3000.0);
         }
         let watched = el.clone();
         let save = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
-            let top = watched.scroll_top();
-            SCROLLS.with(|s| s.borrow_mut().insert(address(), top));
+            if restoring.try_get_value() == Some(false) {
+                let top = watched.scroll_top();
+                SCROLLS.with(|s| s.borrow_mut().insert(address(), top));
+            }
         });
         let _ = el.add_event_listener_with_callback("scroll", save.as_ref().unchecked_ref());
         listener.set_value(Some((el, save)));
@@ -130,7 +135,18 @@ where
             request_animation_frame(attach);
         }
     });
+    // Someone scrolling takes over from putting it back.
+    let stop = move || restoring.set_value(false);
+    let inputs = [
+        window_event_listener(leptos::ev::wheel, move |_| stop()),
+        window_event_listener(leptos::ev::touchstart, move |_| stop()),
+        window_event_listener(leptos::ev::keydown, move |_| stop()),
+        window_event_listener(leptos::ev::pointerdown, move |_| stop()),
+    ];
     on_cleanup(move || {
+        for input in inputs {
+            input.remove();
+        }
         if let Some(Some((el, save))) = listener.try_update_value(Option::take) {
             let _ = el.remove_event_listener_with_callback("scroll", save.as_ref().unchecked_ref());
         }
@@ -138,15 +154,16 @@ where
 }
 
 /// Scrolls `el` to `top`, each frame until it gets there, the deadline
-/// passes, or someone else scrolls it (it isn't where it was last put).
-fn scroll_back(el: web_sys::Element, top: i32, last: Option<i32>, until: f64) {
-    if last.is_some_and(|l| el.scroll_top() != l) || js_sys::Date::now() > until {
+/// passes, or `restoring` is called off (someone scrolled, or it's gone).
+fn scroll_back(el: web_sys::Element, top: i32, restoring: StoredValue<bool>, until: f64) {
+    if restoring.try_get_value() != Some(true) {
         return;
     }
     el.set_scroll_top(top);
-    let now = el.scroll_top();
-    if now != top {
-        request_animation_frame(move || scroll_back(el, top, Some(now), until));
+    if el.scroll_top() == top || js_sys::Date::now() > until {
+        restoring.set_value(false);
+    } else {
+        request_animation_frame(move || scroll_back(el, top, restoring, until));
     }
 }
 

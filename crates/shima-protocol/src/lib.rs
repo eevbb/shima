@@ -360,14 +360,33 @@ pub mod characters {
     pub struct CharacterDetail {
         pub summary: CharacterSummary,
         pub fields: CharacterFields,
-        /// Entries in the embedded lorebook (0 if there is none).
-        pub lorebook_entries: usize,
+        /// The card's own lorebook, if it has one.
+        #[serde(default)]
+        pub card_lorebook: Option<CardLorebook>,
         pub asset_count: usize,
         /// Standalone lorebooks linked to this character.
         #[serde(default)]
         pub lorebooks: Vec<Uuid>,
         #[serde(flatten)]
         pub defaults: CharacterDefaults,
+    }
+
+    /// A character card's own lorebook, in brief.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CardLorebook {
+        /// As shown: see [`card_lorebook_name`].
+        pub name: String,
+        #[serde(default)]
+        pub description: String,
+        pub entries: usize,
+    }
+
+    /// What a card's lorebook is called: its own name if it has one, else
+    /// after the character.
+    pub fn card_lorebook_name(character: &str, own: Option<&str>) -> String {
+        own.map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map_or_else(|| format!("{character}'s card lorebook"), str::to_owned)
     }
 
     /// What chats with a character use unless they choose otherwise

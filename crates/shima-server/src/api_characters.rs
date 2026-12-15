@@ -9,7 +9,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use shima_core::lorebook::Lorebook;
 use shima_protocol::characters::{
-    CharacterDefaults, CharacterDetail, CharacterFields, CharacterSummary, ExportFormat,
+    CharacterDefaults, CharacterDetail, CharacterFields, CharacterSummary, ExportFormat, card_lorebook_name,
 };
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -36,6 +36,7 @@ pub fn routes() -> Router<AppState> {
                 .put(set_lorebook)
                 .layer(DefaultBodyLimit::max(crate::api_lorebooks::MAX_BOOK_BYTES)),
         )
+        .route("/{id}/lorebook/export", get(export_lorebook))
         .route("/{id}/lorebooks", put(set_linked_lorebooks))
         .route("/{id}/defaults", put(set_defaults))
 }
@@ -47,6 +48,17 @@ async fn lorebook(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Response> {
     Ok(versioned(&state.characters.lorebook(id).await?))
+}
+
+/// The embedded lorebook as a lorebook file.
+async fn export_lorebook(
+    AuthUser(_): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Response> {
+    let book = state.characters.lorebook(id).await?.ok_or(CharacterError::NotFound)?;
+    let name = state.characters.name(id).await.unwrap_or_default();
+    crate::api_lorebooks::download(&book, &card_lorebook_name(&name, book.name.as_deref()))
 }
 
 /// Replace the embedded lorebook; `null` removes it.

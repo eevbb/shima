@@ -111,17 +111,20 @@ async fn export(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Response> {
     let book = state.lorebooks.get(id).await.ok_or(LorebookError::NotFound)?;
-    let stem: String = book_name(&book)
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
-        .collect();
+    download(&book, &book_name(&book))
+}
+
+/// `book` as a lorebook file named after `name`.
+pub fn download(book: &Lorebook, name: &str) -> ApiResult<Response> {
+    let stem: String =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
     let disposition = format!("attachment; filename=\"{stem}.lorebook.json\"");
     Ok((
         [
             (header::CONTENT_TYPE, HeaderValue::from_static("application/json")),
             (header::CONTENT_DISPOSITION, HeaderValue::from_str(&disposition).map_err(anyhow::Error::from)?),
         ],
-        to_lorebook_file(&book),
+        to_lorebook_file(book),
     )
         .into_response())
 }

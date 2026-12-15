@@ -7,6 +7,7 @@ use leptos::task::spawn_local;
 use leptos_router::hooks::{use_params_map, use_query_map};
 use shima_core::lorebook::{Lorebook, LorebookEntry};
 use shima_core::prompt::estimate_tokens;
+use shima_protocol::characters::card_lorebook_name;
 use shima_protocol::lorebooks::LorebookSummary;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -77,7 +78,7 @@ pub fn LorebooksPage() -> impl IntoView {
                         <ul class="list card flush">
                             {list.into_iter().map(|b| {
                                 let id = b.id;
-                                let delete = move |_| {
+                                let delete = move |()| {
                                     if confirm("Delete this lorebook?") {
                                         spawn_local(async move {
                                             if let Err(e) = api::delete_lorebook(id).await {
@@ -86,23 +87,15 @@ pub fn LorebooksPage() -> impl IntoView {
                                         });
                                     }
                                 };
-                                let entries = match b.entries {
-                                    1 => "1 entry".to_owned(),
-                                    n => format!("{n} entries"),
-                                };
                                 view! {
-                                    <li>
-                                        <div class="list-item">
-                                            <a class="grow" href=links.to(&format!("/lorebooks/{id}"))>
-                                                <strong class="clamp">{b.name}</strong>
-                                                <span class="muted small clamp">
-                                                    {if b.description.is_empty() { entries } else { format!("{entries} · {}", b.description) }}
-                                                </span>
-                                            </a>
-                                            <a class="icon" title="Export" href=api::lorebook_export_url(id) download><Icon icon=Ic::Download /></a>
-                                            <button class="icon" title="Delete" on:click=delete><Icon icon=Ic::Trash /></button>
-                                        </div>
-                                    </li>
+                                    <LorebookRow
+                                        href=links.to(&format!("/lorebooks/{id}"))
+                                        name=b.name
+                                        description=b.description
+                                        entries=b.entries
+                                        export=api::lorebook_export_url(id)
+                                        on_delete=Callback::new(delete)
+                                    />
                                 }
                             }).collect_view()}
                         </ul>
@@ -110,6 +103,35 @@ pub fn LorebooksPage() -> impl IntoView {
                 })}
             </Transition>
         </div>
+    }
+}
+
+/// A lorebook in a list: its name and description open it; export and
+/// delete beside them.
+#[component]
+pub fn LorebookRow(
+    #[prop(into)] href: Signal<String>,
+    #[prop(into)] name: Signal<String>,
+    #[prop(into)] description: Signal<String>,
+    #[prop(into)] entries: Signal<usize>,
+    export: String,
+    on_delete: Callback<()>,
+) -> impl IntoView {
+    let line = move || {
+        let entries = plural(entries.get(), "entry");
+        description.with(|d| if d.is_empty() { entries } else { format!("{entries} · {d}") })
+    };
+    view! {
+        <li>
+            <div class="list-item">
+                <a class="grow" href=href>
+                    <strong class="clamp">{name}</strong>
+                    <span class="muted small clamp">{line}</span>
+                </a>
+                <a class="icon" title="Export" href=export download><Icon icon=Ic::Download /></a>
+                <button class="icon" title="Delete" on:click=move |_| on_delete.run(())><Icon icon=Ic::Trash /></button>
+            </div>
+        </li>
     }
 }
 
@@ -137,7 +159,7 @@ pub fn LorebookPage() -> impl IntoView {
                 <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                     {move || book.get().map(|r| match r {
                         Ok(b) => view! {
-                            <LorebookEditor initial=b.value version=b.version target=Target::Standalone(id) back="/lorebooks".to_owned() title=None />
+                            <LorebookEditor initial=b.value version=b.version target=Target::Standalone(id) back="/lorebooks".to_owned() unnamed="Untitled lorebook".to_owned() />
                         }.into_any(),
                         Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                     })}
@@ -163,7 +185,7 @@ pub fn CharacterLorebookPage() -> impl IntoView {
             let loaded = LocalResource::new(move || async move {
                 let detail = api::character(id).await?;
                 let book = api::character_lorebook(id).await?;
-                Ok::<_, String>((detail.summary.name, book))
+                Ok::<_, String>((card_lorebook_name(&detail.summary.name, None), book))
             });
             view! {
                 <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
@@ -174,7 +196,7 @@ pub fn CharacterLorebookPage() -> impl IntoView {
                                 version=book.version
                                 target=Target::Character(id)
                                 back=back.clone()
-                                title=Some(format!("{name}'s lorebook"))
+                                unnamed=name
                             />
                         }.into_any(),
                         Err(e) => view! { <p class="error">{e}</p> }.into_any(),
@@ -227,7 +249,8 @@ fn LorebookEditor(
     version: Option<String>,
     target: Target,
     back: String,
-    title: Option<String>,
+    /// The name shown while the book has none of its own.
+    unnamed: String,
 ) -> impl IntoView {
     let mut initial = initial;
     let initial_entries = std::mem::take(&mut initial.entries);
@@ -409,20 +432,16 @@ fn LorebookEditor(
     view! {
         <div class="stack narrow lorebook-editor">
             <PageHeader back=back.get_value()>
-                {match title {
-                    Some(t) => view! { <h1>{t}</h1> }.into_any(),
-                    None => view! {
-                        <input
-                            class="title-input"
-                            placeholder="Lorebook name"
-                            prop:value=move || meta.with(|m| m.name.clone().unwrap_or_default())
-                            on:input=move |ev| {
-                                let name = event_target_value(&ev);
-                                edit_meta(&|m| m.name = Some(name.clone()));
-                            }
-                        />
-                    }.into_any(),
-                }}
+                <input
+                    class="title-input"
+                    placeholder=unnamed
+                    aria-label="Lorebook name"
+                    prop:value=move || meta.with(|m| m.name.clone().unwrap_or_default())
+                    on:input=move |ev| {
+                        let name = event_target_value(&ev);
+                        edit_meta(&|m| m.name = Some(name.clone()).filter(|n| !n.trim().is_empty()));
+                    }
+                />
                 <Actions slot>
                     <AutosaveBar auto />
                 </Actions>
@@ -716,12 +735,11 @@ pub enum LockedBook {
 }
 
 /// A lorebook row: name, entries, where it's from, its id if it can be
-/// removed here, and which one from elsewhere it is (`Some(None)`: the
-/// card's).
+/// removed here, and which book it is (`Some(None)`: the card's) when it
+/// can be switched off.
 type Row = (String, usize, Option<&'static str>, Option<Uuid>, Option<Option<Uuid>>);
 
-/// Lorebooks from elsewhere a chat can leave out: the card's own, and
-/// these.
+/// Lorebooks a chat can leave out: the card's own, and these.
 #[derive(Clone, Copy)]
 pub struct LoreSwitch {
     /// What's left out: (the card's, others).
@@ -737,7 +755,7 @@ pub fn LorebookPicker(
     /// where they come from; they can't be removed here.
     #[prop(optional, into)]
     locked: Signal<Vec<Locked>>,
-    /// A box on each of those to use it or not.
+    /// A box on each book, to use it or not.
     #[prop(optional)]
     switch: Option<LoreSwitch>,
 ) -> impl IntoView {
@@ -771,13 +789,12 @@ pub fn LorebookPicker(
             if !source(id)
                 && let Some(b) = find(id)
             {
-                rows.push((b.name.clone(), b.entries, None, Some(id), None));
+                rows.push((b.name.clone(), b.entries, None, Some(id), Some(Some(id))));
             }
         }
         rows
     };
-    // Whether a book from elsewhere (`None`: the card's) is used, and
-    // using it or not.
+    // Whether a book (`None`: the card's) is used, and using it or not.
     let is_on = move |book: Option<Uuid>| {
         switch.is_none_or(|s| {
             s.off.with(|(card, ids)| match book {
@@ -820,6 +837,10 @@ pub fn LorebookPicker(
             ids.retain(|x| *x != id);
             ids.push(id);
             on_change(ids);
+            // Added to be used.
+            if !is_on(Some(id)) {
+                set_on(Some(id), true);
+            }
         }
         adding.set(false);
     };
@@ -827,13 +848,18 @@ pub fn LorebookPicker(
         let mut ids = selected.get_untracked();
         ids.retain(|x| *x != id);
         on_change(ids);
+        // Nothing to leave out once it's gone (unless it's used from
+        // elsewhere too, where it stays as it was).
+        if !source(id) && !is_on(Some(id)) {
+            set_on(Some(id), true);
+        }
     };
     let row = move |name: String,
                     entries: usize,
                     from: Option<&'static str>,
                     remove: Option<Uuid>,
-                    elsewhere: Option<Option<Uuid>>| {
-        let toggle = elsewhere.filter(|_| switch.is_some()).map(|book| {
+                    switchable: Option<Option<Uuid>>| {
+        let toggle = switchable.filter(|_| switch.is_some()).map(|book| {
             view! {
                 <input
                     type="checkbox"
@@ -844,7 +870,7 @@ pub fn LorebookPicker(
                 />
             }
         });
-        let off = move || elsewhere.is_some_and(|book| !is_on(book));
+        let off = move || switchable.is_some_and(|book| !is_on(book));
         view! {
             <li class="lore-pick" class:off=off>
                 {toggle}
@@ -868,7 +894,7 @@ pub fn LorebookPicker(
                 view! {
                     {empty.then(|| view! { <p class="muted small">"None yet."</p> })}
                     <ul class="lore-picked">
-                        {list.into_iter().map(|(name, entries, from, remove, elsewhere)| row(name, entries, from, remove, elsewhere)).collect_view()}
+                        {list.into_iter().map(|(name, entries, from, remove, switchable)| row(name, entries, from, remove, switchable)).collect_view()}
                     </ul>
                 }
             }}
