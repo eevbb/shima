@@ -1659,9 +1659,16 @@ def check_model_cache(s, ids):
     start = mock_model_lists()
     # In a chat: opening the model list again, and after picking, asks nobody.
     chat = api.post("/api/chats", data={"character_id": ids["aki"]}).json()
-    s.goto(f"/chat/{chat['id']}")
+    # The list is asked for as the chat opens, not when it's first opened.
+    with page.expect_response(lambda r: r.url.endswith(f"/api/connections/{conn['id']}/models"), timeout=8000):
+        s.goto(f"/chat/{chat['id']}")
     chip = page.locator(".reply-with button.choose-button[aria-label=Model]")
     current = chip.inner_text().strip()
+    chip.click()
+    pop = page.locator(".search-pop")
+    f.check(w, "Loading" not in pop.inner_text() and pop.locator("li[role=option]").count() > 10,
+            f"opened for the first time, the model list is already there ({pop.locator('li[role=option]').count()} models)")
+    page.keyboard.press("Escape")
     for _ in range(2):
         chip.click()
         page.wait_for_selector(".search-pop li[role=option]", timeout=5000)

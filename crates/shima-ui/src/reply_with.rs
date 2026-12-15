@@ -75,29 +75,38 @@ pub fn ReplyWith(
         );
     };
 
-    // The provider's models, asked for when the list opens (the server
-    // keeps them after the first time); until then, the current one. They're
-    // kept here until the connection is another one: picking a model changes
-    // the connection, but not its list.
+    // The provider's models, asked for as soon as the connection is known
+    // (the server keeps them after the first time), so they're there when
+    // the list opens; until then, the current one. They're kept here until
+    // the connection is another one: picking a model changes the connection,
+    // but not its list. Only admins can list models.
     let connection_id = Memo::new(move |_| connection.with(|c| c.as_ref().map(|c| c.id)));
     let models = RwSignal::new(None::<Result<Vec<String>, String>>);
-    Effect::new(move |_| {
-        connection_id.track();
-        models.set(None);
-    });
+    // The connection whose list is being fetched, so it's asked for once.
+    let fetching = StoredValue::new(None::<Uuid>);
     let fetch_models = Callback::new(move |()| {
         let Some(id) = connection_id.get_untracked() else { return };
-        if matches!(models.get_untracked(), Some(Ok(_))) {
+        if !user.is_admin || fetching.get_value() == Some(id) || matches!(models.get_untracked(), Some(Ok(_)))
+        {
             return;
         }
+        fetching.set_value(Some(id));
         spawn_local(async move {
             let list = api::connection_models(id).await.map(|l| l.into_iter().map(|m| m.id).collect());
             // The list is for the connection it was asked for, and the chat
             // may have closed meanwhile.
             if connection_id.try_get_untracked() == Some(Some(id)) {
                 let _ = models.try_set(Some(list));
+                fetching.try_set_value(None);
             }
         });
+    });
+    Effect::new(move |_| {
+        connection_id.track();
+        models.set(None);
+        fetching.set_value(None);
+        // Opening the list asks again if this failed.
+        fetch_models.run(());
     });
     let model_items = Signal::derive(move || {
         let current = connection.get().map(|c| c.model).filter(|m| !m.is_empty());
