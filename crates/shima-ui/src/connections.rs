@@ -138,8 +138,7 @@ pub fn KeysPage() -> impl IntoView {
                 </Actions>
             </PageHeader>
             <p class="muted small">
-                "API keys and proxy passwords, by name. A connection uses one of these; several can share one. "
-                "They're kept on the shima server and never sent back to the browser."
+                "API keys and proxy passwords. Kept on the server and never sent back to the browser."
             </p>
             {move || adding.get().then(|| view! {
                 <section class="card">
@@ -285,6 +284,20 @@ fn KeyEditor(
     }
 }
 
+/// What a test brought back: the reply, or what went wrong.
+fn test_outcome(result: Result<TestResult, String>) -> AnyView {
+    match result {
+        Ok(r) => view! {
+            <div class="result">
+                <p class="ok small">"Connected · " {describe_test(&r)}</p>
+                <p class="reply">{if r.reply.is_empty() { "(empty reply)".to_owned() } else { r.reply.clone() }}</p>
+            </div>
+        }
+        .into_any(),
+        Err(e) => view! { <p class="error small">{e}</p> }.into_any(),
+    }
+}
+
 fn describe_test(result: &TestResult) -> String {
     let mut parts = vec![format!("{:.1}s", crate::util::ms_to_js(result.elapsed_ms) / 1000.0)];
     if let Some(reason) = &result.finish_reason {
@@ -361,23 +374,7 @@ fn ConnectionCard(
                 <a class="button secondary" href=links.to(&format!("/connections/{id}"))>"Edit"</a>
                 <button class="secondary danger" on:click=delete>"Delete"</button>
             </div>
-            {move || {
-                test.get()
-                    .map(|result| match result {
-                        Ok(r) => {
-                            view! {
-                                <div class="result">
-                                    <p class="ok small">"Connected · " {describe_test(&r)}</p>
-                                    <p class="reply">
-                                        {if r.reply.is_empty() { "(empty reply)".to_owned() } else { r.reply.clone() }}
-                                    </p>
-                                </div>
-                            }
-                                .into_any()
-                        }
-                        Err(e) => view! { <p class="error small">{e}</p> }.into_any(),
-                    })
-            }}
+            {move || test.get().map(test_outcome)}
         </article>
     }
 }
@@ -497,6 +494,19 @@ fn ConnectionForm(
         });
     };
 
+    let test = RwSignal::new(None::<Result<TestResult, String>>);
+    let testing = RwSignal::new(false);
+    let run_test = move |_| {
+        let input = input();
+        testing.set(true);
+        test.set(None);
+        spawn_local(async move {
+            let result = api::test_unsaved_connection(&input).await;
+            let _ = testing.try_set(false);
+            let _ = test.try_set(Some(result));
+        });
+    };
+
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let input = input();
@@ -525,15 +535,6 @@ fn ConnectionForm(
                 lead: Some(Lead::Icon(Ic::Key)),
             })
             .collect::<Vec<_>>()
-    });
-    let key_hint = Signal::derive(move || {
-        if provider.get().credential_optional() {
-            "Optional for most local servers.".to_owned()
-        } else if !base_url.get().trim().is_empty() {
-            "For a proxy, its password. From the keyring; one key can serve several connections.".to_owned()
-        } else {
-            "From the keyring; one key can serve several connections.".to_owned()
-        }
     });
     let key_error = RwSignal::new(None::<String>);
     let add_key = Callback::new(move |input: KeyInput| {
@@ -593,7 +594,7 @@ fn ConnectionForm(
             })>
                 <input bind:value=base_url placeholder=url_placeholder inputmode="url" autocapitalize="none" spellcheck="false" />
             </Field>
-            <Field label="API key" hint=key_hint group=true>
+            <Field label="API key or proxy password" group=true>
                 <div class="row tight wrap key-pick">
                     <Choose
                         label="Key"
@@ -681,7 +682,7 @@ fn ConnectionForm(
                                 }
                             })
                     }}
-                    <Field label="Extra headers" hint="Sent with every request.">
+                    <Field label="Extra headers" hint="One per line. Sent with every request.">
                         <textarea bind:value=extra_headers rows="3" class="mono fold-empty" placeholder="Header-Name: value"></textarea>
                     </Field>
                     {move || {
@@ -699,8 +700,13 @@ fn ConnectionForm(
             <div class="row">
                 <button type="submit" disabled=busy>{move || if busy.get() { "Saving…" } else { "Save" }}</button>
                 <button type="button" class="secondary" on:click=move |_| on_cancel.run(())>"Cancel"</button>
+                <span class="grow"></span>
+                <button type="button" class="secondary" on:click=run_test disabled=testing title="Send a short message with these settings, saved or not">
+                    {move || if testing.get() { "Testing…" } else { "Test" }}
+                </button>
             </div>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            {move || test.get().map(test_outcome)}
         </form>
     }
 }

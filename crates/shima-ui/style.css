@@ -142,6 +142,12 @@ label.inline { flex-direction: row; align-items: center; gap: var(--sp-2); color
    .fields: rows are shared through subgrid, so controls line up whatever the labels and hints. */
 .field { display: flex; flex-direction: column; gap: var(--sp-1); font-size: 0.9rem; color: var(--muted); min-width: 0; }
 .field-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); min-height: 22px; }
+/* Fields whose control has a button beside it, one under another: the
+   controls line up, and so do the buttons. */
+.defaults { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: var(--sp-3) var(--sp-2); }
+.defaults > .field { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; row-gap: var(--sp-1); }
+.defaults > .field > * { grid-column: 1 / -1; }
+.defaults > .field > .row { display: contents; }
 /* The grid has no row gap (a subgrid's rows would get it too, pushing the hint
    away from its input): each field spaces itself, and the grid takes the last
    field's space back. */

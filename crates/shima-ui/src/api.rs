@@ -224,6 +224,11 @@ pub async fn test_connection(id: Uuid) -> Result<TestResult, String> {
     post_json(&format!("/api/connections/{id}/test"), &()).await
 }
 
+/// Try a connection's settings before they're saved.
+pub async fn test_unsaved_connection(input: &ConnectionInput) -> Result<TestResult, String> {
+    post_json("/api/connections/probe-test", input).await
+}
+
 pub async fn list_characters() -> Result<Vec<CharacterSummary>, String> {
     get_json("/api/characters").await
 }

@@ -886,6 +886,10 @@ def check_model_picker(s, ids):
     f.check(w, picked_centred(page), "the list opens with the current model highlighted, in the middle")
     page.keyboard.press("Escape")
     f.check(w, page.locator(".search-pop").count() == 0, "Escape closes the list")
+    # Test tries the settings as they are in the form, before saving.
+    page.locator("form.card button", has_text="Test").click()
+    f.check(w, appears(page.locator("form.card .result .ok"), timeout=10_000), "Test in the editor shows the reply")
+    f.check(w, '"other-model"' in mock_last(), "and uses the unsaved model")
     s.no_errors("model picker")
 
 
@@ -901,6 +905,9 @@ def check_personas(s, ids):
     defaults.locator("button.choose-button[aria-label=Connection]").click()
     f.check(w, page.locator(".search-pop li[role=option]").count() >= 1, "connections are picked from a list")
     page.keyboard.press("Escape")
+    edges = [defaults.locator(f"button.choose-button[aria-label={n}]").bounding_box() for n in ["Persona", "Connection", "Preset"]]
+    f.check(w, len({(round(b["x"]), round(b["width"])) for b in edges}) == 1,
+            f"the three pickers line up ({[(round(b['x']), round(b['width'])) for b in edges]})")
     links = {a.inner_text().strip(): a.get_attribute("href") for a in defaults.locator("a.button").all()}
     f.check(w, links == {"Edit personas": "/personas", "Edit connections": "/connections", "Edit presets": "/presets",
                          "Manage keys": "/keys"}, f"each default opens its page ({links})")

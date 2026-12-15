@@ -96,8 +96,7 @@ pub fn SettingsPage() -> impl IntoView {
 
 const INFO_PERSONAS: &str = "A persona is who you play as: the name characters call you ({{user}} in prompts) and \
 a description of you, added to the prompt where the preset has a \"User persona\" block.\n\n\
-New chats use the default persona. Each chat can switch to another one next to the message box; the chat \
-remembers it.";
+New chats use the default persona.";
 
 #[component]
 fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoView {
@@ -184,6 +183,7 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
 
         <section class="card stack">
             <h2>"Defaults"</h2>
+            <div class="defaults">
             <Field label="Persona" group=true>
                 <div class="row tight">
                     <Choose
@@ -227,6 +227,7 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                     <a class="button secondary" href=links.to("/presets")>"Edit presets"</a>
                 </div>
             </Field>
+            </div>
             <div class="row"><a class="button secondary" href=links.to("/keys")>"Manage keys"</a></div>
         </section>
 
