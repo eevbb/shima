@@ -124,6 +124,13 @@ pub struct ChatHeader {
     /// The persona the owner plays as here; `None` = their default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persona_id: Option<Uuid>,
+    /// The character's card lorebook is left out of this chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub card_lorebook_off: bool,
+    /// Lorebooks from elsewhere (yours, the character's) left out of this
+    /// chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lorebooks_off: Vec<Uuid>,
 }
 
 /// What a chat's next reply will be written with
@@ -214,6 +221,11 @@ pub enum ChatOp {
     /// The chat's persona changed.
     PersonaSet {
         id: Option<Uuid>,
+    },
+    /// Which lorebooks from elsewhere the chat leaves out changed.
+    LoreOffSet {
+        card: bool,
+        ids: Vec<Uuid>,
     },
 }
 
@@ -402,6 +414,10 @@ impl Chat {
             ChatOp::Renamed { title } => self.header.title = title,
             ChatOp::LorebooksSet { ids } => self.header.lorebooks = ids,
             ChatOp::PersonaSet { id } => self.header.persona_id = id,
+            ChatOp::LoreOffSet { card, ids } => {
+                self.header.card_lorebook_off = card;
+                self.header.lorebooks_off = ids;
+            }
         }
         Ok(())
     }
@@ -540,6 +556,12 @@ pub enum ChatCommand {
     SetPersona {
         id: Option<Uuid>,
     },
+    /// Leave lorebooks from elsewhere out of the chat: the card's own
+    /// (`card`) and these (yours, the character's). Replaces both.
+    SetLoreOff {
+        card: bool,
+        ids: Vec<Uuid>,
+    },
 }
 
 impl ChatCommand {
@@ -611,6 +633,8 @@ mod tests {
             branched_from: None,
             lorebooks: Vec::new(),
             persona_id: None,
+            card_lorebook_off: false,
+            lorebooks_off: Vec::new(),
         })
     }
 

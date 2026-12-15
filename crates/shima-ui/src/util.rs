@@ -74,6 +74,82 @@ pub fn coarse_pointer() -> bool {
     window().match_media("(pointer: coarse)").ok().flatten().is_some_and(|m| m.matches())
 }
 
+/// Keeps the scroll of the page `root` is in for its address: coming back
+/// to the same address (going back, a link back) finds it scrolled as it
+/// was left. For the session, in memory.
+pub fn keep_scroll<E>(root: NodeRef<E>)
+where
+    E: leptos::html::ElementType,
+    E::Output: JsCast + Clone + 'static,
+{
+    thread_local! {
+        static SCROLLS: std::cell::RefCell<std::collections::HashMap<String, i32>> = std::cell::RefCell::default();
+    }
+    let address = || {
+        let l = window().location();
+        format!("{}{}", l.pathname().unwrap_or_default(), l.search().unwrap_or_default())
+    };
+    // The nearest ancestor that scrolls (the page, or the side panel).
+    let scroller = move || {
+        let el: web_sys::Element = root.get_untracked()?.unchecked_into();
+        let mut at = el.parent_element();
+        while let Some(e) = at {
+            let style = window().get_computed_style(&e).ok().flatten()?;
+            if matches!(style.get_property_value("overflow-y").ok().as_deref(), Some("auto" | "scroll")) {
+                return Some(e);
+            }
+            at = e.parent_element();
+        }
+        None
+    };
+    let listener =
+        StoredValue::new_local(None::<(web_sys::Element, wasm_bindgen::closure::Closure<dyn FnMut()>)>);
+    let attach = move || {
+        // Not if it's gone already, or done.
+        if listener.try_with_value(Option::is_none) != Some(true) {
+            return;
+        }
+        let Some(el) = scroller() else { return };
+        // Back where it was. What's below may still be loading, so the page
+        // may not reach that far yet: keep at it for a moment.
+        if let Some(top) = SCROLLS.with(|s| s.borrow().get(&address()).copied()) {
+            scroll_back(el.clone(), top, None, js_sys::Date::now() + 1500.0);
+        }
+        let watched = el.clone();
+        let save = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+            let top = watched.scroll_top();
+            SCROLLS.with(|s| s.borrow_mut().insert(address(), top));
+        });
+        let _ = el.add_event_listener_with_callback("scroll", save.as_ref().unchecked_ref());
+        listener.set_value(Some((el, save)));
+    };
+    // Once it's in the page: a view may be built before it's put there, and
+    // until then it has no scrolling ancestor.
+    Effect::new(move |_| {
+        if root.get().is_some() {
+            request_animation_frame(attach);
+        }
+    });
+    on_cleanup(move || {
+        if let Some(Some((el, save))) = listener.try_update_value(Option::take) {
+            let _ = el.remove_event_listener_with_callback("scroll", save.as_ref().unchecked_ref());
+        }
+    });
+}
+
+/// Scrolls `el` to `top`, each frame until it gets there, the deadline
+/// passes, or someone else scrolls it (it isn't where it was last put).
+fn scroll_back(el: web_sys::Element, top: i32, last: Option<i32>, until: f64) {
+    if last.is_some_and(|l| el.scroll_top() != l) || js_sys::Date::now() > until {
+        return;
+    }
+    el.set_scroll_top(top);
+    let now = el.scroll_top();
+    if now != top {
+        request_animation_frame(move || scroll_back(el, top, Some(now), until));
+    }
+}
+
 /// A phone-sized screen (where the side panel is a sheet over the page).
 /// Matches the stylesheet's `max-width: 600px`.
 pub fn narrow_screen() -> bool {

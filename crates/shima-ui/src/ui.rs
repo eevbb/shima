@@ -139,14 +139,16 @@ pub struct Actions {
 /// ends with a button closing the panel.
 #[component]
 pub fn PageHeader(
-    #[prop(optional, into)] back: Option<String>,
+    /// Where Back goes; it may change while the page is open.
+    #[prop(optional, into)]
+    back: Option<Signal<String>>,
     #[prop(optional)] actions: Option<Actions>,
     children: Children,
 ) -> impl IntoView {
     let links = crate::panel::links();
     view! {
         <header class="page-head">
-            {back.map(|href| view! { <a class="icon" href=links.to(&href) title="Back"><Icon icon=Ic::Back /></a> })}
+            {back.map(|href| view! { <a class="icon" href=move || links.to(&href.get()) title="Back"><Icon icon=Ic::Back /></a> })}
             <div class="page-title">{children()}</div>
             {actions.map(|a| view! { <div class="page-actions">{(a.children)()}</div> })}
             {links.close().map(|href| view! {

@@ -131,9 +131,13 @@ pub fn ChatsPage() -> impl IntoView {
         let href = chats_href(Uuid::parse_str(&key).ok());
         links.replace(&href);
     };
-    let only_name = move || {
-        let id = only.get()?;
-        characters()?.ok()?.into_iter().find(|c| c.id == id).map(|c| c.name)
+    let name_of = move |id: Uuid| characters()?.ok()?.into_iter().find(|c| c.id == id).map(|c| c.name);
+    let only_name = move || name_of(only.get()?);
+    // Beside a chat: a shortcut to its character's chats.
+    let open_character = expect_context::<crate::OpenChatCharacter>().0;
+    let chat_character = move || {
+        let id = open_character.get().filter(|_| links.close().is_some())?;
+        (only.get() != Some(id)).then_some(id)
     };
 
     let import = move |ev: leptos::ev::Event| {
@@ -243,6 +247,21 @@ pub fn ChatsPage() -> impl IntoView {
                     current=Signal::derive(move || Some(only.get().map(|id| id.to_string()).unwrap_or_default()))
                     on_pick=pick_filter
                 />
+                {move || only.get().is_some().then(|| {
+                                        view! {
+                        <button class="icon" title="Show all chats" on:click=move |_| pick_filter(String::new())>
+                            <Icon icon=Ic::Close />
+                        </button>
+                    }
+                })}
+                {move || chat_character().map(|id| {
+                                        let name = name_of(id).unwrap_or_else(|| "this character".into());
+                    view! {
+                        <button class="secondary small" on:click=move |_| pick_filter(id.to_string())>
+                            {format!("Only {name}")}
+                        </button>
+                    }
+                })}
             </div>
             <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || {

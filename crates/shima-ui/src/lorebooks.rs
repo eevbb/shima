@@ -4,7 +4,7 @@
 use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::hooks::use_params_map;
+use leptos_router::hooks::{use_params_map, use_query_map};
 use shima_core::lorebook::{Lorebook, LorebookEntry};
 use shima_core::prompt::estimate_tokens;
 use shima_protocol::lorebooks::LorebookSummary;
@@ -152,8 +152,14 @@ pub fn LorebookPage() -> impl IntoView {
 #[component]
 pub fn CharacterLorebookPage() -> impl IntoView {
     let id = id_param();
+    // Back to where it was opened from (`?back=`), else the character.
+    let query = use_query_map();
     move || match id.get() {
         Some(id) => {
+            let back = query
+                .with_untracked(|q| q.get("back"))
+                .filter(|b| b.starts_with('/') && !b.starts_with("//"))
+                .unwrap_or_else(|| format!("/characters/{id}"));
             let loaded = LocalResource::new(move || async move {
                 let detail = api::character(id).await?;
                 let book = api::character_lorebook(id).await?;
@@ -167,7 +173,7 @@ pub fn CharacterLorebookPage() -> impl IntoView {
                                 initial=book.value.unwrap_or_default()
                                 version=book.version
                                 target=Target::Character(id)
-                                back=format!("/characters/{id}")
+                                back=back.clone()
                                 title=Some(format!("{name}'s lorebook"))
                             />
                         }.into_any(),
@@ -709,6 +715,20 @@ pub enum LockedBook {
     },
 }
 
+/// A lorebook row: name, entries, where it's from, its id if it can be
+/// removed here, and which one from elsewhere it is (`Some(None)`: the
+/// card's).
+type Row = (String, usize, Option<&'static str>, Option<Uuid>, Option<Option<Uuid>>);
+
+/// Lorebooks from elsewhere a chat can leave out: the card's own, and
+/// these.
+#[derive(Clone, Copy)]
+pub struct LoreSwitch {
+    /// What's left out: (the card's, others).
+    pub off: Signal<(bool, Vec<Uuid>)>,
+    pub set: Callback<(bool, Vec<Uuid>)>,
+}
+
 #[component]
 pub fn LorebookPicker(
     #[prop(into)] selected: Signal<Vec<Uuid>>,
@@ -717,6 +737,9 @@ pub fn LorebookPicker(
     /// where they come from; they can't be removed here.
     #[prop(optional, into)]
     locked: Signal<Vec<Locked>>,
+    /// A box on each of those to use it or not.
+    #[prop(optional)]
+    switch: Option<LoreSwitch>,
 ) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let books = LocalResource::new(move || {
@@ -730,26 +753,52 @@ pub fn LorebookPicker(
         locked.with(|l| l.iter().any(|b| matches!(b.book, LockedBook::Library(x) if x == id)))
     };
     // The books in use, in order: from elsewhere first, then the chosen
-    // ones: (name, entries, tag, removable id).
+    // ones (see `Row`).
     let rows = move || {
         let all = books.get().unwrap_or_default();
         let find = |id: Uuid| all.iter().find(|b| b.id == id);
-        let mut rows: Vec<(String, usize, Option<&'static str>, Option<Uuid>)> = locked
+        let mut rows: Vec<Row> = locked
             .get()
             .into_iter()
             .filter_map(|l| match l.book {
-                LockedBook::Library(id) => find(id).map(|b| (b.name.clone(), b.entries, Some(l.from), None)),
-                LockedBook::Card { name, entries } => Some((name, entries, Some(l.from), None)),
+                LockedBook::Library(id) => {
+                    find(id).map(|b| (b.name.clone(), b.entries, Some(l.from), None, Some(Some(id))))
+                }
+                LockedBook::Card { name, entries } => Some((name, entries, Some(l.from), None, Some(None))),
             })
             .collect();
         for id in selected.get() {
             if !source(id)
                 && let Some(b) = find(id)
             {
-                rows.push((b.name.clone(), b.entries, None, Some(id)));
+                rows.push((b.name.clone(), b.entries, None, Some(id), None));
             }
         }
         rows
+    };
+    // Whether a book from elsewhere (`None`: the card's) is used, and
+    // using it or not.
+    let is_on = move |book: Option<Uuid>| {
+        switch.is_none_or(|s| {
+            s.off.with(|(card, ids)| match book {
+                None => !card,
+                Some(id) => !ids.contains(&id),
+            })
+        })
+    };
+    let set_on = move |book: Option<Uuid>, on: bool| {
+        let Some(s) = switch else { return };
+        let (mut card, mut ids) = s.off.get_untracked();
+        match book {
+            None => card = !on,
+            Some(id) => {
+                ids.retain(|x| *x != id);
+                if !on {
+                    ids.push(id);
+                }
+            }
+        }
+        s.set.run((card, ids));
     };
     let options = Signal::derive(move || {
         books
@@ -779,9 +828,26 @@ pub fn LorebookPicker(
         ids.retain(|x| *x != id);
         on_change(ids);
     };
-    let row = move |name: String, entries: usize, from: Option<&'static str>, remove: Option<Uuid>| {
+    let row = move |name: String,
+                    entries: usize,
+                    from: Option<&'static str>,
+                    remove: Option<Uuid>,
+                    elsewhere: Option<Option<Uuid>>| {
+        let toggle = elsewhere.filter(|_| switch.is_some()).map(|book| {
+            view! {
+                <input
+                    type="checkbox"
+                    title="Use it in this chat"
+                    aria-label=format!("Use {name} in this chat")
+                    prop:checked=move || is_on(book)
+                    on:change=move |ev| set_on(book, event_target_checked(&ev))
+                />
+            }
+        });
+        let off = move || elsewhere.is_some_and(|book| !is_on(book));
         view! {
-            <li class="lore-pick">
+            <li class="lore-pick" class:off=off>
+                {toggle}
                 <Icon icon=Ic::Lorebooks />
                 <span class="grow clamp">
                     {name}
@@ -802,7 +868,7 @@ pub fn LorebookPicker(
                 view! {
                     {empty.then(|| view! { <p class="muted small">"None yet."</p> })}
                     <ul class="lore-picked">
-                        {list.into_iter().map(|(name, entries, from, remove)| row(name, entries, from, remove)).collect_view()}
+                        {list.into_iter().map(|(name, entries, from, remove, elsewhere)| row(name, entries, from, remove, elsewhere)).collect_view()}
                     </ul>
                 }
             }}

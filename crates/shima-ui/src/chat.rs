@@ -21,7 +21,7 @@ use crate::OpenChatCharacter;
 use crate::api;
 use crate::chats::{Avatar, character_avatar};
 use crate::inspector::PromptInspector;
-use crate::lorebooks::{Locked, LockedBook, LorebookPicker};
+use crate::lorebooks::{Locked, LockedBook, LoreSwitch, LorebookPicker};
 use crate::markdown::to_html;
 use crate::panel::{Here, SidePanel, close_chat_href, links};
 use crate::reply_with::{ReplyWith, next_reply};
@@ -61,12 +61,10 @@ struct Ctx {
 }
 
 impl Ctx {
-    /// The persona you write as here: the chat's choice, else the
-    /// character's, else your default.
+    /// The persona you write as here: the chat's, else your default. (A
+    /// character's persona is set on its chats when they start.)
     fn persona(self) -> Option<Persona> {
         let chosen = self.view.chat.with(|c| c.as_ref().and_then(|c| c.header.persona_id));
-        let chosen =
-            chosen.or_else(|| self.character.with(|c| c.as_ref().and_then(|c| c.defaults.persona_id)));
         self.settings.with(|s| s.as_ref().and_then(|s| s.persona(chosen)).cloned())
     }
 
@@ -199,8 +197,25 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         });
         books
     });
+    // What's left out from elsewhere: (the card's, others).
+    let lore_off = Signal::derive(move || {
+        view.chat.with(|c| {
+            c.as_ref()
+                .map(|c| (c.header.card_lorebook_off, c.header.lorebooks_off.clone()))
+                .unwrap_or_default()
+        })
+    });
+    // The books the chat uses.
     let lore_count = move || {
-        let mut n = other_lorebooks.with(Vec::len);
+        let (card_off, off) = lore_off.get();
+        let mut n = other_lorebooks.with(|o| {
+            o.iter()
+                .filter(|b| match b.book {
+                    LockedBook::Card { .. } => !card_off,
+                    LockedBook::Library(id) => !off.contains(&id),
+                })
+                .count()
+        });
         for id in chat_lorebooks.get() {
             if !other_lorebooks.with(|o| o.iter().any(|b| b.book == LockedBook::Library(id))) {
                 n += 1;
@@ -280,14 +295,13 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         })
     };
 
-    provide_context(ChatTools { id, ctx, chat_lorebooks, other_lorebooks, refresh });
+    provide_context(ChatTools { id, ctx, chat_lorebooks, other_lorebooks, lore_off, refresh });
     let base = format!("/chat/{id}");
     let panel_base = StoredValue::new(base.clone());
     // A tool opens its page in the panel, or closes the panel if the page is
     // already open there.
     let location = use_location();
     let here = Here::new();
-    let panel_open = move || location.pathname.with(|p| p.trim_end_matches('/') != panel_base.get_value());
     // The top bar's Chats shows this character's.
     let open_character = expect_context::<OpenChatCharacter>().0;
     Effect::new(move |_| open_character.set(character_id.get()));
@@ -332,7 +346,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 <a
                     class="icon chat-close"
                     href=move || close_chat_href(&here.get())
-                    title=move || if panel_open() { "Close the chat (its side panel stays)" } else { "Close the chat" }
+                    title="Close chat"
                 >
                     <Icon icon=Ic::Close />
                 </a>
@@ -370,6 +384,7 @@ struct ChatTools {
     ctx: Ctx,
     chat_lorebooks: Signal<Vec<Uuid>>,
     other_lorebooks: Signal<Vec<Locked>>,
+    lore_off: Signal<(bool, Vec<Uuid>)>,
     refresh: Signal<u64>,
 }
 
@@ -384,6 +399,10 @@ pub fn LorePanel() -> impl IntoView {
                 selected=t.chat_lorebooks
                 locked=t.other_lorebooks
                 on_change=move |ids| t.ctx.run(ChatCommand::SetLorebooks { ids })
+                switch=LoreSwitch {
+                    off: t.lore_off,
+                    set: Callback::new(move |(card, ids)| t.ctx.run(ChatCommand::SetLoreOff { card, ids })),
+                }
             />
         </div>
     }
@@ -558,7 +577,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                         <Icon icon=Ic::Forward />
                     </button>
                     {is_character.then(|| view! {
-                        <button class="icon" title="Regenerate: write a new swipe" disabled=generating
+                        <button class="icon" title="Generate a new swipe" disabled=generating
                             on:click=move |_| ctx.run(ChatCommand::Regenerate)>
                             <Icon icon=Ic::Regenerate />
                         </button>
@@ -949,7 +968,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                     class="secondary small"
                     disabled=generating
                     on:click=move |_| ctx.run(ChatCommand::Regenerate)
-                    title="Write a new swipe of the last reply"
+                    title="Generate a new swipe of the last message"
                     aria-label="Regenerate"
                 >
                     <Icon icon=Ic::Regenerate />

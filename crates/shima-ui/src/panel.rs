@@ -67,6 +67,19 @@ pub fn close_chat_href(here: &str) -> String {
     chat_base(here).map_or_else(|| "/".to_owned(), |base| page_path(&here[base.len()..]))
 }
 
+/// `here` (a path with its query) with the query parameter `key` set to
+/// `value` (already URL-safe).
+pub fn with_param(here: &str, key: &str, value: &str) -> String {
+    let (path, query) = here.split_once('?').unwrap_or((here, ""));
+    let mut parts: Vec<String> = query
+        .split('&')
+        .filter(|p| !p.is_empty() && p.split('=').next() != Some(key))
+        .map(str::to_owned)
+        .collect();
+    parts.push(format!("{key}={value}"));
+    format!("{path}?{}", parts.join("&"))
+}
+
 /// The current address: path and query.
 #[derive(Clone, Copy)]
 pub struct Here {
@@ -247,6 +260,15 @@ mod tests {
         assert_eq!(chat_base("/chat/abc/presets/1"), Some("/chat/abc"));
         assert_eq!(chat_base("/chat/"), None);
         assert_eq!(chat_base("/presets"), None);
+    }
+
+    #[test]
+    fn params() {
+        assert_eq!(with_param("/characters/1", "tab", "card"), "/characters/1?tab=card");
+        assert_eq!(
+            with_param("/characters?q=a&tab=chats&c=1", "tab", "card"),
+            "/characters?q=a&c=1&tab=card"
+        );
     }
 
     #[test]

@@ -211,7 +211,10 @@ impl ChatHub {
             created_at: now,
             branched_from: None,
             lorebooks: Vec::new(),
-            persona_id: None,
+            // The character's persona for new chats.
+            persona_id: persona,
+            card_lorebook_off: false,
+            lorebooks_off: Vec::new(),
         };
         Ok(self.insert(header, ops, &card.data.name).await?)
     }
@@ -297,6 +300,8 @@ impl ChatHub {
             branched_from: None,
             lorebooks: Vec::new(),
             persona_id: None,
+            card_lorebook_off: false,
+            lorebooks_off: Vec::new(),
         };
         Ok(self.insert(header, ops, &name).await?)
     }
@@ -324,6 +329,8 @@ impl ChatHub {
             branched_from: Some(id),
             lorebooks: chat.header.lorebooks.clone(),
             persona_id: chat.header.persona_id,
+            card_lorebook_off: chat.header.card_lorebook_off,
+            lorebooks_off: chat.header.lorebooks_off.clone(),
         };
         let name = self.summary(id).map(|s| s.character_name).unwrap_or_default();
         Ok(self.insert(header, ops, &name).await?)

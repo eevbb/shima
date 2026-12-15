@@ -106,6 +106,8 @@ mod tests {
             branched_from: None,
             lorebooks: Vec::new(),
             persona_id: None,
+            card_lorebook_off: false,
+            lorebooks_off: Vec::new(),
         };
         let ev = |seq, title: &str| ChatEvent {
             seq,

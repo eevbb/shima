@@ -13,16 +13,16 @@ use wasm_bindgen::JsCast;
 use crate::api::{self, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::chats::{Avatar, by_activity, character_avatar, chat_list, chats_href, start_chat};
-use crate::lorebooks::LorebookPicker;
-use crate::panel::links;
+use crate::lorebooks::{Locked, LockedBook, LorebookPicker};
+use crate::panel::{Here, links, with_param};
 use crate::socket::Socket;
 use crate::ui::{Actions, Choose, Field, Ic, Icon, Lead, PageHeader, Pick};
-use crate::util::{ago, chosen_file, confirm, plural, when};
+use crate::util::{ago, chosen_file, confirm, keep_scroll, plural, when};
 
-/// The characters page's address: the search and the character open.
-/// Kept in the address so coming back (from a chat, or a reload) finds
-/// both as they were.
-fn characters_href(q: &str, c: Option<Uuid>) -> String {
+/// The characters page's address: the search, the character open and its
+/// tab. Kept in the address so coming back (from a chat, or a reload)
+/// finds them as they were, and the next character opens on the same tab.
+fn characters_href(q: &str, c: Option<Uuid>, tab: Option<&str>) -> String {
     let mut parts = Vec::new();
     if !q.is_empty() {
         parts.push(format!("q={}", String::from(js_sys::encode_uri_component(q))));
@@ -30,16 +30,18 @@ fn characters_href(q: &str, c: Option<Uuid>) -> String {
     if let Some(c) = c {
         parts.push(format!("c={c}"));
     }
+    if let Some(tab) = tab.filter(|t| !t.is_empty()) {
+        parts.push(format!("tab={tab}"));
+    }
     if parts.is_empty() { "/characters".to_owned() } else { format!("/characters?{}", parts.join("&")) }
 }
 
-/// The open part of a character's page, the same for every character
-/// looked at from the characters page.
+/// The open part of a character's page (`?tab=`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Chats,
     Card,
-    Lore,
+    Settings,
 }
 
 impl Tab {
@@ -47,14 +49,19 @@ impl Tab {
         match s {
             "chats" => Some(Self::Chats),
             "card" => Some(Self::Card),
-            "lore" => Some(Self::Lore),
+            "settings" => Some(Self::Settings),
             _ => None,
         }
     }
-}
 
-#[derive(Clone, Copy)]
-struct OpenTab(RwSignal<Tab>);
+    fn key(self) -> &'static str {
+        match self {
+            Self::Chats => "chats",
+            Self::Card => "card",
+            Self::Settings => "settings",
+        }
+    }
+}
 
 /// The characters, and (from `?c=<id>`) one of them in the list's place,
 /// with a back button to it. The list stays underneath, as it was.
@@ -72,7 +79,7 @@ pub fn CharactersPage() -> impl IntoView {
     let query = use_query_map();
     let filter = Memo::new(move |_| query.read().get("q").unwrap_or_default());
     let selected = Memo::new(move |_| query.read().get("c").and_then(|s| Uuid::parse_str(&s).ok()));
-    provide_context(OpenTab(RwSignal::new(Tab::Chats)));
+    let tab = move || query.with_untracked(|q| q.get("tab"));
     let search = NodeRef::<html::Input>::new();
     let grid = NodeRef::<html::Div>::new();
 
@@ -84,7 +91,9 @@ pub fn CharactersPage() -> impl IntoView {
             let result = api::import_character(&file).await;
             busy.set(false);
             match result {
-                Ok(c) => links.go(&characters_href(&filter.get_untracked(), Some(c.summary.id))),
+                Ok(c) => {
+                    links.go(&characters_href(&filter.get_untracked(), Some(c.summary.id), tab().as_deref()));
+                }
                 Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
             }
         });
@@ -163,6 +172,9 @@ pub fn CharactersPage() -> impl IntoView {
         }
     };
 
+    // The open character's Back: the list as searched, on the tab now open.
+    let back_to_list =
+        Signal::derive(move || characters_href(&filter.get(), None, query.read().get("tab").as_deref()));
     view! {
         <div class="characters stack" class:selected=move || selected.get().is_some()>
             <PageHeader>
@@ -176,7 +188,7 @@ pub fn CharactersPage() -> impl IntoView {
                         title="Search characters (/)"
                         node_ref=search
                         prop:value=filter
-                        on:input=move |ev| links.replace(&characters_href(&event_target_value(&ev), selected.get_untracked()))
+                        on:input=move |ev| links.replace(&characters_href(&event_target_value(&ev), selected.get_untracked(), tab().as_deref()))
                         on:keydown=on_search_key
                     />
                     <label class="button secondary" class:disabled=busy title="Import a character card: PNG, CHARX or JSON (V1, V2 and V3)">
@@ -214,7 +226,10 @@ pub fn CharactersPage() -> impl IntoView {
                                                 view! {
                                                     <a
                                                         class="tile"
-                                                        href=links.to(&characters_href(&q, Some(id)))
+                                                        href={
+                                                            let q = q.clone();
+                                                            move || links.to(&characters_href(&q, Some(id), query.read().get("tab").as_deref()))
+                                                        }
                                                         title=c.name.clone()
                                                         aria-current=move || (selected.get() == Some(id)).then_some("true")
                                                     >
@@ -233,7 +248,7 @@ pub fn CharactersPage() -> impl IntoView {
                 </div>
                 {move || selected.get().map(|id| view! {
                     <div class="characters-hub">
-                        <CharacterScreen id back=characters_href(&filter.get_untracked(), None) />
+                        <CharacterScreen id back=back_to_list />
                     </div>
                 })}
             </div>
@@ -283,13 +298,13 @@ pub fn CharacterPage() -> impl IntoView {
     let params = use_params_map();
     let id = Memo::new(move |_| params.read().get("id").and_then(|s| Uuid::parse_str(&s).ok()));
     move || match id.get() {
-        Some(id) => view! { <CharacterScreen id back="/characters".to_owned() /> }.into_any(),
+        Some(id) => view! { <CharacterScreen id back="/characters" /> }.into_any(),
         None => view! { <p class="muted center">"No such character."</p> }.into_any(),
     }
 }
 
 #[component]
-fn CharacterScreen(id: Uuid, back: String) -> impl IntoView {
+fn CharacterScreen(id: Uuid, #[prop(into)] back: Signal<String>) -> impl IntoView {
     let socket = expect_context::<Socket>();
     // Loaded once, for the editor (which saves as it goes, and takes in
     // changes made elsewhere); the rest of the page follows `live`.
@@ -302,7 +317,7 @@ fn CharacterScreen(id: Uuid, back: String) -> impl IntoView {
     view! {
         <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
             {move || initial.get().map(|r| match r {
-                Ok(v) => view! { <CharacterDetailView detail=v.value version=v.version live back=back.clone() /> }.into_any(),
+                Ok(v) => view! { <CharacterDetailView detail=v.value version=v.version live back /> }.into_any(),
                 Err(e) => view! { <p class="error">{e}</p> }.into_any(),
             })}
         </Transition>
@@ -314,7 +329,7 @@ fn CharacterDetailView(
     detail: CharacterDetail,
     version: Option<String>,
     live: Signal<Option<CharacterDetail>>,
-    back: String,
+    back: Signal<String>,
 ) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let id = detail.summary.id;
@@ -387,12 +402,17 @@ fn CharacterDetailView(
         });
     };
     let entries = move || current.with(|d| d.lorebook_entries);
-    let embedded = move || match entries() {
-        0 => "This card has no lorebook of its own.".to_owned(),
-        1 => "The card's own lorebook has 1 entry.".to_owned(),
-        n => format!("The card's own lorebook has {n} entries."),
-    };
     let name = move || current.with(|d| d.summary.name.clone());
+    // The card's own lorebook, among the others in Settings.
+    let card_book = Signal::derive(move || {
+        (entries() > 0)
+            .then(|| Locked {
+                book: LockedBook::Card { name: format!("{}'s card lorebook", name()), entries: entries() },
+                from: "card",
+            })
+            .into_iter()
+            .collect::<Vec<_>>()
+    });
     let avatar = move || current.with(|d| character_avatar(&d.summary));
     let extras = move || {
         current.with(|d| {
@@ -423,22 +443,16 @@ fn CharacterDetailView(
         list.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
         list
     });
-    let latest = move || chats.with(|c| c.first().map(|c| (c.id, c.title.clone())));
-    // The characters page keeps the tab as you go from one character to the
-    // next; a link can name one (`?tab=card`).
+    // The tab is in the address (`?tab=`), so coming back to the page (from
+    // the card's lorebook, a chat...) finds it open, scrolled as it was.
     let query = use_query_map();
-    let tab = use_context::<OpenTab>().map_or_else(
-        || {
-            RwSignal::new(
-                query
-                    .with_untracked(|q| q.get("tab"))
-                    .as_deref()
-                    .and_then(Tab::from_query)
-                    .unwrap_or(Tab::Chats),
-            )
-        },
-        |t| t.0,
-    );
+    let tab = Memo::new(move |_| {
+        query.read().get("tab").as_deref().and_then(Tab::from_query).unwrap_or(Tab::Chats)
+    });
+    let here = Here::new();
+    let set_tab = move |t: Tab| links.replace(&with_param(&untrack(|| here.get()), "tab", t.key()));
+    let root = NodeRef::<html::Div>::new();
+    keep_scroll(root);
     let tab_button = move |which: Tab, label: Signal<String>| {
         view! {
             <button
@@ -446,7 +460,7 @@ fn CharacterDetailView(
                 role="tab"
                 class:active=move || tab.get() == which
                 aria-selected=move || (tab.get() == which).to_string()
-                on:click=move |_| tab.set(which)
+                on:click=move |_| set_tab(which)
             >
                 {label}
             </button>
@@ -489,9 +503,30 @@ fn CharacterDetailView(
             </section>
         }
     };
+    // The card's lorebook editor comes back here.
+    let lorebook_href = move || {
+        let back = String::from(js_sys::encode_uri_component(&here.get()));
+        links.to(&format!("/characters/{id}/lorebook?back={back}"))
+    };
     let card_tab = move || {
         view! {
+            <AutosaveBar auto />
             <CharacterForm form />
+            <section class="card stack">
+                <h2>"Lorebook"</h2>
+                <ul class="lore-picked">
+                    <li class="lore-pick">
+                        <Icon icon=Ic::Lorebooks />
+                        <span class="grow clamp">
+                            {move || if entries() > 0 { format!("{}'s card lorebook", name()) } else { "None yet".to_owned() }}
+                            {move || (entries() > 0).then(|| view! { <span class="muted small">{format!(" · {}", plural(entries(), "entry"))}</span> })}
+                        </span>
+                        <a class="button secondary small" href=lorebook_href>
+                            {move || if entries() > 0 { "Edit" } else { "Create one" }}
+                        </a>
+                    </li>
+                </ul>
+            </section>
             <section class="card stack">
                 <h2>"Card file"</h2>
                 <div class="row wrap">
@@ -509,30 +544,21 @@ fn CharacterDetailView(
             </section>
         }
     };
-    let lore_tab = move || {
+    let settings_tab = move || {
         view! {
             <section class="card stack">
                 <h2>"Lorebooks"</h2>
-                <div class="row wrap">
-                    <span class="grow">{embedded}</span>
-                    <a class="button secondary" href=links.to(&format!("/characters/{id}/lorebook"))>
-                        {move || if entries() > 0 { "Edit" } else { "Create one" }}
-                    </a>
-                </div>
-                <p class="hint">"Standalone lorebooks used in every chat with this character:"</p>
-                <LorebookPicker selected=linked on_change=set_linked />
+                <p class="hint">"Used in every chat with this character."</p>
+                <LorebookPicker selected=linked locked=card_book on_change=set_linked />
             </section>
             <ChatDefaults id defaults error />
         }
     };
 
     view! {
-        <div class="stack narrow character-hub">
+        <div class="stack narrow character-hub" node_ref=root>
             <PageHeader back=back>
                 <h1>{name}</h1>
-                <Actions slot>
-                    {move || (tab.get() == Tab::Card).then(|| view! { <AutosaveBar auto /> })}
-                </Actions>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
             <section class="card character-head">
@@ -545,9 +571,6 @@ fn CharacterDetailView(
                     <span class="muted small">{move || format!("{} · updated {}", plural(greetings(), "greeting"), ago(updated()))}</span>
                     <div class="row wrap">
                         <button on:click=move |_| start_chat(links, id, &name(), error)>"New chat"</button>
-                        {move || latest().map(|(chat, title)| view! {
-                            <a class="button secondary" href=move || links.chat(chat) title=format!("Go back to “{title}”")>"Resume"</a>
-                        })}
                     </div>
                 </div>
             </section>
@@ -557,19 +580,19 @@ fn CharacterDetailView(
                     n => format!("Chats · {n}"),
                 }))}
                 {tab_button(Tab::Card, Signal::derive(|| "Card".to_owned()))}
-                {tab_button(Tab::Lore, Signal::derive(|| "Lore & defaults".to_owned()))}
+                {tab_button(Tab::Settings, Signal::derive(|| "Settings".to_owned()))}
             </nav>
             {move || match tab.get() {
                 Tab::Chats => chats_tab().into_any(),
                 Tab::Card => card_tab().into_any(),
-                Tab::Lore => lore_tab().into_any(),
+                Tab::Settings => settings_tab().into_any(),
             }}
         </div>
     }
 }
 
-/// The persona and preset chats with a character use, unless the chat
-/// picks its own persona.
+/// The persona new chats with a character start with, and the preset its
+/// chats use.
 #[component]
 fn ChatDefaults(
     id: Uuid,
@@ -639,13 +662,13 @@ fn ChatDefaults(
     let preset_set = Signal::derive(move || defaults.get().preset_id.is_some());
     view! {
         <section class="card stack">
-            <h2>"In chats with this character"</h2>
+            <h2>"Chats with this character"</h2>
             <div class="fields two">
-                <Field label="Persona" hint="Who you play as, unless a chat picks someone else." group=true>
+                <Field label="New chat persona" hint="New chats with this character start as this persona. Chats already started keep theirs." group=true>
                     <div class="row tight">
                         <Choose
                             class="grow"
-                            label="Persona"
+                            label="New chat persona"
                             search="Search personas"
                             none="Your default persona"
                             items=personas

@@ -1030,7 +1030,7 @@ def check_chat_actions(s, ids):
     page.wait_for_timeout(300)
     bar = msgs.last.locator(".swipes")
     f.check(w, bar.locator("button[title='Next swipe']").is_disabled(), "the right arrow doesn't write a new swipe")
-    bar.locator("button[title='Regenerate: write a new swipe']").click()
+    bar.locator("button[title='Generate a new swipe']").click()
     page.wait_for_function("() => document.querySelector('.swipe-count')?.textContent.trim() === '2/2'", timeout=20_000)
     page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
     bar = msgs.last.locator(".swipes")
@@ -1224,6 +1224,28 @@ def check_lore_panel(s, ids):
     panel.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
     page.wait_for_timeout(300)
     f.check(w, button.inner_text().strip() == "Lore · 3", "and it can be removed")
+    # Books from elsewhere can be left out of the chat.
+    prompt = lambda: json.dumps(s.context.request.post(f"/api/chats/{ids['chat']}/prompt", data={}).json())
+    willow = panel.locator(".lore-pick", has_text="Willowmere").locator("input[type=checkbox]")
+    card = panel.locator(".lore-pick", has_text="card lorebook").locator("input[type=checkbox]")
+    f.check(w, willow.is_checked() and card.is_checked() and panel.locator(".lore-pick", has_text="Old magic").count() == 0,
+            "books from elsewhere have a box, ticked")
+    before = prompt()
+    willow.uncheck()
+    card.uncheck()
+    page.wait_for_timeout(300)
+    after = prompt()
+    f.check(w, "Willowmere is a quiet village" in before and "Willowmere is a quiet village" not in after,
+            "unticking a global book leaves it out of the chat")
+    page.reload()
+    card.wait_for()
+    f.check(w, not card.is_checked() and not willow.is_checked(), "and the card's own; the chat keeps it")
+    f.check(w, button.inner_text().strip() == "Lore · 1", f"the count is of the books used ({button.inner_text()!r})")
+    s.shot("lore-panel-off", whole=False)
+    willow.check()
+    card.check()
+    page.wait_for_timeout(300)
+    f.check(w, "Willowmere is a quiet village" in prompt() and button.inner_text().strip() == "Lore · 3", "and ticking brings them back")
     s.layout("lore panel")
     s.no_errors("lore panel")
 
@@ -1324,6 +1346,13 @@ def check_side_panel(s, ids):
     page.wait_for_url(f"**{chat}/chats?character={ids['aki']}", timeout=5000)
     panel.locator(".list-item").first.wait_for()
     f.check(w, page.locator(".chat .messages").count() == 1, "Chats opens beside the chat, filtered to its character")
+    f.check(w, panel.locator("button", has_text="Only Aki").count() == 0, "no “Only Aki” while showing Aki's")
+    panel.locator("button[title='Show all chats']").click()
+    page.wait_for_url(f"**{chat}/chats", timeout=5000)
+    f.check(w, panel.locator("button[title='Show all chats']").count() == 0, "a button clears the filter")
+    panel.locator("button", has_text="Only Aki").click()
+    page.wait_for_url(f"**{chat}/chats?character={ids['aki']}", timeout=5000)
+    f.check(w, True, "and another filters to the chat's character")
     if phone:
         panel.locator("a.panel-close").click()
         page.wait_for_url(f"**{chat}", timeout=5000)
@@ -1375,10 +1404,11 @@ def check_character_browsing(s, ids):
     f.check(w, not page.locator(".characters-list").is_visible() and not search.is_visible(), "it takes the list's place")
     s.shot("characters-open", whole=False)
 
-    # Resume the latest chat, come back: the search and the character are kept.
+    # Open its latest chat, come back: the search and the character are kept.
     latest = max((c for c in api.get("/api/chats").json() if c.get("character_id") == ids["aki"]), key=lambda c: c["updated_at"])
     f.check(w, hub.locator(".list-item").first.inner_text().startswith(latest["title"]), "its chats come first, the latest at the top")
-    hub.locator(".character-head a", has_text="Resume").click()
+    f.check(w, hub.locator(".character-head a", has_text="Resume").count() == 0, "no Resume button")
+    hub.locator(".list-item").first.click()
     page.wait_for_url(f"**/chat/{latest['id']}**", timeout=5000)
     page.wait_for_selector(".chat-head")
     if phone:  # the chat on its own: a panel would cover it
@@ -1403,6 +1433,21 @@ def check_character_browsing(s, ids):
     page.wait_for_function(f"new URLSearchParams(location.search).get('c') === '{brannoch}'", timeout=5000)
     hub.locator("h1", has_text="Brannoch").wait_for()
     f.check(w, hub.locator(".tab.active").inner_text().strip() == "Card", "the next character opens on the same tab")
+    # The card's lorebook, and back: the same tab, scrolled as it was.
+    f.check(w, hub.locator(".tabs + .autosave, .tabs ~ .autosave").count() >= 1 and page.locator(".page-head .autosave").count() == 0,
+            "the save state sits under the tabs, not in the header")
+    link = hub.locator(".lore-pick a.button")
+    link.scroll_into_view_if_needed()
+    page.wait_for_timeout(200)
+    top = page.evaluate("document.querySelector('.page').scrollTop")
+    link.click()
+    page.wait_for_selector(".lorebook-editor")
+    page.locator(".lorebook-editor .page-head a[title=Back]").click()
+    hub.locator(".character-head").wait_for()
+    page.wait_for_timeout(300)
+    back_top = page.evaluate("document.querySelector('.page').scrollTop")
+    f.check(w, hub.locator(".tab.active").inner_text().strip() == "Card" and top > 0 and abs(back_top - top) <= 2,
+            f"back from the card's lorebook returns to the same tab and scroll ({top} -> {back_top})")
 
     if not phone:
         hub.locator(".page-head a[title=Back]").click()
@@ -1508,6 +1553,7 @@ def check_reply_with(s, ids):
     f.check(w, api.get(f"/api/characters/{ids['aki']}").json().get("preset_id") is None,
             "and it can be dropped from the chat")
     api.put("/api/settings", data={**api.get("/api/settings").json(), "preset_id": ids["preset"]})
+    s.goto("/")  # leave the chat before it goes
     api.delete(f"/api/presets/{other['id']}")
     api.delete(f"/api/chats/{chat['id']}")
     s.no_errors("reply with")
@@ -1684,7 +1730,11 @@ def check_character_page(s, ids):
     page, f, w = s.page, s.failures, s.where("character page")
     # Linking a lorebook updates in place: the page isn't rebuilt.
     page.evaluate("document.querySelector('.page h1').dataset.mark = 'kept'")
-    page.locator(".tabs .tab", has_text="Lore & defaults").click()
+    page.locator(".tabs .tab", has_text="Settings").click()
+    # The card's own lorebook is listed with the others, marked, not removable.
+    card_row = page.locator(".lore-pick", has_text="card lorebook")
+    f.check(w, card_row.count() == 1 and "card" in card_row.locator(".tag").inner_text()
+            and card_row.locator("button[title=Remove]").count() == 0, "the card's lorebook is listed, marked “card”, not removable")
     page.locator("button", has_text="Add lorebook").click()
     page.locator(".search-pop input").fill("magic")
     page.locator(".search-pop input").press("Enter")
@@ -1693,15 +1743,17 @@ def check_character_page(s, ids):
     f.check(w, page.evaluate("document.querySelector('.page h1')?.dataset.mark") == "kept", "linking a lorebook doesn't rebuild the page")
     page.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
     # Chats with the character can default to a persona and a preset.
-    section = page.locator("section", has=page.locator("h2", has_text="In chats with this character"))
-    section.locator("button.choose-button[aria-label=Persona]").click()
+    section = page.locator("section", has=page.locator("h2", has_text="Chats with this character"))
+    section.locator("button.choose-button[aria-label='New chat persona']").click()
     page.locator(".search-pop li[role=option]", has_text="Sir Reginald").click()
     page.wait_for_timeout(400)
     detail = s.context.request.get(f"/api/characters/{ids['aki']}").json()
     f.check(w, detail.get("persona_id") == "00000000-0000-0000-0000-0000000000b2", "a persona can be set for the character")
     chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()
     prompt = json.dumps(s.context.request.post(f"/api/chats/{chat['id']}/prompt", data={}).json())
-    f.check(w, "A knight." in prompt, "its chats use that persona")
+    f.check(w, "A knight." in prompt, "new chats start as that persona")
+    older = json.dumps(s.context.request.post(f"/api/chats/{ids['chat']}/prompt", data={}).json())
+    f.check(w, "A knight." not in older, "chats already started keep theirs")
     s.context.request.delete(f"/api/chats/{chat['id']}")
     section.locator("button[title='Use your default persona']").click()
     page.wait_for_timeout(400)

@@ -401,6 +401,8 @@ button.info:hover { color: var(--accent); }
 .lore-pick { display: flex; align-items: center; gap: var(--sp-2); min-height: 40px; padding: 2px 0 2px var(--sp-1); color: var(--text); }
 .lore-pick + .lore-pick { border-top: 1px solid var(--border); }
 .lore-pick > .ico { color: var(--muted); width: 16px; height: 16px; }
+.lore-pick.off > :not(input) { opacity: 0.5; }
+.lore-pick > input[type=checkbox] { margin: 0; }
 .lore-add { position: relative; align-self: flex-start; }
 .menu { position: relative; }
 .menu summary { list-style: none; }

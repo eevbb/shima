@@ -373,7 +373,7 @@ impl Actor {
                 self.check_idle()?;
                 let settings = self.state.settings.get(user.id).await;
                 let op =
-                    Self::user_message(user, &playing(user, &settings, self.persona_choice().await), text);
+                    Self::user_message(user, &playing(user, &settings, self.chat.header.persona_id), text);
                 self.commit(vec![op], by).await
             }
             ChatCommand::Generate => {
@@ -452,6 +452,15 @@ impl Actor {
                 }
                 self.commit(vec![ChatOp::LorebooksSet { ids: kept }], by).await
             }
+            ChatCommand::SetLoreOff { card, mut ids } => {
+                ids.sort_unstable();
+                ids.dedup();
+                let h = &self.chat.header;
+                if card == h.card_lorebook_off && ids == h.lorebooks_off {
+                    return Ok(());
+                }
+                self.commit(vec![ChatOp::LoreOffSet { card, ids }], by).await
+            }
             ChatCommand::SetPersona { id } => {
                 let settings = self.state.settings.get(user.id).await;
                 if id.is_some_and(|id| !settings.personas.iter().any(|p| p.id == id)) {
@@ -522,15 +531,6 @@ impl Actor {
         }
     }
 
-    /// The persona chosen for this chat, else the character's.
-    async fn persona_choice(&self) -> Option<Uuid> {
-        match (self.chat.header.persona_id, self.chat.header.character_id) {
-            (Some(id), _) => Some(id),
-            (None, Some(c)) => self.state.characters.defaults(c).await.persona_id,
-            (None, None) => None,
-        }
-    }
-
     fn user_message(user: &UserInfo, playing: &Playing, text: String) -> ChatOp {
         let author =
             Author::User { user_id: user.id, name: playing.name.clone(), persona_id: playing.persona_id };
@@ -546,14 +546,14 @@ impl Actor {
             .card(character_id)
             .await
             .ok_or("This chat's character was deleted, so it can't reply.")?;
-        let defaults = state.characters.defaults(character_id).await;
         let preset = match preset {
             Some(p) => Arc::new(p),
             None => super::choice::preset(state, &settings, Some(character_id)).await.0,
         };
 
         // Ties in the lorebook budget go to the earlier book.
-        let embedded = card.data.character_book.as_ref().map(|book| {
+        let header = &self.chat.header;
+        let embedded = card.data.character_book.as_ref().filter(|_| !header.card_lorebook_off).map(|book| {
             let name = book.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
             (
                 name.map_or_else(|| format!("{} (card)", card.display_name()), str::to_owned),
@@ -563,7 +563,10 @@ impl Actor {
         let linked = state.characters.linked_lorebooks(character_id).await;
         let chat_books = &self.chat.header.lorebooks;
         let mut books = Vec::new();
-        let mut seen = Vec::new();
+        // Left out of the chat: as if already added. The chat's own are
+        // never left out.
+        let mut seen = header.lorebooks_off.clone();
+        seen.retain(|s| !chat_books.contains(s));
         let mut add_books = async |ids: &[Uuid], books: &mut Vec<(String, Arc<Lorebook>)>| {
             for id in ids {
                 if seen.contains(id) {
@@ -579,7 +582,7 @@ impl Actor {
         books.extend(embedded);
         add_books(&linked, &mut books).await;
         add_books(&settings.lorebook_ids, &mut books).await;
-        let playing = playing(user, &settings, self.chat.header.persona_id.or(defaults.persona_id));
+        let playing = playing(user, &settings, header.persona_id);
         Ok(PromptContext { card, playing, preset, books })
     }
 
