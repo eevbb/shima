@@ -1,22 +1,63 @@
 //! The character library: browse, import, create, edit and export.
 
 use futures::FutureExt;
+use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::hooks::use_params_map;
+use leptos_router::hooks::{use_params_map, use_query_map};
 use shima_protocol::characters::{CharacterDefaults, CharacterDetail, CharacterFields};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
+use wasm_bindgen::JsCast;
 
 use crate::api::{self, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec};
-use crate::chats::{Avatar, by_activity, character_avatar, chat_list, start_chat};
+use crate::chats::{Avatar, by_activity, character_avatar, chat_list, chats_href, start_chat};
 use crate::lorebooks::LorebookPicker;
 use crate::panel::links;
 use crate::socket::Socket;
 use crate::ui::{Actions, Choose, Field, Hint, Ic, Icon, Lead, PageHeader, Pick};
-use crate::util::{ago, chosen_file, confirm, plural};
+use crate::util::{ago, chosen_file, confirm, plural, when};
 
+/// The characters page's address: the search and the character open.
+/// Kept in the address so coming back (from a chat, or a reload) finds
+/// both as they were.
+fn characters_href(q: &str, c: Option<Uuid>) -> String {
+    let mut parts = Vec::new();
+    if !q.is_empty() {
+        parts.push(format!("q={}", String::from(js_sys::encode_uri_component(q))));
+    }
+    if let Some(c) = c {
+        parts.push(format!("c={c}"));
+    }
+    if parts.is_empty() { "/characters".to_owned() } else { format!("/characters?{}", parts.join("&")) }
+}
+
+/// The open part of a character's page, the same for every character
+/// looked at from the characters page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Chats,
+    Card,
+    Lore,
+}
+
+impl Tab {
+    fn from_query(s: &str) -> Option<Self> {
+        match s {
+            "chats" => Some(Self::Chats),
+            "card" => Some(Self::Card),
+            "lore" => Some(Self::Lore),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OpenTab(RwSignal<Tab>);
+
+/// The characters, and (from `?c=<id>`) one of them: beside the list on a
+/// wide screen, in its place on a phone or in a chat's panel.
 #[component]
 pub fn CharactersPage() -> impl IntoView {
     let socket = expect_context::<Socket>();
@@ -27,8 +68,13 @@ pub fn CharactersPage() -> impl IntoView {
     let chats = chat_list(socket);
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
-    let filter = RwSignal::new(String::new());
     let links = links();
+    let query = use_query_map();
+    let filter = Memo::new(move |_| query.read().get("q").unwrap_or_default());
+    let selected = Memo::new(move |_| query.read().get("c").and_then(|s| Uuid::parse_str(&s).ok()));
+    provide_context(OpenTab(RwSignal::new(Tab::Chats)));
+    let search = NodeRef::<html::Input>::new();
+    let grid = NodeRef::<html::Div>::new();
 
     let import = move |ev: leptos::ev::Event| {
         let Some(file) = chosen_file(&ev) else { return };
@@ -38,20 +84,101 @@ pub fn CharactersPage() -> impl IntoView {
             let result = api::import_character(&file).await;
             busy.set(false);
             match result {
-                Ok(c) => {
-                    links.go(&format!("/characters/{}", c.summary.id));
-                }
+                Ok(c) => links.go(&characters_href(&filter.get_untracked(), Some(c.summary.id))),
                 Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
             }
         });
     };
 
+    // Keys: "/" goes to the search; from it, Down goes to the first
+    // character and Enter opens it; arrows move through the grid, and
+    // Enter (a link's own) opens the one there.
+    let tiles = move || {
+        let grid = grid.get_untracked()?;
+        let list = grid.query_selector_all(".tile").ok()?;
+        Some(
+            (0..list.length())
+                .filter_map(|i| list.item(i)?.dyn_into::<web_sys::HtmlElement>().ok())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let slash = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() != "/" || ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
+            return;
+        }
+        let typing = document().active_element().is_some_and(|e| {
+            matches!(e.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT")
+                || e.has_attribute("contenteditable")
+        });
+        if let (false, Some(input)) = (typing, search.get_untracked()) {
+            ev.prevent_default();
+            let _ = input.focus();
+            input.select();
+        }
+    });
+    on_cleanup(move || slash.remove());
+    let on_search_key = move |ev: leptos::ev::KeyboardEvent| {
+        let first = tiles().and_then(|t| t.into_iter().next());
+        match ev.key().as_str() {
+            "ArrowDown" => {
+                if let Some(t) = first {
+                    ev.prevent_default();
+                    let _ = t.focus();
+                }
+            }
+            "Enter" => {
+                if let Some(t) = first {
+                    ev.prevent_default();
+                    t.click();
+                    let _ = t.focus();
+                }
+            }
+            _ => {}
+        }
+    };
+    let on_grid_key = move |ev: leptos::ev::KeyboardEvent| {
+        let key = ev.key();
+        if !matches!(key.as_str(), "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown") {
+            return;
+        }
+        let Some(tiles) = tiles() else { return };
+        let active = document().active_element();
+        let Some(i) = tiles
+            .iter()
+            .position(|t| active.as_ref().is_some_and(|a| a == t.unchecked_ref::<web_sys::Element>()))
+        else {
+            return;
+        };
+        let top = tiles.first().map_or(0, web_sys::HtmlElement::offset_top);
+        let columns = tiles.iter().take_while(|t| t.offset_top() == top).count().max(1);
+        let next = match key.as_str() {
+            "ArrowLeft" => i.checked_sub(1),
+            "ArrowRight" => Some(i + 1),
+            "ArrowUp" => i.checked_sub(columns),
+            _ => Some(i + columns),
+        };
+        ev.prevent_default();
+        if let Some(t) = next.and_then(|n| tiles.get(n)) {
+            let _ = t.focus();
+        }
+    };
+
     view! {
-        <div class="stack">
+        <div class="characters stack" class:selected=move || selected.get().is_some() class:compact=links.in_panel()>
             <PageHeader>
                 <h1>"Characters"</h1>
                 <Actions slot>
-                    <input class="search" type="search" placeholder="Search" bind:value=filter />
+                    <input
+                        class="search"
+                        type="search"
+                        placeholder="Search"
+                        aria-label="Search characters"
+                        title="Search characters (/)"
+                        node_ref=search
+                        prop:value=filter
+                        on:input=move |ev| links.replace(&characters_href(&event_target_value(&ev), selected.get_untracked()))
+                        on:keydown=on_search_key
+                    />
                     <label class="button secondary" class:disabled=busy title="Import a character card: PNG, CHARX or JSON (V1, V2 and V3)">
                         {move || if busy.get() { "Importing…" } else { "Import" }}
                         <input type="file" accept=".png,.json,.charx,image/png,application/json" hidden on:change=import />
@@ -60,40 +187,56 @@ pub fn CharactersPage() -> impl IntoView {
                 </Actions>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
-            <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
-                {move || characters.get().map(|r| match r {
-                    Err(e) => view! { <p class="error">{e}</p> }.into_any(),
-                    Ok(list) if list.is_empty() => {
-                        view! { <p class="muted center">"No characters yet."</p> }.into_any()
-                    }
-                    Ok(list) => {
-                        let list = by_activity(list, &chats.get().and_then(Result::ok).unwrap_or_default());
-                        let needle = filter.get().to_lowercase();
-                        view! {
-                            <div class="grid">
-                                {list
-                                    .into_iter()
-                                    .filter(|c| {
-                                        needle.is_empty()
-                                            || c.name.to_lowercase().contains(&needle)
-                                            || c.tags.iter().any(|t| t.to_lowercase().contains(&needle))
-                                    })
-                                    .map(|c| {
-                                        let url = character_avatar(&c);
-                                        view! {
-                                            <a class="tile" href=links.to(&format!("/characters/{}", c.id)) title=c.name.clone()>
-                                                <Avatar name=c.name.clone() url />
-                                                <span class="tile-name clamp">{c.name.clone()}</span>
-                                            </a>
-                                        }
-                                    })
-                                    .collect_view()}
-                            </div>
-                        }
-                            .into_any()
-                    }
+            <div class="characters-body">
+                <div class="characters-list">
+                    <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
+                        {move || characters.get().map(|r| match r {
+                            Err(e) => view! { <p class="error">{e}</p> }.into_any(),
+                            Ok(list) if list.is_empty() => {
+                                view! { <p class="muted center">"No characters yet."</p> }.into_any()
+                            }
+                            Ok(list) => {
+                                let list = by_activity(list, &chats.get().and_then(Result::ok).unwrap_or_default());
+                                let q = filter.get();
+                                let needle = q.to_lowercase();
+                                view! {
+                                    <div class="grid" node_ref=grid on:keydown=on_grid_key>
+                                        {list
+                                            .into_iter()
+                                            .filter(|c| {
+                                                needle.is_empty()
+                                                    || c.name.to_lowercase().contains(&needle)
+                                                    || c.tags.iter().any(|t| t.to_lowercase().contains(&needle))
+                                            })
+                                            .map(|c| {
+                                                let url = character_avatar(&c);
+                                                let id = c.id;
+                                                view! {
+                                                    <a
+                                                        class="tile"
+                                                        href=links.to(&characters_href(&q, Some(id)))
+                                                        title=c.name.clone()
+                                                        aria-current=move || (selected.get() == Some(id)).then_some("true")
+                                                    >
+                                                        <Avatar name=c.name.clone() url />
+                                                        <span class="tile-name clamp">{c.name.clone()}</span>
+                                                    </a>
+                                                }
+                                            })
+                                            .collect_view()}
+                                    </div>
+                                }
+                                    .into_any()
+                            }
+                        })}
+                    </Transition>
+                </div>
+                {move || selected.get().map(|id| view! {
+                    <div class="characters-hub">
+                        <CharacterScreen id back=characters_href(&filter.get_untracked(), None) />
+                    </div>
                 })}
-            </Transition>
+            </div>
         </div>
     }
 }
@@ -140,13 +283,13 @@ pub fn CharacterPage() -> impl IntoView {
     let params = use_params_map();
     let id = Memo::new(move |_| params.read().get("id").and_then(|s| Uuid::parse_str(&s).ok()));
     move || match id.get() {
-        Some(id) => view! { <CharacterScreen id /> }.into_any(),
+        Some(id) => view! { <CharacterScreen id back="/characters".to_owned() /> }.into_any(),
         None => view! { <p class="muted center">"No such character."</p> }.into_any(),
     }
 }
 
 #[component]
-fn CharacterScreen(id: Uuid) -> impl IntoView {
+fn CharacterScreen(id: Uuid, back: String) -> impl IntoView {
     let socket = expect_context::<Socket>();
     // Loaded once, for the editor (which saves as it goes, and takes in
     // changes made elsewhere); the rest of the page follows `live`.
@@ -159,7 +302,7 @@ fn CharacterScreen(id: Uuid) -> impl IntoView {
     view! {
         <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
             {move || initial.get().map(|r| match r {
-                Ok(v) => view! { <CharacterDetailView detail=v.value version=v.version live /> }.into_any(),
+                Ok(v) => view! { <CharacterDetailView detail=v.value version=v.version live back=back.clone() /> }.into_any(),
                 Err(e) => view! { <p class="error">{e}</p> }.into_any(),
             })}
         </Transition>
@@ -171,6 +314,7 @@ fn CharacterDetailView(
     detail: CharacterDetail,
     version: Option<String>,
     live: Signal<Option<CharacterDetail>>,
+    back: String,
 ) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let id = detail.summary.id;
@@ -205,10 +349,7 @@ fn CharacterDetailView(
     let defaults = Signal::derive(move || current.with(|d| d.defaults));
     let error = RwSignal::new(None::<String>);
     let links = links();
-    let chats = LocalResource::new(move || {
-        socket.version(Resource::Chats);
-        api::list_chats()
-    });
+    let chats = chat_list(socket);
 
     let upload_avatar = move |ev: leptos::ev::Event| {
         let Some(file) = chosen_file(&ev) else { return };
@@ -270,38 +411,106 @@ fn CharacterDetailView(
     };
     let greetings = move || current.with(|d| 1 + d.fields.alternate_greetings.len());
     let updated = move || current.with(|d| d.summary.updated_at);
+    // Its chats, the latest first.
+    let chats = Memo::new(move |_| {
+        let mut list: Vec<_> = chats
+            .get()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| c.character_id == Some(id))
+            .collect();
+        list.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
+        list
+    });
+    let latest = move || chats.with(|c| c.first().map(|c| (c.id, c.title.clone())));
+    // The characters page keeps the tab as you go from one character to the
+    // next; a link can name one (`?tab=card`).
+    let query = use_query_map();
+    let tab = use_context::<OpenTab>().map_or_else(
+        || {
+            RwSignal::new(
+                query
+                    .with_untracked(|q| q.get("tab"))
+                    .as_deref()
+                    .and_then(Tab::from_query)
+                    .unwrap_or(Tab::Chats),
+            )
+        },
+        |t| t.0,
+    );
+    let tab_button = move |which: Tab, label: Signal<String>| {
+        view! {
+            <button
+                class="tab"
+                role="tab"
+                class:active=move || tab.get() == which
+                aria-selected=move || (tab.get() == which).to_string()
+                on:click=move |_| tab.set(which)
+            >
+                {label}
+            </button>
+        }
+    };
 
-    view! {
-        <div class="stack narrow">
-            <PageHeader back="/characters">
-                <h1>{name}</h1>
-                <Actions slot><AutosaveBar auto /></Actions>
-            </PageHeader>
-            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
-            <section class="card character-head">
-                <label class="avatar-upload" title="Change picture">
-                    {move || view! { <Avatar name=name() url=avatar() /> }}
-                    <input type="file" accept="image/*" hidden on:change=upload_avatar />
-                </label>
-                <div class="stack grow">
-                    <span class="muted small">{extras}</span>
-                    <span class="muted small">{move || format!("{} · updated {}", plural(greetings(), "greeting"), ago(updated()))}</span>
-                    <div class="row wrap">
-                        <button on:click=move |_| start_chat(move |path, _| links.go(path), id, &name(), error)>"Start chat"</button>
-                        <details class="menu">
-                            <summary class="button secondary">"Export"</summary>
-                            <div class="menu-items">
-                                <a href=api::export_url(id, "png") download>"PNG card (V3 + V2)"</a>
-                                <a href=api::export_url(id, "charx") download>"CHARX"</a>
-                                <a href=api::export_url(id, "json_v3") download>"JSON (V3)"</a>
-                                <a href=api::export_url(id, "json_v2") download>"JSON (V2)"</a>
-                            </div>
-                        </details>
-                        <button class="danger" on:click=delete>"Delete"</button>
-                    </div>
+    let chats_tab = move || {
+        view! {
+            <section class="stack">
+                <div class="row wrap">
+                    <a class="button secondary small" href=chats_href(Some(id))>"All chats"</a>
+                    <label class="button secondary small" title="Import a SillyTavern chat (.jsonl) with this character">
+                        "Import chat"
+                        <input type="file" accept=".jsonl,application/jsonl,text/plain" hidden on:change=import_chat />
+                    </label>
+                </div>
+                {move || {
+                    let list = chats.get();
+                    if list.is_empty() {
+                        return view! { <p class="muted">"No chats with this character yet."</p> }.into_any();
+                    }
+                    view! {
+                        <ul class="list card flush">
+                            {list.into_iter().map(|c| view! {
+                                <li>
+                                    <a class="list-item" href=format!("/chat/{}", c.id)>
+                                        <span class="grow">
+                                            <span class="row-between">
+                                                <strong class="clamp">{c.title.clone()}</strong>
+                                                <span class="muted small nowrap" title=when(c.updated_at)>{let at = c.updated_at; move || ago(at)}</span>
+                                            </span>
+                                            <span class="muted clamp">{c.preview.clone()}</span>
+                                        </span>
+                                    </a>
+                                </li>
+                            }).collect_view()}
+                        </ul>
+                    }.into_any()
+                }}
+            </section>
+        }
+    };
+    let card_tab = move || {
+        view! {
+            <CharacterForm form />
+            <section class="card stack">
+                <h2>"Card file"</h2>
+                <div class="row wrap">
+                    <details class="menu">
+                        <summary class="button secondary">"Export"</summary>
+                        <div class="menu-items left">
+                            <a href=api::export_url(id, "png") download>"PNG card (V3 + V2)"</a>
+                            <a href=api::export_url(id, "charx") download>"CHARX"</a>
+                            <a href=api::export_url(id, "json_v3") download>"JSON (V3)"</a>
+                            <a href=api::export_url(id, "json_v2") download>"JSON (V2)"</a>
+                        </div>
+                    </details>
+                    <button class="danger" on:click=delete>"Delete character"</button>
                 </div>
             </section>
-            <CharacterForm form />
+        }
+    };
+    let lore_tab = move || {
+        view! {
             <section class="card stack">
                 <h2>"Lorebooks"</h2>
                 <div class="row wrap">
@@ -314,36 +523,47 @@ fn CharacterDetailView(
                 <LorebookPicker selected=linked on_change=set_linked />
             </section>
             <ChatDefaults id defaults error />
-            <section class="card stack">
-                <div class="row">
-                    <h2 class="grow">"Chats"</h2>
-                    <label class="button secondary small" title="Import a SillyTavern chat (.jsonl) with this character">
-                        "Import chat"
-                        <input type="file" accept=".jsonl,application/jsonl,text/plain" hidden on:change=import_chat />
-                    </label>
+        }
+    };
+
+    view! {
+        <div class="stack narrow character-hub">
+            <PageHeader back=back>
+                <h1>{name}</h1>
+                <Actions slot>
+                    {move || (tab.get() == Tab::Card).then(|| view! { <AutosaveBar auto /> })}
+                </Actions>
+            </PageHeader>
+            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            <section class="card character-head">
+                <label class="avatar-upload" title="Change picture">
+                    {move || view! { <Avatar name=name() url=avatar() /> }}
+                    <input type="file" accept="image/*" hidden on:change=upload_avatar />
+                </label>
+                <div class="stack grow">
+                    <span class="muted small">{extras}</span>
+                    <span class="muted small">{move || format!("{} · updated {}", plural(greetings(), "greeting"), ago(updated()))}</span>
+                    <div class="row wrap">
+                        <button on:click=move |_| start_chat(move |path, _| links.go(path), id, &name(), error)>"New chat"</button>
+                        {move || latest().map(|(chat, title)| view! {
+                            <a class="button secondary" href=format!("/chat/{chat}") title=format!("Go back to “{title}”")>"Resume"</a>
+                        })}
+                    </div>
                 </div>
-                <Transition fallback=|| ()>
-                    {move || chats.get().and_then(Result::ok).map(|list| {
-                        let list: Vec<_> = list.into_iter().filter(|c| c.character_id == Some(id)).collect();
-                        if list.is_empty() {
-                            view! { <p class="muted">"No chats with this character yet."</p> }.into_any()
-                        } else {
-                            view! {
-                                <ul class="list">
-                                    {list.into_iter().map(|c| view! {
-                                        <li>
-                                            <a class="list-item" href=format!("/chat/{}", c.id)>
-                                                <span class="grow clamp">{c.title}</span>
-                                                <span class="muted small nowrap">{let (n, at) = (c.message_count, c.updated_at); move || format!("{} · {}", plural(n, "message"), ago(at))}</span>
-                                            </a>
-                                        </li>
-                                    }).collect_view()}
-                                </ul>
-                            }.into_any()
-                        }
-                    })}
-                </Transition>
             </section>
+            <nav class="tabs" role="tablist" aria-label="Character">
+                {tab_button(Tab::Chats, Signal::derive(move || match chats.with(Vec::len) {
+                    0 => "Chats".to_owned(),
+                    n => format!("Chats · {n}"),
+                }))}
+                {tab_button(Tab::Card, Signal::derive(|| "Card".to_owned()))}
+                {tab_button(Tab::Lore, Signal::derive(|| "Lore & defaults".to_owned()))}
+            </nav>
+            {move || match tab.get() {
+                Tab::Chats => chats_tab().into_any(),
+                Tab::Card => card_tab().into_any(),
+                Tab::Lore => lore_tab().into_any(),
+            }}
         </div>
     }
 }

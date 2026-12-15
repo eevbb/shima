@@ -289,7 +289,8 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let tool = move |page: Option<String>, label: String, title: &'static str| {
         let base = panel_base.get_value();
         let target = format!("{base}{}", page?);
-        let open = location.pathname.with(|p| p == &target || p.starts_with(&format!("{target}/")));
+        let path = target.split('?').next().unwrap_or_default();
+        let open = location.pathname.with(|p| p == path || p.starts_with(&format!("{path}/")));
         let href = if open { base } else { target };
         Some(view! { <a class="button secondary small" class:active=open href=href title=title>{label}</a> })
     };
@@ -302,7 +303,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 {title_view}
                 <nav class="chat-tools" aria-label="Open beside the chat">
                     {move || tool(
-                        character_id.get().map(|c| format!("/characters/{c}")),
+                        character_id.get().map(|c| format!("/characters/{c}?tab=card")),
                         "Character".into(),
                         "This chat's character",
                     )}

@@ -1283,7 +1283,7 @@ def check_side_panel(s, ids):
 
     # The character, and the prompt; a tool that's open closes it.
     page.locator(".chat-tools a", has_text="Character").click()
-    page.wait_for_url(f"**{chat}/characters/{ids['aki']}", timeout=5000)
+    page.wait_for_url(f"**{chat}/characters/{ids['aki']}?tab=card", timeout=5000)
     panel.locator(".page-head").wait_for()
     f.check(w, page.locator(".chat-tools a.active", has_text="Character").count() == 1, "the open page's tool is marked")
     if phone:  # the sheet covers the chat
@@ -1317,6 +1317,70 @@ def check_side_panel(s, ids):
         page.evaluate("() => localStorage.removeItem('shima.panel-width')")
     s.layout("side panel")
     s.no_errors("side panel")
+
+
+def check_character_browsing(s, ids):
+    print(f"- {s.name} browsing characters")
+    page, f, w = s.page, s.failures, s.where("browsing")
+    phone = page.viewport_size["width"] <= 600
+    api = s.context.request
+    brannoch = next(c["id"] for c in api.get("/api/characters").json() if c["name"].startswith("Brannoch"))
+    s.goto("/characters")
+    search = page.locator(".characters input.search")
+    hub = page.locator(".characters-hub")
+    page.locator("body").click(position={"x": 5, "y": 300})
+    page.keyboard.press("/")
+    f.check(w, search.evaluate("e => e === document.activeElement"), "“/” goes to the search")
+    page.keyboard.type("ak")
+    page.wait_for_function("new URLSearchParams(location.search).get('q') === 'ak'", timeout=5000)
+    f.check(w, [t.get_attribute("title") for t in page.locator(".grid .tile").all()] == ["Aki"], "the search filters, and is kept in the address")
+    page.keyboard.press("ArrowDown")
+    f.check(w, page.evaluate("document.activeElement?.classList.contains('tile')"), "Down goes from the search to the characters")
+    page.keyboard.press("Enter")
+    page.wait_for_function(f"new URLSearchParams(location.search).get('c') === '{ids['aki']}'", timeout=5000)
+    hub.locator(".character-head").wait_for()
+    f.check(w, "Aki" in hub.locator("h1").inner_text(), "Enter opens the character")
+    if phone:
+        f.check(w, not page.locator(".characters-list").is_visible() and not search.is_visible(), "on a phone it takes the list's place")
+    else:
+        lb, hb = page.locator(".characters-list").bounding_box(), hub.bounding_box()
+        f.check(w, lb and hb and lb["x"] + lb["width"] <= hb["x"], "on a wide screen it opens beside the list")
+        f.check(w, page.locator(".tile[aria-current=true]").count() == 1, "the open one is marked in the list")
+    s.shot("characters-open", whole=False)
+
+    # Resume the latest chat, come back: the search and the character are kept.
+    latest = max((c for c in api.get("/api/chats").json() if c.get("character_id") == ids["aki"]), key=lambda c: c["updated_at"])
+    f.check(w, hub.locator(".list-item").first.inner_text().startswith(latest["title"]), "its chats come first, the latest at the top")
+    hub.locator(".character-head a", has_text="Resume").click()
+    page.wait_for_url(f"**/chat/{latest['id']}", timeout=5000)
+    page.wait_for_selector(".chat-head")
+    page.go_back()
+    hub.locator(".character-head").wait_for()
+    f.check(w, search.input_value() == "ak" and "Aki" in hub.locator("h1").inner_text(),
+            "Resume opens its latest chat; back returns to the same search and character")
+
+    # Another character: the tab open stays open.
+    hub.locator(".tabs .tab", has_text="Card").click()
+    if phone:
+        hub.locator(".page-head a[title=Back]").click()
+        search.wait_for()
+        f.check(w, search.input_value() == "ak", "back on a phone returns to the list, searched as it was")
+    search.fill("bran")
+    page.wait_for_function("new URLSearchParams(location.search).get('q') === 'bran'", timeout=5000)
+    page.locator(".grid .tile").first.click()
+    page.wait_for_function(f"new URLSearchParams(location.search).get('c') === '{brannoch}'", timeout=5000)
+    hub.locator("h1", has_text="Brannoch").wait_for()
+    f.check(w, hub.locator(".tab.active").inner_text().strip() == "Card", "the next character opens on the same tab")
+
+    if not phone:
+        search.fill("")
+        page.wait_for_function("!new URLSearchParams(location.search).get('q')", timeout=5000)
+        page.locator(".grid .tile").first.focus()
+        page.keyboard.press("ArrowRight")
+        f.check(w, page.evaluate("[...document.querySelectorAll('.grid .tile')].indexOf(document.activeElement)") == 1,
+                "arrow keys move through the characters")
+    s.layout("browsing")
+    s.no_errors("browsing")
 
 
 def wait_saved(page):
@@ -1493,8 +1557,8 @@ def check_autosave(s, ids):
     # Two tabs editing different fields of one character: both are kept,
     # and each tab shows the other's change.
     other = s.context.new_page()
-    s.goto(f"/characters/{ids['aki']}")
-    other.goto(f"/characters/{ids['aki']}")
+    s.goto(f"/characters/{ids['aki']}?tab=card")
+    other.goto(f"/characters/{ids['aki']}?tab=card")
     other.wait_for_selector(".page-head")
     field = lambda pg, label: pg.locator("label", has=pg.locator(".field-label", has_text=label)).locator("textarea").first
     before = api.get(f"/api/characters/{ids['aki']}").json()["fields"]
@@ -1580,6 +1644,7 @@ def check_character_page(s, ids):
     page, f, w = s.page, s.failures, s.where("character page")
     # Linking a lorebook updates in place: the page isn't rebuilt.
     page.evaluate("document.querySelector('.page h1').dataset.mark = 'kept'")
+    page.locator(".tabs .tab", has_text="Lore & defaults").click()
     page.locator("button", has_text="Add lorebook").click()
     page.locator(".search-pop input").fill("magic")
     page.locator(".search-pop input").press("Enter")
@@ -1602,6 +1667,7 @@ def check_character_page(s, ids):
     page.wait_for_timeout(400)
     f.check(w, s.context.request.get(f"/api/characters/{ids['aki']}").json().get("persona_id") is None, "and it can be cleared")
     # The first message and the alternates are one list, in order.
+    page.locator(".tabs .tab", has_text="Card").click()
     f.check(w, page.locator(".field-label", has_text="First message").count() == 0, "no separate first message field")
     rows = page.locator("[role=group][aria-label=Greetings] .row.top")
     first = rows.nth(0).locator("textarea").input_value()
@@ -1618,7 +1684,7 @@ def check_character_page(s, ids):
     f.check(w, saved["first_mes"] == "Second" and saved["alternate_greetings"] == [first],
             f"the first one saves as the first message ({saved['first_mes'][:12]!r}, {len(saved['alternate_greetings'])} others)")
     # A new chat is named after the character and when it started.
-    page.locator("button", has_text="Start chat").click()
+    page.locator(".character-head button", has_text="New chat").click()
     page.wait_for_selector(".chat-title")
     title = page.locator(".chat-title").inner_text().strip()
     f.check(w, re.fullmatch(r"\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} - Chat with Aki", title) is not None,
@@ -1650,6 +1716,9 @@ def run_viewport(browser, name, opts, out, failures, ids, only):
         ("chat", f"/chat/{ids['chat']}", None),
         ("characters", "/characters", None),
         ("character", f"/characters/{ids['aki']}", None),
+        ("character-card", f"/characters/{ids['aki']}?tab=card", None),
+        ("character-lore", f"/characters/{ids['aki']}?tab=lore", None),
+        ("characters-open", f"/characters?c={ids['aki']}", None),
         ("character-new", "/characters/new", None),
         ("presets", "/presets", None),
         ("preset", f"/presets/{ids['preset']}", lambda pg: [b.click() for b in pg.locator("li.block .block-name").all()[:3]]),
@@ -1666,12 +1735,14 @@ def run_viewport(browser, name, opts, out, failures, ids, only):
     ]
     checks = [check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
               check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
-              check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel]
+              check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing]
     for label, path, prep in pages:
-        if only and only not in label:
+        if only and not any(o in label for o in only.split(",")):
             continue
         try:
-            s.page_pass(label, path, before_shot=prep)
+            # The page's own header: on a phone, a character opened from the
+            # list replaces the list's.
+            s.page_pass(label, path, ready=".character-hub .page-head" if label == "characters-open" else ".page-head, .chat-head", before_shot=prep)
         except Exception as e:
             failures.add(s.where(label), f"{label}: crashed: {e}")
     for check in checks:

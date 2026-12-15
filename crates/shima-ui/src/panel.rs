@@ -59,6 +59,20 @@ impl Links {
         self.navigate.get_value()(&self.to(path), NavigateOptions::default());
     }
 
+    /// Goes to `path` in place of the current entry in the history (for
+    /// what's kept in the address as it changes, like a search).
+    pub fn replace(self, path: &str) {
+        self.navigate.get_value()(
+            &self.to(path),
+            NavigateOptions { replace: true, ..NavigateOptions::default() },
+        );
+    }
+
+    /// Whether the page is in a chat's panel.
+    pub fn in_panel(self) -> bool {
+        self.base.is_some()
+    }
+
     /// The chat this page is beside, which closing the panel goes back to.
     pub fn close(self) -> Option<String> {
         self.base.map(|b| b.get_value())
