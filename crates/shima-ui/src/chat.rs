@@ -635,7 +635,7 @@ pub fn DetailsPanel() -> impl IntoView {
             </section>
             <section class="card stack">
             <h2>"Regexes"</h2>
-            <p class="muted small">"In the order they run. Change them in Settings, the preset or the character."</p>
+            <p class="muted small">"In the order they run."</p>
             {regexes}
             </section>
         </div>

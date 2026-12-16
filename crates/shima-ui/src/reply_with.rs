@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::api;
 use crate::recent::recent;
 use crate::socket::Socket;
-use crate::ui::{Choose, Ic, Icon, Lead, Modal, Pick};
+use crate::ui::{Choose, Ic, Lead, Pick};
 
 /// What `chat`'s next reply will be written with, kept up to date.
 pub fn next_reply(chat_id: Uuid) -> Memo<Option<NextReply>> {
@@ -169,7 +169,6 @@ pub fn ReplyWith(
         let Some(c) = character_id.get_untracked() else { return };
         spawn_local(async move { fail(set_character_preset(c, None).await) });
     };
-    let explaining = RwSignal::new(false);
 
     view! {
         <div class="reply-with" aria-label="The next reply is written with">
@@ -203,41 +202,25 @@ pub fn ReplyWith(
             } else {
                 view! { <span class="chip-text muted small">{c.model}</span> }.into_any()
             })}
-            <span class="row tight">
-                <Choose
-                    class="chip"
-                    label="Preset"
-                    search="Search presets"
-                    none="Preset"
-                    title="The preset prompts are built with: the character's own if it has one, else the one in Settings"
-                    items=preset_items
-                    current=Signal::derive(move || next.get().map(|n| n.preset_id.to_string()))
-                    on_pick=pick_preset
-                />
-                {move || from_character().then(|| view! {
-                    <button
-                        type="button"
-                        class="info"
-                        title="This character has a preset override"
-                        aria-label="About the preset override"
-                        on:click=move |_| explaining.set(true)
-                    >
-                        <Icon icon=Ic::Warning />
+            <Choose
+                class="chip"
+                label="Preset"
+                search="Search presets"
+                none="Preset"
+                title="The preset prompts are built with: the character's own if it has one, else the one in Settings"
+                items=preset_items
+                current=Signal::derive(move || next.get().map(|n| n.preset_id.to_string()))
+                on_pick=pick_preset
+                // Said where it matters: when you pick one.
+                note=move || from_character().then(|| view! {
+                    <p class="small">
+                        "This character has its own preset: picking one here changes it, not the one in Settings."
+                    </p>
+                    <button type="button" class="secondary small" on:click=move |_| remove_override()>
+                        "Use the one in Settings"
                     </button>
-                })}
-                {move || explaining.get().then(|| view! {
-                    <Modal title="Preset override" on_close=move || explaining.set(false)>
-                        <p>"This character has a preset override: its chats use that preset instead of the one in Settings."</p>
-                        <p>"Changing the preset here changes the override, not the preset in Settings."</p>
-                        <div class="row">
-                            <button class="secondary" on:click=move |_| {
-                                remove_override();
-                                explaining.set(false);
-                            }>"Remove the override"</button>
-                        </div>
-                    </Modal>
-                })}
-            </span>
+                })
+            />
         </div>
     }
 }
