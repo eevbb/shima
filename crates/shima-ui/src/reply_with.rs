@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::api;
 use crate::recent::recent;
 use crate::socket::Socket;
-use crate::ui::{Choose, Ic, Lead, Pick};
+use crate::ui::{Choose, Ic, Lead, Pick, PickNote};
 
 /// What `chat`'s next reply will be written with, kept up to date.
 pub fn next_reply(chat_id: Uuid) -> Memo<Option<NextReply>> {
@@ -212,14 +212,17 @@ pub fn ReplyWith(
                 current=Signal::derive(move || next.get().map(|n| n.preset_id.to_string()))
                 on_pick=pick_preset
                 // Said where it matters: when you pick one.
-                note=move || from_character().then(|| view! {
-                    <p class="small">
-                        "This character has its own preset: picking one here changes it, not the one in Settings."
-                    </p>
-                    <button type="button" class="secondary small" on:click=move |_| remove_override()>
-                        "Use the one in Settings"
-                    </button>
-                })
+                note=PickNote {
+                    shown: Signal::derive(from_character),
+                    view: ViewFn::from(move || view! {
+                        <p class="small">
+                            "This character has a preset override, picking a preset here changes that override and not the global preset."
+                        </p>
+                        <button type="button" class="secondary small" on:click=move |_| remove_override()>
+                            "Remove preset override"
+                        </button>
+                    }),
+                }
             />
         </div>
     }

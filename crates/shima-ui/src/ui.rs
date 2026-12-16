@@ -849,9 +849,9 @@ pub fn Choose(
     /// Called when the list opens (e.g. to fetch the items).
     #[prop(optional)]
     on_open: Option<Callback<()>>,
-    /// Shown under the list while it's open.
-    #[prop(optional, into)]
-    note: Option<ViewFn>,
+    /// Said under the list while it's open.
+    #[prop(optional)]
+    note: Option<PickNote>,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let root = NodeRef::<html::Div>::new();
@@ -927,6 +927,13 @@ fn title_if_cut(ev: &leptos::ev::MouseEvent, full: &str) {
     } else {
         let _ = el.remove_attribute("title");
     }
+}
+
+/// Something said under a picker's list, while `shown`.
+#[derive(Clone)]
+pub struct PickNote {
+    pub shown: Signal<bool>,
+    pub view: ViewFn,
 }
 
 /// One item in a [`SearchList`] or [`Choose`].
@@ -1196,9 +1203,9 @@ pub fn SearchList(
     placeholder: &'static str,
     #[prop(default = 200)] limit: usize,
     #[prop(optional)] mono: bool,
-    /// Shown under the list.
+    /// Said under the list.
     #[prop(optional_no_strip)]
-    note: Option<ViewFn>,
+    note: Option<PickNote>,
 ) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let highlight = RwSignal::new(None::<usize>);
@@ -1438,7 +1445,7 @@ pub fn SearchList(
             {move || (hidden() > 0).then(|| view! {
                 <p class="hint search-more">{format!("{} more: search to find them", hidden())}</p>
             })}
-            {note.map(|n| view! { <div class="search-note">{n.run()}</div> })}
+            {note.map(|n| move || n.shown.get().then(|| view! { <div class="search-note">{n.view.run()}</div> }))}
         </div>
     }
 }

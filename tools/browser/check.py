@@ -2291,16 +2291,26 @@ def check_reply_with(s, ids):
     page.locator(".search-pop li[role=option]", has_text="Terse").click()
     page.wait_for_function("document.querySelector('.reply-with button[aria-label=Preset]').innerText.includes('Terse')", timeout=5000)
     f.check(w, api.get("/api/settings").json()["preset_id"] == other["id"], "picking a preset changes the one in Settings")
+    chip("Preset").click()
+    f.check(w, page.locator(".search-pop").count() == 1 and page.locator(".search-pop .search-note").count() == 0,
+            "without an override, the picker is like any other")
+    page.keyboard.press("Escape")
     api.put(f"/api/characters/{ids['aki']}/defaults", data={"preset_id": ids["preset"]})
     page.wait_for_function("!document.querySelector('.reply-with button[aria-label=Preset]').innerText.includes('Terse')", timeout=5000)
     f.check(w, "Terse" not in chip("Preset").inner_text(), "a character's own preset shows instead, as it's what's used")
     f.check(w, bar.locator(".info, button[title^='Stop using']").count() == 0, "with nothing beside it saying so")
     chip("Preset").click()
     note = page.locator(".search-pop .search-note")
-    f.check(w, appears(note) and "picking one here changes it, not the one in Settings" in note.inner_text(),
-            "opened, the picker says it's the character's own, and what picking does")
+    f.check(w, appears(note) and "changes that override and not the global preset" in note.inner_text(),
+            "opened, the picker says the character has an override, and what picking does")
     s.shot("preset-override", whole=False)
-    note.locator("button", has_text="Use the one in Settings").click()
+    remove = note.locator("button", has_text="Remove preset override")
+    remove.hover()
+    f.check(w, remove.evaluate("b => getComputedStyle(b).backgroundColor") != page.locator(".search-pop").evaluate("p => getComputedStyle(p).backgroundColor"),
+            "its button shows it's hovered")
+    remove.click()
+    f.check(w, appears(page.locator(".search-pop")) and page.wait_for_selector(".search-pop .search-note", state="detached", timeout=5000) is None,
+            "removing the override takes the note away")
     page.wait_for_function("document.querySelector('.reply-with button[aria-label=Preset]').innerText.includes('Terse')", timeout=5000)
     f.check(w, api.get(f"/api/characters/{ids['aki']}").json().get("preset_id") is None,
             "and the override can be removed from there")
