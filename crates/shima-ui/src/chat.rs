@@ -78,6 +78,9 @@ struct Ctx {
     now: RwSignal<f64>,
     /// Every regex the chat uses, with where from.
     regexes: Memo<Vec<UsedRegex>>,
+    /// The message whose shown swipe was just changed, and whether forward:
+    /// it slides in from that side.
+    swipe_motion: StoredValue<Option<(Uuid, bool)>>,
 }
 
 impl Ctx {
@@ -125,6 +128,62 @@ impl Ctx {
         self.character
             .with(|c| c.as_ref().map(|c| c.summary.name.clone()))
             .unwrap_or_else(|| "Character".into())
+    }
+
+    /// The last message, when its swipes can change now: not while it's
+    /// edited or a reply is written, and only if it has swipes or is the
+    /// character's. Its id, shown swipe, number of swipes, and whether it's
+    /// the character's.
+    fn swipeable(self) -> Option<(Uuid, usize, usize, bool)> {
+        if self.view.generation.with_untracked(Option::is_some) {
+            return None;
+        }
+        let (id, active, count, character) = self.view.chat.with_untracked(|c| {
+            let m = c.as_ref()?.messages.last()?;
+            Some((m.id, m.active, m.swipes.len(), m.author.is_character()))
+        })?;
+        let editing = self.drafts.with_untracked(|d| d.contains_key(&id));
+        (!editing && (character || count > 1)).then_some((id, active, count, character))
+    }
+
+    /// Show another swipe of a message.
+    fn select_swipe(self, id: Uuid, swipe: usize, forward: bool) {
+        self.swipe_motion.set_value(Some((id, forward)));
+        self.run(ChatCommand::SelectSwipe { message_id: id, swipe });
+    }
+
+    /// Show the last message's next (`forward`) or previous swipe; with
+    /// `write_past_end`, going past its last writes a new one. Whether
+    /// anything happened.
+    fn step_swipe(self, forward: bool, write_past_end: bool) -> bool {
+        let Some((id, active, count, character)) = self.swipeable() else { return false };
+        match (forward, active) {
+            (false, 0) => false,
+            (false, _) => {
+                self.select_swipe(id, active - 1, false);
+                true
+            }
+            (true, _) if active + 1 < count => {
+                self.select_swipe(id, active + 1, true);
+                true
+            }
+            (true, _) => {
+                let write = write_past_end && character;
+                if write {
+                    self.run(ChatCommand::Regenerate);
+                }
+                write
+            }
+        }
+    }
+
+    /// Write a new swipe of the character's last reply, or continue it.
+    fn redo_reply(self, command: ChatCommand) -> bool {
+        let ok = self.swipeable().is_some_and(|(.., character)| character);
+        if ok {
+            self.run(command);
+        }
+        ok
     }
 
     /// Stop the reply being written, keeping it as it's shown now.
@@ -273,7 +332,9 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         tokens: chat_tokens(id, view),
         now: generation_clock(view),
         regexes,
+        swipe_motion: StoredValue::new(None),
     };
+    swipe_keys(&ctx);
     let chat_lorebooks = Signal::derive(move || {
         view.chat.with(|c| c.as_ref().map(|c| c.header.lorebooks.clone()).unwrap_or_default())
     });
@@ -490,6 +551,64 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         </div>
         <SidePanel base />
         </div>
+    }
+}
+
+/// The arrow keys swipe the last message, unless something else takes
+/// them (typing, a dialog): Left and Right show the other swipes,
+/// Ctrl+Right writes a new one and Shift+Right continues it.
+fn swipe_keys(ctx: &Ctx) {
+    let ctx = *ctx;
+    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.default_prevented()
+            || ev.alt_key()
+            || ev.meta_key()
+            || ev.repeat() && ev.ctrl_key()
+            || keys_taken()
+        {
+            return;
+        }
+        if ctx.swipe_list.get_untracked().is_some() {
+            return;
+        }
+        let done = match (ev.key().as_str(), ev.ctrl_key(), ev.shift_key()) {
+            ("ArrowLeft", false, false) => ctx.step_swipe(false, false),
+            ("ArrowRight", false, false) => ctx.step_swipe(true, false),
+            ("ArrowRight", true, false) => ctx.redo_reply(ChatCommand::Regenerate),
+            ("ArrowRight", false, true) => ctx.redo_reply(ChatCommand::Continue),
+            _ => false,
+        };
+        if done {
+            ev.prevent_default();
+        }
+    });
+    on_cleanup(move || keys.remove());
+}
+
+/// Whether the arrow keys belong to something else: a text box (or other
+/// field) has the focus, or a dialog is open.
+fn keys_taken() -> bool {
+    let document = document();
+    let field = document.active_element().is_some_and(|el| {
+        matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT")
+            || el.dyn_ref::<web_sys::HtmlElement>().is_some_and(web_sys::HtmlElement::is_content_editable)
+    });
+    field || document.query_selector(".modal-backdrop, .search-pop").ok().flatten().is_some()
+}
+
+/// Where a touch on a message started: x, y, and when.
+type TouchStart = StoredValue<Option<(i32, i32, f64)>>;
+
+/// A finger swiped sideways across the last message: right to left shows
+/// the next swipe (or past the last, writes a new one), left to right the
+/// one before.
+fn touch_swipe(ctx: &Ctx, start: TouchStart, ev: &web_sys::TouchEvent) {
+    let Some((x, y, at)) = start.get_value() else { return };
+    start.set_value(None);
+    let Some(touch) = ev.changed_touches().get(0) else { return };
+    let (dx, dy) = (touch.client_x() - x, touch.client_y() - y);
+    if dx.abs() >= 60 && dx.abs() > 2 * dy.abs() && js_sys::Date::now() - at < 800.0 {
+        ctx.step_swipe(dx < 0, true);
     }
 }
 
@@ -712,6 +831,17 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) ->
     }
 }
 
+/// What a message shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// A new swipe, being written.
+    NewSwipe,
+    /// Its text, with more being written onto it.
+    Continued,
+    Editing,
+    Saved,
+}
+
 #[component]
 fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoView {
     let id = message.id;
@@ -733,24 +863,58 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let base_text = swipe.text.clone();
     let live_base = swipe.text.clone();
     let depth = ctx.depth_of(id);
+    // What's shown changes as a whole (so it can slide in) only when this
+    // does; the text within updates in place.
+    let mode = Memo::new(move |_| match live() {
+        Some(g) if g.kind == GenerationKind::Swipe => Shown::NewSwipe,
+        Some(_) => Shown::Continued,
+        None if editing.get() => Shown::Editing,
+        None => Shown::Saved,
+    });
+    // Shown another swipe just now: it slides in from that side.
+    let arrived = ctx
+        .swipe_motion
+        .try_update_value(|m| m.take_if(|(m, _)| *m == id))
+        .flatten()
+        .map(|(_, forward)| if forward { "slide-from-right" } else { "slide-from-left" });
     // The shown text is worked out before `view!`: what's read inside its
     // blocks isn't tracked by this closure.
-    let body = move || match live() {
-        Some(g) if g.kind == GenerationKind::Swipe => {
-            let text = if g.text.is_empty() {
-                view! { <p class="muted typing">"…"</p> }.into_any()
-            } else {
-                markdown(&ctx.shown(&g.text, true, || 0)).into_any()
-            };
-            view! { {reasoning_block(&g.reasoning, g.text.is_empty())} {text} }.into_any()
+    let body = move || match mode.get() {
+        Shown::NewSwipe => view! {
+            <div class="msg-content slide-from-right">
+                {move || live().map(|g| {
+                    let text = if g.text.is_empty() {
+                        view! { <p class="muted typing">"…"</p> }.into_any()
+                    } else {
+                        markdown(&ctx.shown(&g.text, true, || 0)).into_any()
+                    };
+                    view! { {reasoning_block(&g.reasoning, g.text.is_empty())} {text} }
+                })}
+            </div>
         }
-        Some(g) => markdown(&ctx.shown(&format!("{}{}", base_text, g.text), true, || 0)).into_any(),
-        None if editing.get() => view! { <Editor id swipe=active rev ctx /> }.into_any(),
-        None => {
+        .into_any(),
+        Shown::Continued => {
+            let base_text = base_text.clone();
+            view! {
+                <div class="msg-content">
+                    {move || live().map(|g| markdown(&ctx.shown(&format!("{}{}", base_text, g.text), true, || 0)))}
+                </div>
+            }
+            .into_any()
+        }
+        Shown::Editing => view! { <Editor id swipe=active rev ctx /> }.into_any(),
+        Shown::Saved => {
             let text = ctx.shown(&swipe.text, is_character, move || depth.get());
-            view! { {reasoning_block(&swipe.reasoning, false)} {markdown(&text)} }.into_any()
+            view! {
+                <div class=format!("msg-content {}", arrived.unwrap_or_default())>
+                    {reasoning_block(&swipe.reasoning, false)}
+                    {markdown(&text)}
+                </div>
+            }
+            .into_any()
         }
     };
+    let touch_start: TouchStart = StoredValue::new(None);
 
     let text_for_edit = message.text().to_owned();
     let start_edit = move |_| {
@@ -812,24 +976,24 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         (is_last.get() && !editing.get() && (is_character || count > 1)).then(|| {
             view! {
                 <div class="swipes">
-                    <button class="icon" title="Previous swipe" disabled=move || active == 0 || generating()
-                        on:click=move |_| ctx.run(ChatCommand::SelectSwipe { message_id: id, swipe: active - 1 })>
+                    <button class="icon" title="Previous swipe (Left)" disabled=move || active == 0 || generating()
+                        on:click=move |_| ctx.select_swipe(id, active - 1, false)>
                         <Icon icon=Ic::Back />
                     </button>
                     <button class="swipe-count" title="All swipes"
                         on:click=move |_| ctx.swipe_list.set(Some(id))>
                         {format!("{}/{}", active + 1, count)}
                     </button>
-                    <button class="icon" title="Next swipe" disabled={move || active + 1 >= count || generating()}
-                        on:click=move |_| ctx.run(ChatCommand::SelectSwipe { message_id: id, swipe: active + 1 })>
+                    <button class="icon" title="Next swipe (Right)" disabled={move || active + 1 >= count || generating()}
+                        on:click=move |_| ctx.select_swipe(id, active + 1, true)>
                         <Icon icon=Ic::Forward />
                     </button>
                     {is_character.then(|| view! {
-                        <button class="icon" title="Generate a new swipe" disabled=generating
+                        <button class="icon" title="Generate a new swipe (Ctrl+Right)" disabled=generating
                             on:click=move |_| ctx.run(ChatCommand::Regenerate)>
                             <Icon icon=Ic::Regenerate />
                         </button>
-                        <button class="icon" title="Continue this reply" disabled=generating
+                        <button class="icon" title="Continue this reply (Shift+Right)" disabled=generating
                             on:click=move |_| ctx.run(ChatCommand::Continue)>
                             <Icon icon=Ic::Continue />
                         </button>
@@ -943,7 +1107,19 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     };
 
     view! {
-        <article class="msg" class:char=is_character class:user=!is_character class:editing=editing data-msg=id.to_string()>
+        <article class="msg" class:char=is_character class:user=!is_character class:editing=editing data-msg=id.to_string()
+            on:touchstart=move |ev| {
+                let touch = ev.touches();
+                let from_text = ev
+                    .target()
+                    .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                    .is_some_and(|el| el.closest("pre, table, input, textarea, button, a").ok().flatten().is_none());
+                let start = touch.get(0).filter(|_| touch.length() == 1 && from_text && is_last.get_untracked());
+                touch_start.set_value(start.map(|t| (t.client_x(), t.client_y(), js_sys::Date::now())));
+            }
+            on:touchend=move |ev| touch_swipe(&ctx, touch_start, &ev)
+            on:touchcancel=move |_| touch_start.set_value(None)
+        >
             <div class="msg-side">
             {
                 let name = name.clone();

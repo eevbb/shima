@@ -132,7 +132,7 @@ pub fn ContextRing(#[prop(into)] prompt: Signal<Option<AssembledPrompt>>) -> imp
     };
     view! {
         <span class="context-ring" role="img" title=title aria-label=title
-            class:full=move || prompt.with(|p| p.as_ref().is_some_and(|p| p.history_used < p.history_total))>
+            class:full={move || prompt.with(|p| p.as_ref().is_some_and(|p| p.history_used < p.history_total))}>
             <svg viewBox="0 0 20 20" aria-hidden="true">
                 <circle class="track" cx="10" cy="10" r=R />
                 <circle class="used" cx="10" cy="10" r=R

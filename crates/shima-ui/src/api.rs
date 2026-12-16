@@ -19,6 +19,7 @@ use shima_protocol::lorebooks::LorebookSummary;
 use shima_protocol::presets::{AssembledPrompt, Preset, PromptPreview, TokenCounts, TokensRequest};
 use shima_protocol::regexes::{ChatRegexes, RegexScript, RegexUse};
 use shima_protocol::settings::{Persona, UserSettings};
+use shima_protocol::themes::Theme;
 use uuid::Uuid;
 
 async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T, String> {
@@ -419,6 +420,30 @@ pub fn regex_export_url(id: Uuid) -> String {
 }
 
 pub const REGEXES_EXPORT_URL: &str = "/api/regexes/export";
+
+pub async fn list_themes() -> Result<Vec<Theme>, String> {
+    get_json("/api/themes").await
+}
+
+pub async fn theme(id: Uuid) -> Result<Versioned<Theme>, String> {
+    get_versioned(&format!("/api/themes/{id}")).await
+}
+
+pub async fn create_theme(theme: &Theme) -> Result<Theme, String> {
+    post_json("/api/themes", theme).await
+}
+
+pub async fn update_theme(
+    id: Uuid,
+    theme: &Theme,
+    version: Option<&str>,
+) -> Result<Versioned<Theme>, SaveError<Theme>> {
+    put_versioned(&format!("/api/themes/{id}"), theme, version).await
+}
+
+pub async fn delete_theme(id: Uuid) -> Result<(), String> {
+    delete(&format!("/api/themes/{id}")).await
+}
 
 pub async fn set_character_regexes(id: Uuid, uses: &[RegexUse]) -> Result<CharacterDetail, String> {
     put_json(&format!("/api/characters/{id}/regexes"), &uses).await

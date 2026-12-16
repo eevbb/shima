@@ -25,6 +25,7 @@ mod regexes;
 mod reply_with;
 mod settings;
 mod socket;
+mod theme;
 mod tokens;
 mod ui;
 mod util;
@@ -179,6 +180,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
     provide_context(user);
     provide_context(OpenChatCharacter(RwSignal::new(None)));
     recent::provide();
+    theme::provide();
     provide_context(Logout(Callback::new(move |()| {
         socket.close();
         spawn_local(async move {
@@ -226,6 +228,8 @@ fn PageRoutes() -> impl MatchNestedRoutes + Clone {
         <Route path=path!("/lorebooks/:id") view=lorebooks::LorebookPage />
         <Route path=path!("/regexes") view=regexes::RegexesPage />
         <Route path=path!("/regexes/:id") view=regexes::RegexPage />
+        <Route path=path!("/themes") view=theme::ThemesPage />
+        <Route path=path!("/themes/:id") view=theme::ThemePage />
         <Route path=path!("/settings") view=settings::SettingsPage />
         <Route path=path!("/personas") view=settings::PersonasPage />
         <Route path=path!("/connections") view=connections::ConnectionsPage />

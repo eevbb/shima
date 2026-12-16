@@ -44,7 +44,7 @@ import urllib.request
 import zlib
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Locator, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 PORT = 18450
@@ -314,6 +314,23 @@ LAYOUT_JS = r"""
 UNCLIP_CSS = ".app{position:static!important;height:auto!important;min-height:100vh} .page{overflow:visible!important;flex:none!important}"
 
 
+def still(page):
+    """Wait for what's moving (style.css's motion) to come to rest; what
+    moves for good (a spinner) is left out."""
+    page.evaluate("""() => Promise.race([
+        Promise.all(document.getAnimations()
+            .filter(a => a.effect?.getComputedTiming().endTime !== Infinity)
+            .map(a => a.finished.catch(() => {}))),
+        new Promise(r => setTimeout(r, 2000)),
+    ])""")
+
+
+
+# Where something is, once it has come to rest.
+_bounding_box = Locator.bounding_box
+Locator.bounding_box = lambda self, *a, **k: (still(self.page), _bounding_box(self, *a, **k))[1]
+
+
 class Session:
     def __init__(self, browser, name, opts, out, failures):
         self.name, self.out, self.failures = name, out, failures
@@ -354,6 +371,7 @@ class Session:
 
     def shot(self, label, whole=True):
         path = self.out / f"{self.name}-{label}.png"
+        still(self.page)
         if whole:
             style = self.page.add_style_tag(content=UNCLIP_CSS)
             self.page.wait_for_timeout(50)
@@ -364,6 +382,7 @@ class Session:
         return path
 
     def layout(self, label):
+        still(self.page)
         issues = self.page.evaluate(LAYOUT_JS)
         self.failures.check(self.where(label), not issues, f"{label}: layout" + ("" if not issues else ":\n      " + "\n      ".join(issues)))
 
@@ -1126,7 +1145,7 @@ def check_chat_actions(s, ids):
     # The last reply can be continued from its own buttons.
     bar = msgs.last.locator(".swipes")
     cont = bar.locator("button[title^=Continue]")
-    f.check(w, cont.count() == 1 and bar.locator("button[title='Generate a new swipe']").count() == 1,
+    f.check(w, cont.count() == 1 and bar.locator("button[title^='Generate a new swipe']").count() == 1,
             "the last reply has Regenerate and Continue")
     length = len(msgs.last.inner_text())
     cont.click()
@@ -1210,8 +1229,8 @@ def check_chat_actions(s, ids):
     page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
     page.wait_for_timeout(300)
     bar = msgs.last.locator(".swipes")
-    f.check(w, bar.locator("button[title='Next swipe']").is_disabled(), "the right arrow doesn't write a new swipe")
-    bar.locator("button[title='Generate a new swipe']").click()
+    f.check(w, bar.locator("button[title^='Next swipe']").is_disabled(), "the right arrow doesn't write a new swipe")
+    bar.locator("button[title^='Generate a new swipe']").click()
     page.wait_for_function("() => document.querySelector('.swipe-count')?.textContent.trim() === '2/2'", timeout=20_000)
     page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
     bar = msgs.last.locator(".swipes")
@@ -1838,11 +1857,11 @@ def check_sidebar(s, ids):
     s.goto("/")
     side = page.locator("nav.sidebar")
     labels = [a.get_attribute("title") for a in side.locator("a[title]").all()]
-    f.check(w, labels == ["Chats", "Characters", "Personas", "Lorebooks", "Connections", "Presets", "Regexes", "Settings"],
+    f.check(w, labels == ["Chats", "Characters", "Personas", "Lorebooks", "Connections", "Presets", "Regexes", "Themes", "Settings"],
             f"every section is listed, in order ({labels})")
     marked = lambda: side.locator("a[aria-current=page]").get_attribute("title")
     paths = {"Characters": "/characters", "Personas": "/personas", "Lorebooks": "/lorebooks",
-             "Connections": "/connections", "Presets": "/presets", "Regexes": "/regexes", "Settings": "/settings",
+             "Connections": "/connections", "Presets": "/presets", "Regexes": "/regexes", "Themes": "/themes", "Settings": "/settings",
              "Chats": "/"}
     for label, path in paths.items():
         pick_section(page, label)
@@ -1880,7 +1899,7 @@ def check_sidebar(s, ids):
 
     wide = side.bounding_box()["width"]
     page.locator(".sidebar-toggle").click()
-    page.wait_for_timeout(100)
+    page.wait_for_timeout(350)  # it narrows smoothly
     narrow = side.bounding_box()["width"]
     f.check(w, narrow < 70 < wide and side.locator(".label").first.is_hidden(), f"collapsing leaves icons ({wide} → {narrow})")
     s.shot("sidebar-collapsed", whole=False)
@@ -2262,7 +2281,7 @@ def check_reply_with(s, ids):
     page.wait_for_function("document.querySelector('.reply-with button[aria-label=Model]').innerText.includes('mock-small')", timeout=5000)
     f.check(w, next(c for c in api.get("/api/connections").json() if c["id"] == conn["id"])["model"] == "mock-small",
             "picking a model changes the connection's model")
-    page.locator("article.msg").last.locator("button[title='Generate a new swipe']").click()
+    page.locator("article.msg").last.locator("button[title^='Generate a new swipe']").click()
     page.wait_for_selector(".composer button.danger", timeout=8000)
     page.wait_for_selector(".composer button[type=submit]", timeout=20000)
     f.check(w, '"mock-small"' in mock_last(), "the next swipe is written by it")
@@ -2814,12 +2833,192 @@ def check_chat_info(s, ids):
     s.no_errors("chat info")
 
 
+def root_var(page, name):
+    return page.evaluate("n => getComputedStyle(document.documentElement).getPropertyValue(n).trim()", name)
+
+
+def wait_var(page, name, value, timeout=5000):
+    page.wait_for_function("([n, v]) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() === v",
+                           arg=[name, value], timeout=timeout)
+    return True
+
+
+def check_themes(s, ids):
+    print(f"- {s.name} themes")
+    page, f, w = s.page, s.failures, s.where("themes")
+    api = s.context.request
+    try:
+        s.goto("/themes")
+        rows = page.locator(".themes li")
+        row = lambda name: page.locator(f".themes .list-item[data-theme='{name}']")
+        f.check(w, rows.count() >= 2 and row("Dark").count() == 1 and row("Light").count() == 1, "Dark and Light come with shima")
+        f.check(w, row("Dark").locator(".tag", has_text="in use").count() == 1, "Dark is in use to begin with")
+        f.check(w, row("Dark").locator("button[title=Delete]").count() == 0 and row("Dark").locator("a").count() == 0,
+                "a built-in theme can't be changed or deleted")
+        row("Light").locator("button", has_text="Use").click()
+        f.check(w, wait_var(page, "--bg", "#f4f4f6"), "Use applies a theme")
+        f.check(w, appears(page.locator("body"), 10) and page.wait_for_function(
+            "getComputedStyle(document.documentElement).backgroundColor === 'rgb(244, 244, 246)'", timeout=3000) is not None,
+            "to the whole page")  # the colours change over a moment
+        f.check(w, "#f4f4f6" in (page.evaluate("localStorage.getItem('shima.theme')") or ""), "and keeps it for the next load")
+        f.check(w, api.get("/api/settings").json().get("theme_id") is not None, "it's saved in the settings")
+        s.goto("/themes")
+        f.check(w, root_var(page, "--bg") == "#f4f4f6" and row("Light").locator(".tag", has_text="in use").count() == 1,
+                "after a reload it's still in use")
+        s.shot("themes-light")
+        s.goto(f"/chat/{ids['chat']}")
+        s.shot("chat-light", whole=False)
+
+        # A new theme starts from the colours in use, and is shown while it's edited.
+        s.goto("/themes")
+        page.locator(".page-head button", has_text="New theme").click()
+        page.wait_for_url("**/themes/*", timeout=5000)
+        page.locator(".theme-color").first.wait_for()
+        hex_of = lambda label: page.locator(f".theme-hex[aria-label='{label} as hex']")
+        f.check(w, hex_of("Accent").input_value() == "#3d5bd1", f"a new theme starts from the one in use ({hex_of('Accent').input_value()})")
+        f.check(w, page.locator(".theme-color").count() == 12, "every colour can be changed")
+        hex_of("Accent").fill("#F00")
+        hex_of("Accent").press("Enter")
+        f.check(w, wait_var(page, "--accent", "#ff0000"), "a typed colour is shown at once, everywhere")
+        hex_of("Accent").fill("nope")
+        hex_of("Accent").press("Enter")
+        page.wait_for_timeout(200)
+        f.check(w, hex_of("Accent").input_value() == "#ff0000", "a colour that isn't one is put back")
+        page.locator(".title-input").fill("Mine")
+        wait_saved(page)
+        mine = page.url.rsplit("/", 1)[1]
+        saved = api.get(f"/api/themes/{mine}").json()
+        f.check(w, saved["name"] == "Mine" and saved["colors"]["accent"] == "#ff0000", "the theme is saved as it's edited")
+        f.check(w, page.locator(".theme-use").count() == 1, "it says it's only shown while edited")
+        s.shot("theme-editor")
+        page.locator(".theme-use button", has_text="Use this theme").click()
+        page.wait_for_selector(".theme-use", state="detached", timeout=5000)
+        f.check(w, True, "it can be used from its page")
+
+        # Editing another shows it only while it's open.
+        s.goto("/themes")
+        f.check(w, row("Mine").locator(".tag", has_text="in use").count() == 1, "it's in use")
+        row("Dark").locator("button[title=Copy]").click()
+        page.wait_for_url("**/themes/*", timeout=5000)
+        f.check(w, wait_var(page, "--bg", "#15161a") and page.locator(".title-input").input_value() == "Dark (copy)",
+                "a copy opens to be edited, shown while it is")
+        page.locator(".page-head a[title=Back]").click()
+        f.check(w, wait_var(page, "--accent", "#ff0000"), "leaving it goes back to the theme in use")
+        row("Dark (copy)").locator("button[title=Delete]").click()
+        answer(page)
+        row("Mine").locator("button[title=Delete]").click()
+        answer(page)
+        f.check(w, wait_var(page, "--bg", "#15161a"), "deleting the theme in use goes back to Dark")
+        s.no_errors("themes")
+    finally:
+        settings = api.get("/api/settings").json()
+        api.put("/api/settings", data={**settings, "theme_id": None})
+        for t in api.get("/api/themes").json():
+            api.delete(f"/api/themes/{t['id']}")
+
+
+def swipe_count(page):
+    return page.evaluate("() => document.querySelector('article.msg:last-of-type .swipe-count')?.textContent.trim()")
+
+
+def wait_count(page, text, timeout=20_000):
+    page.wait_for_function("t => document.querySelector('article.msg:last-of-type .swipe-count')?.textContent.trim() === t",
+                           arg=text, timeout=timeout)
+    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
+    return True
+
+
+def new_reply(s, ids):
+    """A new chat with Aki, with a reply to swipe."""
+    page = s.page
+    chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()["id"]
+    s.goto(f"/chat/{chat}")
+    page.locator(".composer textarea").fill("Which road?")
+    page.locator(".composer button[type=submit]").click()
+    page.wait_for_selector(".composer button.danger", timeout=8000)
+    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
+    page.wait_for_timeout(300)
+
+
+def check_swipe_keys(s, ids):
+    if s.page.viewport_size["width"] <= PHONE_BAR:
+        return
+    print(f"- {s.name} swiping with the arrow keys")
+    page, f, w = s.page, s.failures, s.where("swipe keys")
+    new_reply(s, ids)
+    page.locator(".composer textarea").focus()
+    page.keyboard.press("Control+ArrowRight")
+    page.wait_for_timeout(500)
+    f.check(w, swipe_count(page) == "1/1", "while typing, the arrow keys are the text box's")
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("Control+ArrowRight")
+    f.check(w, wait_count(page, "2/2"), "Ctrl+Right writes a new swipe")
+    page.keyboard.press("ArrowLeft")
+    f.check(w, wait_count(page, "1/2"), "Left shows the swipe before")
+    f.check(w, appears(page.locator("article.msg").last.locator(".msg-content.slide-from-left")), "which slides in from the left")
+    page.keyboard.press("ArrowRight")
+    f.check(w, wait_count(page, "2/2"), "Right shows the next one")
+    f.check(w, appears(page.locator("article.msg").last.locator(".msg-content.slide-from-right")), "which slides in from the right")
+    page.keyboard.press("ArrowRight")
+    page.wait_for_timeout(500)
+    f.check(w, swipe_count(page) == "2/2" and page.locator(".composer button.danger").count() == 0,
+            "Right past the last swipe doesn't write a new one")
+    length = len(page.locator("article.msg").last.inner_text())
+    page.keyboard.press("Shift+ArrowRight")
+    page.wait_for_selector(".composer button.danger", timeout=8000)
+    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
+    page.wait_for_timeout(300)
+    f.check(w, len(page.locator("article.msg").last.inner_text()) > length and swipe_count(page) == "2/2",
+            "Shift+Right continues the reply")
+    page.locator("article.msg").last.locator(".swipe-count").click()
+    page.locator(".modal").wait_for()
+    page.keyboard.press("ArrowLeft")
+    page.wait_for_timeout(400)
+    f.check(w, page.locator(".modal .swipe-item.shown").count() == 1 and
+            page.locator(".modal .swipe-item").nth(1).evaluate("e => e.classList.contains('shown')"),
+            "with a dialog open, the keys aren't the chat's")
+    s.no_errors("swipe keys")
+
+
+TOUCH_JS = """([dx, dy]) => {
+  const el = [...document.querySelectorAll('article.msg')].pop().querySelector('.msg-content');
+  const r = el.getBoundingClientRect();
+  const x = r.left + r.width / 2, y = r.top + Math.min(r.height / 2, 20);
+  const touch = (cx, cy) => new Touch({identifier: 1, target: el, clientX: cx, clientY: cy});
+  const start = touch(x, y), end = touch(x + dx, y + dy);
+  el.dispatchEvent(new TouchEvent('touchstart', {bubbles: true, cancelable: true, touches: [start], changedTouches: [start]}));
+  el.dispatchEvent(new TouchEvent('touchend', {bubbles: true, cancelable: true, touches: [], changedTouches: [end]}));
+}"""
+
+
+def check_touch_swipe(s, ids):
+    if s.page.viewport_size["width"] > PHONE_BAR:
+        return
+    print(f"- {s.name} swiping with a finger")
+    page, f, w = s.page, s.failures, s.where("touch swipe")
+    new_reply(s, ids)
+    swipe = lambda dx, dy=0: page.evaluate(TOUCH_JS, [dx, dy])
+    swipe(-120)
+    f.check(w, wait_count(page, "2/2"), "swiping left past the last swipe writes a new one")
+    swipe(120)
+    f.check(w, wait_count(page, "1/2"), "swiping right shows the one before")
+    swipe(-120)
+    f.check(w, wait_count(page, "2/2"), "swiping left the next")
+    swipe(-40, 120)
+    page.wait_for_timeout(500)
+    f.check(w, swipe_count(page) == "2/2" and page.locator(".composer button.danger").count() == 0,
+            "scrolling up and down isn't swiping")
+    s.shot("touch-swipe", whole=False)
+    s.no_errors("touch swipe")
+
+
 CHECKS = [
     check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info,
+    check_themes, check_swipe_keys, check_touch_swipe,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

@@ -66,19 +66,19 @@ async fn regexes(
         Some(id) => state.characters.regexes(id).await,
         None => Vec::new(),
     };
-    let mut used = Vec::new();
+    let mut in_order = Vec::new();
     for (uses, from) in [
         (&settings.regexes, RegexFrom::Global),
         (&preset.regexes, RegexFrom::Preset),
         (&character, RegexFrom::Character),
     ] {
-        used.extend(state.regexes.used(uses).await.into_iter().map(|(script, enabled)| UsedRegex {
+        in_order.extend(state.regexes.used(uses).await.into_iter().map(|(script, enabled)| UsedRegex {
             script,
             from,
             enabled,
         }));
     }
-    Ok(Json(ChatRegexes { scripts, used }))
+    Ok(Json(ChatRegexes { scripts, used: in_order }))
 }
 
 impl From<ChatError> for ApiErr {

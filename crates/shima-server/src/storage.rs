@@ -66,6 +66,10 @@ impl DataDir {
         self.root.join("regexes")
     }
 
+    pub fn themes_dir(&self) -> PathBuf {
+        self.root.join("themes")
+    }
+
     pub fn chats_dir(&self) -> PathBuf {
         self.root.join("chats")
     }

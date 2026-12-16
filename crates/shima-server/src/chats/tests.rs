@@ -67,6 +67,7 @@ async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
         presets: PresetStore::load(dir.join("presets")).unwrap(),
         lorebooks: LorebookStore::load(dir.join("lorebooks")).unwrap(),
         regexes: crate::regexes::RegexStore::load(dir.join("regexes")).unwrap(),
+        themes: crate::themes::ThemeStore::load(dir.join("themes")).unwrap(),
         usage: crate::usage::UsageStore::load(dir.join("usage.json")).unwrap(),
         edits: crate::versions::EditLock::default(),
         models: crate::model_cache::ModelCache::default(),

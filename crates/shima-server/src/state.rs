@@ -15,6 +15,7 @@ use crate::presets::PresetStore;
 use crate::regexes::RegexStore;
 use crate::sessions::SessionStore;
 use crate::settings::SettingsStore;
+use crate::themes::ThemeStore;
 use crate::users::UserStore;
 
 #[derive(Clone)]
@@ -30,6 +31,7 @@ pub struct Inner {
     pub presets: PresetStore,
     pub lorebooks: LorebookStore,
     pub regexes: RegexStore,
+    pub themes: ThemeStore,
     pub usage: crate::usage::UsageStore,
     pub chats: ChatHub,
     /// Checks and applies saves of versioned things one at a time.

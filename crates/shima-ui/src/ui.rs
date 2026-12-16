@@ -62,6 +62,7 @@ pub enum Ic {
     Swipes,
     /// A regex script: `.*`.
     Regex,
+    Palette,
     /// Stopped by you.
     Stop,
     /// Stopped by a safety filter.
@@ -126,6 +127,9 @@ impl Ic {
                 "M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0zM14.5 12.5l2-2M11.5 9.5l2-2M8.5 6.5l2-2M17.5 15.5l2-2"
             }
             Ic::Regex => "M17 3v10M12.67 5.5l8.66 5M12.67 10.5l8.66-5M4 16h4v4H4z",
+            Ic::Palette => {
+                "M12 3a9 9 0 1 0 0 18c1 0 1.5-.7 1.5-1.5 0-.9-.6-1.3-.6-2.1 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4.3-4-7.8-9-7.8zM7.5 12h.01M9 7.5h.01M14.5 7h.01M17 11h.01"
+            }
             Ic::Document => {
                 "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8"
             }
@@ -851,7 +855,7 @@ pub fn Choose(
     on_open: Option<Callback<()>>,
     /// Said under the list while it's open.
     #[prop(optional)]
-    note: Option<PickNote>,
+    footer: Option<PickNote>,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let root = NodeRef::<html::Div>::new();
@@ -896,7 +900,7 @@ pub fn Choose(
             {move || open.get().then(|| view! {
                 <SearchList
                     options=items
-                    note=note.clone()
+                    footer=footer.clone()
                     current=Signal::derive(move || current.get().unwrap_or_default())
                     placeholder=search
                     empty=empty.unwrap_or_else(|| Signal::derive(|| "Nothing to choose from.".to_owned()))
@@ -1205,7 +1209,7 @@ pub fn SearchList(
     #[prop(optional)] mono: bool,
     /// Said under the list.
     #[prop(optional_no_strip)]
-    note: Option<PickNote>,
+    footer: Option<PickNote>,
 ) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let highlight = RwSignal::new(None::<usize>);
@@ -1445,7 +1449,7 @@ pub fn SearchList(
             {move || (hidden() > 0).then(|| view! {
                 <p class="hint search-more">{format!("{} more: search to find them", hidden())}</p>
             })}
-            {note.map(|n| move || n.shown.get().then(|| view! { <div class="search-note">{n.view.run()}</div> }))}
+            {footer.map(|n| move || n.shown.get().then(|| view! { <div class="search-note">{n.view.run()}</div> }))}
         </div>
     }
 }

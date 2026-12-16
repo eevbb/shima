@@ -8,6 +8,7 @@
 pub mod chat;
 pub mod presets;
 pub mod regexes;
+pub mod themes;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -495,6 +496,8 @@ pub mod settings {
         pub lorebook_ids: Vec<Uuid>,
         /// Regex scripts used in all of this user's chats.
         pub regexes: Vec<crate::regexes::RegexUse>,
+        /// The theme the app is shown in (shima's own colours if unset).
+        pub theme_id: Option<Uuid>,
     }
 
     impl UserSettings {
@@ -516,6 +519,7 @@ pub mod settings {
         preset_id: Option<Uuid>,
         lorebook_ids: Vec<Uuid>,
         regexes: Vec<crate::regexes::RegexUse>,
+        theme_id: Option<Uuid>,
         /// Before personas: one name and description.
         display_name: String,
         persona: String,
@@ -542,6 +546,7 @@ pub mod settings {
                 preset_id: s.preset_id,
                 lorebook_ids: s.lorebook_ids,
                 regexes: s.regexes,
+                theme_id: s.theme_id,
             }
         }
     }
@@ -714,6 +719,7 @@ pub mod ws {
         Presets,
         Lorebooks,
         Regexes,
+        Themes,
         /// When things were last used (`usage::LastUsed`).
         Usage,
     }

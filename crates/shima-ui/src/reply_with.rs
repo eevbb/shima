@@ -212,7 +212,7 @@ pub fn ReplyWith(
                 current=Signal::derive(move || next.get().map(|n| n.preset_id.to_string()))
                 on_pick=pick_preset
                 // Said where it matters: when you pick one.
-                note=PickNote {
+                footer=PickNote {
                     shown: Signal::derive(from_character),
                     view: ViewFn::from(move || view! {
                         <p class="small">
