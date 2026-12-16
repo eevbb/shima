@@ -11,6 +11,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shima_protocol::chat::{Chat, ChatCommand, ChatId, Generation, GenerationOutcome};
 use shima_protocol::ws::{ChatSync, ClientMsg, Resource, ServerMsg};
+use uuid::Uuid;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{Event, MessageEvent, WebSocket};
@@ -38,6 +39,9 @@ pub struct ChatView {
     pub failure: RwSignal<Option<String>>,
     /// Set when the chat was deleted or can't be opened.
     pub closed: RwSignal<Option<String>>,
+    /// The generation stopped here: what still arrives of it isn't shown,
+    /// so it ends as it was when Stop was pressed.
+    pub stopped: RwSignal<Option<Uuid>>,
 }
 
 impl ChatView {
@@ -48,6 +52,7 @@ impl ChatView {
             generation: RwSignal::new(None),
             failure: RwSignal::new(None),
             closed: RwSignal::new(None),
+            stopped: RwSignal::new(None),
         }
     }
 }
@@ -175,7 +180,9 @@ impl Socket {
                 }
             }
             ServerMsg::GenerationDelta { chat_id, id, text, reasoning } => {
-                if let Some(view) = self.view_of(chat_id) {
+                if let Some(view) = self.view_of(chat_id)
+                    && view.stopped.get_untracked() != Some(id)
+                {
                     view.generation.update(|g| {
                         if let Some(g) = g.as_mut().filter(|g| g.id == id) {
                             g.text.push_str(&text);

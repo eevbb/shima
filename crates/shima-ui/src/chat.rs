@@ -110,6 +110,16 @@ impl Ctx {
             .unwrap_or_else(|| "Character".into())
     }
 
+    /// Stop the reply being written, keeping it as it's shown now.
+    fn stop(self) {
+        let view = self.view;
+        let shown = view.generation.with_untracked(|g| g.as_ref().map(|g| (g.id, g.shown())));
+        if let Some((id, _)) = shown {
+            view.stopped.set(Some(id));
+        }
+        self.run(ChatCommand::Abort { shown: shown.map(|(_, s)| s) });
+    }
+
     /// Save a message's edited text.
     fn save_edit(self, id: Uuid, swipe: usize, rev: u64) {
         let Some(text) = self.drafts.with_untracked(|d| d.get(&id).cloned()) else { return };
@@ -258,7 +268,11 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
             let Some(c) = c else { return };
             if let Some(b) = &c.card_lorebook {
                 books.push(Locked {
-                    book: LockedBook::Card { name: b.name.clone(), entries: b.entries },
+                    book: LockedBook::Card {
+                        character: c.summary.id,
+                        name: b.name.clone(),
+                        entries: b.entries,
+                    },
                     from: "card",
                 });
             }
@@ -1112,7 +1126,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                     on:keydown=on_keydown
                 ></textarea>
                 {move || if generating() {
-                    view! { <button type="button" class="danger" on:click=move |_| ctx.run(ChatCommand::Abort)>"Stop"</button> }.into_any()
+                    view! { <button type="button" class="danger" on:click=move |_| ctx.stop()>"Stop"</button> }.into_any()
                 } else {
                     // Replies wait for open editors to save (see `autosave`).
                     let saving = ctx.socket.saves.flushing;

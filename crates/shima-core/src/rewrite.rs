@@ -4,7 +4,7 @@
 //! the stored messages (on the server), so the three can't disagree.
 
 use fancy_regex::{Captures, Regex};
-use shima_protocol::regexes::{RegexMode, RegexScript};
+use shima_protocol::regexes::{RegexKind, RegexMode, RegexScript};
 
 use crate::macros::{MacroEnv, RenderMode, render};
 
@@ -23,11 +23,11 @@ pub enum Purpose {
 
 impl Purpose {
     pub fn wants(self, mode: RegexMode) -> bool {
-        match (self, mode) {
-            (Purpose::Display, RegexMode::Ephemeral { display, .. }) => display,
-            (Purpose::Prompt, RegexMode::Ephemeral { prompt, .. }) => prompt,
-            (Purpose::Added, RegexMode::Overwrite { .. }) => true,
-            (Purpose::Edited, RegexMode::Overwrite { on_edit }) => on_edit,
+        match (self, mode.kind) {
+            (Purpose::Display, RegexKind::Ephemeral) => mode.display,
+            (Purpose::Prompt, RegexKind::Ephemeral) => mode.prompt,
+            (Purpose::Added, RegexKind::Overwrite) => true,
+            (Purpose::Edited, RegexKind::Overwrite) => mode.on_edit,
             _ => false,
         }
     }
@@ -304,7 +304,7 @@ mod tests {
         shown.affects = Affects::Character;
         shown.max_depth = Some(1);
         let mut sent = script("a", "c");
-        sent.mode = RegexMode::Ephemeral { display: false, prompt: true };
+        sent.mode = RegexMode::ephemeral(false, true);
         let mut env = MapEnv::new(1);
         let rules = Rules::new(vec![shown, sent, script("(", "x")], &mut env);
         assert_eq!(rules.errors().count(), 1);

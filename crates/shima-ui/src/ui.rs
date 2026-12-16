@@ -156,10 +156,15 @@ pub struct Actions {
 /// ends with a button closing the panel.
 #[component]
 pub fn PageHeader(
-    /// Where Back goes; it may change while the page is open. By default,
-    /// a section's own page goes to the section it's part of (nav.rs).
+    /// Where Back goes when the page before isn't the app's (it was opened
+    /// directly); it may change while the page is open. By default, a
+    /// section's own page goes to the section it's part of (nav.rs).
     #[prop(optional, into)]
     back: Option<Signal<String>>,
+    /// Back closes part of this page (e.g. the character open beside the
+    /// list) instead of going back a page: it always goes to `back`.
+    #[prop(optional)]
+    closes: bool,
     #[prop(optional)] actions: Option<Actions>,
     children: Children,
 ) -> impl IntoView {
@@ -170,7 +175,19 @@ pub fn PageHeader(
     });
     view! {
         <header class="page-head">
-            {back.map(|href| view! { <a class="icon" href=move || links.to(&href.get()) title="Back"><Icon icon=Ic::Back /></a> })}
+            // To the page before when it's the app's (see history.rs), else
+            // to `back`.
+            {back.map(|href| view! {
+                <a
+                    class="icon"
+                    href=move || links.to(&href.get())
+                    title="Back"
+                    on:click=move |ev| if !closes && crate::history::can_go_back() {
+                        ev.prevent_default();
+                        crate::history::go_back();
+                    }
+                ><Icon icon=Ic::Back /></a>
+            })}
             <div class="page-title">{children()}</div>
             {actions.map(|a| view! { <div class="page-actions">{(a.children)()}</div> })}
             {links.close().map(|href| view! {
@@ -190,7 +207,6 @@ pub fn Info(#[prop(into)] title: String, text: &'static str) -> impl IntoView {
         <button
             type="button"
             class="info"
-            title=format!("About {}", title.get_value())
             aria-label=format!("About {}", title.get_value())
             on:click=move |ev| {
                 ev.prevent_default();
@@ -219,17 +235,23 @@ fn info_paragraph(text: &str) -> AnyView {
     }
 }
 
-/// UI text, with macros (`{{user}}`) and `` `code` `` shown as code. Hints,
-/// (i) explanations and [`Hint`] go through this, so any text that names a
-/// macro gets it.
+/// UI text, with `` `code` `` shown as code and `[text](https://…)` as a
+/// link (opened in a new tab). Hints, (i) explanations and [`Hint`] go
+/// through this.
 pub fn rich(text: &str) -> Vec<AnyView> {
     let mut parts = Vec::new();
     let mut rest = text;
-    while let Some((start, end, code)) = next_code(rest) {
+    while let Some((start, end, span)) = next_span(rest) {
         if start > 0 {
             parts.push(rest[..start].to_owned().into_any());
         }
-        parts.push(view! { <code class="macro">{code.to_owned()}</code> }.into_any());
+        parts.push(match span {
+            Span::Code(code) => view! { <code class="ui">{code.to_owned()}</code> }.into_any(),
+            Span::Link(label, href) => {
+                view! { <a href=href.to_owned() target="_blank" rel="noopener">{label.to_owned()}</a> }
+                    .into_any()
+            }
+        });
         rest = &rest[end..];
     }
     if !rest.is_empty() {
@@ -238,16 +260,174 @@ pub fn rich(text: &str) -> Vec<AnyView> {
     parts
 }
 
-/// The first code span in `text`: where it starts and ends, and what it shows
-/// (a macro with its braces, a `` `span` `` without its backticks).
-fn next_code(text: &str) -> Option<(usize, usize, &str)> {
-    let macro_at = text.find("{{").and_then(|s| text[s..].find("}}").map(|len| (s, s + len + 2)));
-    let tick_at = text.find('`').and_then(|s| text[s + 1..].find('`').map(|len| (s, s + len + 2)));
-    match (macro_at, tick_at) {
-        (Some((s, e)), t) if t.is_none_or(|(ts, _)| s < ts) => Some((s, e, &text[s..e])),
-        (_, Some((s, e))) => Some((s, e, &text[s + 1..e - 1])),
-        _ => None,
+#[derive(Debug, PartialEq)]
+enum Span<'a> {
+    Code(&'a str),
+    /// Its text and where it goes.
+    Link(&'a str, &'a str),
+}
+
+/// The first code span or link in `text`: where it starts and ends, and
+/// what it is.
+fn next_span(text: &str) -> Option<(usize, usize, Span<'_>)> {
+    let mut from = 0;
+    while let Some(i) = text[from..].find(['`', '[']).map(|i| from + i) {
+        if text[i..].starts_with('`') {
+            if let Some(len) = text[i + 1..].find('`') {
+                return Some((i, i + len + 2, Span::Code(&text[i + 1..i + 1 + len])));
+            }
+        } else if let Some(mid) = text[i..].find("](").map(|m| i + m)
+            && let Some(close) = text[mid..].find(')').map(|c| mid + c)
+            && !text[i + 1..mid].contains(['[', ']'])
+        {
+            return Some((i, close + 1, Span::Link(&text[i + 1..mid], &text[mid + 2..close])));
+        }
+        from = i + 1;
     }
+    None
+}
+
+type DropFn = Box<dyn Fn(usize, usize)>;
+
+/// A list whose rows are put in order by dragging their grips (mouse or
+/// touch). Movable rows carry `data-sort`: their place among the movable
+/// rows. While one is dragged, the list shows them in the order they'd
+/// have if it were let go there.
+#[derive(Clone, Copy)]
+pub struct Reorder {
+    /// The row being dragged (its place before), and where it would go.
+    moving: RwSignal<Option<(usize, usize)>>,
+    list: NodeRef<html::Ul>,
+    /// What's done once it's let go: (from, to).
+    on_drop: StoredValue<Option<DropFn>, LocalStorage>,
+    stop: StoredValue<Option<Box<dyn FnOnce()>>, LocalStorage>,
+}
+
+impl Reorder {
+    pub fn new() -> Self {
+        Self {
+            moving: RwSignal::new(None),
+            list: NodeRef::new(),
+            on_drop: StoredValue::new_local(None),
+            stop: StoredValue::new_local(None),
+        }
+    }
+
+    /// For the list's `node_ref`.
+    pub fn list(self) -> NodeRef<html::Ul> {
+        self.list
+    }
+
+    /// The movable rows, each with its place, in the order shown.
+    pub fn arrange<T>(self, rows: Vec<T>) -> Vec<(usize, T)> {
+        let mut rows: Vec<(usize, T)> = rows.into_iter().enumerate().collect();
+        if let Some((from, to)) = self.moving.get()
+            && from < rows.len()
+            && to < rows.len()
+        {
+            let row = rows.remove(from);
+            rows.insert(to, row);
+        }
+        rows
+    }
+
+    /// Whether the row whose place is `i` is being dragged.
+    pub fn is_moving(self, i: usize) -> Signal<bool> {
+        let moving = self.moving;
+        Signal::derive(move || moving.with(|m| m.is_some_and(|(from, _)| from == i)))
+    }
+
+    /// The grip of the row whose place is `i`. `on_drop(from, to)` runs
+    /// when a row is let go somewhere new.
+    pub fn grip(self, i: usize, on_drop: impl Fn(usize, usize) + Clone + 'static) -> impl IntoView {
+        view! {
+            <span class="handle" title="Drag to reorder" on:pointerdown=move |ev| {
+                if ev.button() != 0 || self.moving.get_untracked().is_some() {
+                    return;
+                }
+                ev.prevent_default();
+                self.on_drop.set_value(Some(Box::new(on_drop.clone())));
+                self.start(i);
+            }>
+                <Icon icon=Ic::Grip />
+            </span>
+        }
+    }
+
+    /// In place of a grip, for rows that can't move.
+    pub fn no_grip() -> impl IntoView {
+        view! { <span class="handle" aria-hidden="true"></span> }
+    }
+
+    fn start(self, i: usize) {
+        self.moving.set(Some((i, i)));
+        if let Some(body) = document().body() {
+            let _ = body.class_list().add_1("dragging");
+        }
+        let moved =
+            window_event_listener(leptos::ev::pointermove, move |ev| self.over(f64::from(ev.client_y())));
+        let up = window_event_listener(leptos::ev::pointerup, move |_| self.end(true));
+        let cancel = window_event_listener(leptos::ev::pointercancel, move |_| self.end(false));
+        self.stop.set_value(Some(Box::new(move || {
+            moved.remove();
+            up.remove();
+            cancel.remove();
+        })));
+    }
+
+    /// Where the dragged row goes with the pointer at `y`: after every other
+    /// movable row whose middle is above it.
+    fn over(self, y: f64) {
+        let Some((from, to)) = self.moving.get_untracked() else { return };
+        let Some(rows) = self.list.get_untracked().and_then(|l| l.query_selector_all("[data-sort]").ok())
+        else {
+            return;
+        };
+        let mut place = 0;
+        for i in 0..rows.length() {
+            let Some(row) = rows.item(i).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) else {
+                continue;
+            };
+            let sort = row.get_attribute("data-sort").and_then(|s| s.parse::<usize>().ok());
+            if sort == Some(from) {
+                continue;
+            }
+            let rect = row.get_bounding_client_rect();
+            if rect.top() + rect.height() / 2.0 < y {
+                place += 1;
+            }
+        }
+        if place != to {
+            self.moving.set(Some((from, place)));
+        }
+    }
+
+    fn end(self, drop: bool) {
+        if let Some(stop) = self.stop.try_update_value(Option::take).flatten() {
+            stop();
+        }
+        if let Some(body) = document().body() {
+            let _ = body.class_list().remove_1("dragging");
+        }
+        let Some((from, to)) = self.moving.get_untracked() else { return };
+        self.moving.set(None);
+        if drop && from != to {
+            self.on_drop.with_value(|f| {
+                if let Some(f) = f {
+                    f(from, to);
+                }
+            });
+        }
+    }
+}
+
+/// `items` with the one at `from` moved to `to`.
+pub fn moved<T>(mut items: Vec<T>, from: usize, to: usize) -> Vec<T> {
+    if from < items.len() && to < items.len() {
+        let item = items.remove(from);
+        items.insert(to, item);
+    }
+    items
 }
 
 /// A paragraph of help text (see [`rich`]).
@@ -1339,6 +1519,19 @@ pub mod num {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spans_are_code_and_links() {
+        assert_eq!(next_span("a `{{user}}` b"), Some((2, 12, Span::Code("{{user}}"))));
+        assert_eq!(
+            next_span("see [the docs](https://x.y/z) now"),
+            Some((4, 29, Span::Link("the docs", "https://x.y/z")))
+        );
+        // Not spans: a lone backtick or bracket, a list in brackets.
+        assert_eq!(next_span("a ` b [c] d"), None);
+        assert_eq!(next_span("[a] [b](u)"), Some((4, 10, Span::Link("b", "u"))));
+        assert_eq!(next_span("{{char}} stays plain"), None);
+    }
 
     #[test]
     fn fuzzy_prefers_word_starts_and_runs() {

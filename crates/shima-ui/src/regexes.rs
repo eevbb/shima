@@ -8,7 +8,7 @@ use leptos::task::spawn_local;
 use leptos_router::hooks::use_params_map;
 use shima_core::macros::MapEnv;
 use shima_core::rewrite::{self, Purpose};
-use shima_protocol::regexes::{Affects, RegexMode, RegexScript, RegexUse};
+use shima_protocol::regexes::{Affects, RegexKind, RegexScript, RegexUse};
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -20,23 +20,27 @@ use crate::panel::links;
 use crate::recent::recent;
 use crate::socket::Socket;
 use crate::ui::{
-    Actions, Field, FieldLabel, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick, SearchList, num,
+    Actions, Field, FieldLabel, Hint, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick, Reorder,
+    SearchList, moved, num,
 };
 use crate::util::chosen_file;
 
 /// What a script does, in a few words.
 pub fn summary(s: &RegexScript) -> String {
-    let what = match s.mode {
-        RegexMode::Ephemeral { display: true, prompt: true } => "Shown and sent changed",
-        RegexMode::Ephemeral { display: true, prompt: false } => "Shown changed",
-        RegexMode::Ephemeral { display: false, prompt: true } => "Sent changed",
-        RegexMode::Ephemeral { display: false, prompt: false } => "Does nothing yet",
-        RegexMode::Overwrite { .. } => "Rewrites messages",
+    let m = s.mode;
+    let what = match m.kind {
+        RegexKind::Overwrite => "Changes messages",
+        RegexKind::Ephemeral => match (m.display, m.prompt) {
+            (true, true) => "Changes what's shown and sent",
+            (true, false) => "Changes what's shown",
+            (false, true) => "Changes what's sent",
+            (false, false) => "Changes nothing",
+        },
     };
     let whose = match s.affects {
         Affects::Both => "everyone's messages",
         Affects::User => "your messages",
-        Affects::Character => "the character's messages",
+        Affects::Character => "character's messages",
     };
     format!("{what} · {whose}")
 }
@@ -90,10 +94,7 @@ pub fn RegexesPage() -> impl IntoView {
                     <button on:click=create>"New regex"</button>
                 </Actions>
             </PageHeader>
-            <p class="muted small">
-                "Find-and-replace rules for chat messages. Use them in every chat (Settings), with a preset, or \
-                 with a character."
-            </p>
+            <p class="muted small">"Find-and-replace rules for chat messages."</p>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
             <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || scripts.get().map(|r| match r {
@@ -121,7 +122,7 @@ pub fn RegexesPage() -> impl IntoView {
                                                     <strong class="clamp">{s.name.clone()}</strong>
                                                     <span class="muted small clamp">{summary(&s)}</span>
                                                 </a>
-                                                <a class="icon" title="Export (SillyTavern format)" href=api::regex_export_url(id) download on:click=download_saved()>
+                                                <a class="icon" title="Export" href=api::regex_export_url(id) download on:click=download_saved()>
                                                     <Icon icon=Ic::Download />
                                                 </a>
                                                 <button class="icon" title="Delete" on:click=delete><Icon icon=Ic::Trash /></button>
@@ -130,10 +131,7 @@ pub fn RegexesPage() -> impl IntoView {
                                     }
                                 }).collect_view()}
                             </ul>
-                            <p class="small">
-                                <a href=api::REGEXES_EXPORT_URL download>"Export all"</a>
-                                <span class="muted">" (SillyTavern format)"</span>
-                            </p>
+                            <p class="small"><a href=api::REGEXES_EXPORT_URL download>"Export all"</a></p>
                         }.into_any()
                     }
                 })}
@@ -164,25 +162,29 @@ pub fn RegexPage() -> impl IntoView {
     }
 }
 
-const INFO_PATTERN: &str = "A regular expression. You can paste one written as /pattern/flags, as \
-SillyTavern and JavaScript write them: the flags are ticked for you.";
-const INFO_REPLACEMENT: &str = "What each match is replaced with. $1, $2… insert what the pattern's groups \
-matched, $<name> a named group, and {{match}} the whole match. Macros such as {{char}} and {{user}} are \
-filled in. Leave it empty to delete what matches.";
+const INFO_PATTERN: &str = "The text to find, as a regular expression. For example, `\\*(.+?)\\*` finds \
+text between asterisks, and puts what's between them in group 1.\n\n\
+See the [syntax reference](https://docs.rs/regex/latest/regex/#syntax). Lookarounds such as `(?=…)` and \
+backreferences such as `\\1` work too.";
+const INFO_REPLACEMENT: &str = "What each match is replaced with. `$1`, `$2`… insert what the pattern's groups \
+matched, `$<name>` a named group, `{{match}}` the whole match, and `$$` a `$`. Macros such as `{{char}}` and \
+`{{user}}` are filled in. Leave it empty to delete what matches.";
 const INFO_TRIM: &str = "Removed from what matched before it's put into the replacement.";
-const INFO_MACROS: &str = "{{char}}, {{user}} and other macros in the pattern are filled in, and match their \
-values exactly as written.";
-const INFO_DEPTH: &str = "Counted from the end of the chat: 0 is the latest message, 1 the one before it. \
+const INFO_MACROS: &str = "`{{char}}`, `{{user}}` and other macros in the pattern are filled in, and match \
+their values exactly as written.";
+const INFO_DEPTH: &str = "Counted from the end of the chat: 0 is the latest message, 1 the one before it, etc. \
 Empty means no limit.";
-const INFO_EPHEMERAL: &str = "The messages stay as they were written; only the copy shown or sent is changed. \
-Untick both and nothing changes.";
-const INFO_OVERWRITE: &str = "The message is changed for good as it's added to the chat: a reply when it's \
-done, your message when you send it.";
+const INFO_EPHEMERAL: &str = "The message stays as written. Only what you see in the chat, or what the model is \
+sent, is changed.";
+const INFO_OVERWRITE: &str = "The regex modifies the message for good when it's added to the chat.";
 
 #[component]
 fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
+    let socket = expect_context::<Socket>();
+    let links = links();
     let id = initial.id;
     let script = RwSignal::new(initial);
+    let error = RwSignal::new(None::<String>);
     let auto = Autosave::new(Spec {
         label: "the regex".into(),
         resource: Resource::Regexes,
@@ -198,7 +200,7 @@ fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
     });
     let edit = move |f: &dyn Fn(&mut RegexScript)| script.update(|s| f(s));
     let get = move |f: fn(&RegexScript) -> bool| move || script.with(f);
-    let flag = move |text: &'static str, get: fn(&RegexScript) -> bool, set: fn(&mut RegexScript, bool)| {
+    let check = move |text: AnyView, get: fn(&RegexScript) -> bool, set: fn(&mut RegexScript, bool)| {
         view! {
             <label class="inline">
                 <input type="checkbox" prop:checked=move || script.with(get) on:change=move |ev| {
@@ -211,42 +213,40 @@ fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
     };
     let compiled =
         Memo::new(move |_| script.with(|s| rewrite::compile(s, &mut sample_env("Character", "You")).err()));
+    let flags = move || {
+        script.with(|s| {
+            let f = s.flags;
+            [(f.all, 'g'), (f.ignore_case, 'i'), (f.multiline, 'm'), (f.dot_all, 's')]
+                .iter()
+                .filter(|(on, _)| *on)
+                .map(|(_, c)| *c)
+                .collect::<String>()
+        })
+    };
 
-    let is_overwrite = get(|s| matches!(s.mode, RegexMode::Overwrite { .. }));
-    let set_mode = move |overwrite: bool| {
-        edit(&|s| {
-            s.mode = match (overwrite, s.mode) {
-                (true, RegexMode::Ephemeral { .. }) => RegexMode::Overwrite { on_edit: false },
-                (false, RegexMode::Overwrite { .. }) => RegexMode::default(),
-                (_, mode) => mode,
-            };
+    // Used in every chat: in your settings' list.
+    let settings = LocalResource::new(move || {
+        socket.version(Resource::Settings);
+        api::settings()
+    });
+    let global =
+        Memo::new(move |_| settings.get().and_then(Result::ok).map(|s| s.regexes.iter().any(|u| u.id == id)));
+    let set_global = move |on: bool| {
+        spawn_local(async move {
+            let changed = api::update_settings(move |s| {
+                s.regexes.retain(|u| u.id != id);
+                if on {
+                    s.regexes.push(RegexUse { id, enabled: true });
+                }
+            });
+            if let Err(e) = changed.await {
+                error.set(Some(e));
+            }
         });
     };
-    let ephemeral = move |text: &'static str, which: bool| {
-        let checked = move || {
-            script.with(|s| match s.mode {
-                RegexMode::Ephemeral { display, prompt } => {
-                    if which {
-                        prompt
-                    } else {
-                        display
-                    }
-                }
-                RegexMode::Overwrite { .. } => false,
-            })
-        };
-        view! {
-            <label class="inline">
-                <input type="checkbox" prop:checked=checked on:change=move |ev| {
-                    let on = event_target_checked(&ev);
-                    edit(&|s| if let RegexMode::Ephemeral { display, prompt } = &mut s.mode {
-                        if which { *prompt = on } else { *display = on }
-                    });
-                } />
-                {text}
-            </label>
-        }
-    };
+
+    let is_overwrite = get(|s| s.mode.kind == RegexKind::Overwrite);
+    let set_kind = move |kind: RegexKind| edit(&|s| s.mode.kind = kind);
     let depth = move |get: fn(&RegexScript) -> Option<u32>, set: fn(&mut RegexScript, Option<u32>)| {
         view! {
             <NumberField
@@ -258,6 +258,17 @@ fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
             />
         }
     };
+    let delete = move |_| {
+        confirm("Delete this regex? This can't be reverted.", Yes::Danger("Delete"), move || {
+            spawn_local(async move {
+                match api::delete_regex(id).await {
+                    Ok(()) => links.back("/regexes"),
+                    Err(e) => error.set(Some(e)),
+                }
+            });
+        });
+    };
+    let code = |text: &'static str| view! { <code class="ui">{text}</code> };
 
     view! {
         <div class="stack narrow">
@@ -272,58 +283,66 @@ fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
                     }
                 />
                 <Actions slot>
-                    <a class="icon" title="Export (SillyTavern format)" href=api::regex_export_url(id) download on:click=download_saved()>
-                        <Icon icon=Ic::Download />
-                    </a>
                     <AutosaveBar auto />
                 </Actions>
             </PageHeader>
+            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
 
             <section class="card stack">
                 <h2>"Find"</h2>
                 <Field label="Pattern" info=INFO_PATTERN>
-                    <input
-                        class="mono"
-                        spellcheck="false"
-                        placeholder="e.g. \\*(.+?)\\*"
-                        prop:value=move || script.with(|s| s.pattern.clone())
-                        on:input=move |ev| {
-                            let text = event_target_value(&ev);
-                            edit(&|s| match rewrite::split_slashed(&text) {
-                                Some((pattern, flags)) => {
-                                    s.pattern = pattern;
-                                    s.flags.all = flags.contains('g');
-                                    s.flags.ignore_case = flags.contains('i');
-                                    s.flags.multiline = flags.contains('m');
-                                    s.flags.dot_all = flags.contains('s');
-                                }
-                                None => s.pattern.clone_from(&text),
-                            });
-                        }
-                    />
+                    <div class="affixed">
+                        <span class="affix" aria-hidden="true">"/"</span>
+                        <input
+                            class="mono"
+                            spellcheck="false"
+                            prop:value=move || script.with(|s| s.pattern.clone())
+                            on:input=move |ev| {
+                                let text = event_target_value(&ev);
+                                // A pasted `/pattern/flags` is taken apart.
+                                edit(&|s| match rewrite::split_slashed(&text) {
+                                    Some((pattern, flags)) => {
+                                        s.pattern = pattern;
+                                        s.flags.all = flags.contains('g');
+                                        s.flags.ignore_case = flags.contains('i');
+                                        s.flags.multiline = flags.contains('m');
+                                        s.flags.dot_all = flags.contains('s');
+                                    }
+                                    None => s.pattern.clone_from(&text),
+                                });
+                            }
+                        />
+                        <span class="affix" aria-hidden="true">{move || format!("/{}", flags())}</span>
+                    </div>
                 </Field>
                 {move || compiled.get().filter(|_| script.with(|s| !s.pattern.is_empty())).map(|e| view! {
                     <p class="error small regex-error">{e}</p>
                 })}
                 <div class="row wrap">
-                    {flag("Every match", |s| s.flags.all, |s, on| s.flags.all = on)}
-                    {flag("Ignore case", |s| s.flags.ignore_case, |s, on| s.flags.ignore_case = on)}
-                    {flag("^ and $ at each line", |s| s.flags.multiline, |s, on| s.flags.multiline = on)}
-                    {flag(". matches line breaks", |s| s.flags.dot_all, |s, on| s.flags.dot_all = on)}
+                    {check("Every match".into_any(), |s| s.flags.all, |s, on| s.flags.all = on)}
+                    {check("Ignore case".into_any(), |s| s.flags.ignore_case, |s, on| s.flags.ignore_case = on)}
+                    {check(
+                        view! { {code("^")} " and " {code("$")} " at each line" }.into_any(),
+                        |s| s.flags.multiline,
+                        |s, on| s.flags.multiline = on,
+                    )}
+                    {check(
+                        view! { {code(".")} " matches line breaks" }.into_any(),
+                        |s| s.flags.dot_all,
+                        |s, on| s.flags.dot_all = on,
+                    )}
                 </div>
-                <label class="inline">
-                    <input type="checkbox" prop:checked=get(|s| s.macros_in_pattern) on:change=move |ev| {
-                        let on = event_target_checked(&ev);
-                        edit(&|s| s.macros_in_pattern = on);
-                    } />
-                    <FieldLabel text="Fill in macros in the pattern" info=INFO_MACROS />
-                </label>
+                {check(
+                    view! { <FieldLabel text="Fill in macros in the pattern" info=INFO_MACROS /> }.into_any(),
+                    |s| s.macros_in_pattern,
+                    |s, on| s.macros_in_pattern = on,
+                )}
             </section>
 
             <section class="card stack">
                 <h2>"Replace with"</h2>
                 <Field label="Replacement" info=INFO_REPLACEMENT>
-                    <textarea class="mono" rows=3 spellcheck="false" placeholder="Empty: delete what matches"
+                    <textarea class="mono" rows=3 spellcheck="false"
                         prop:value=move || script.with(|s| s.replacement.clone())
                         on:input=move |ev| {
                             let text = event_target_value(&ev);
@@ -342,6 +361,15 @@ fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
 
             <section class="card stack">
                 <h2>"Where"</h2>
+                <label class="inline">
+                    <input
+                        type="checkbox"
+                        disabled=move || global.get().is_none()
+                        prop:checked=move || global.get().unwrap_or(false)
+                        on:change=move |ev| set_global(event_target_checked(&ev))
+                    />
+                    "Use in every chat"
+                </label>
                 <div class="fields">
                     <Field label="Messages">
                         <select on:change=move |ev| {
@@ -358,35 +386,25 @@ fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
                 </div>
                 <div class="regex-modes stack tight" role="radiogroup" aria-label="What it changes">
                     <label class="inline">
-                        <input type="radio" name="regex-mode" prop:checked=move || !is_overwrite() on:change=move |_| set_mode(false) />
-                        <FieldLabel text="Change a copy, keep the message as written" info=INFO_EPHEMERAL />
+                        <input type="radio" name="regex-mode" prop:checked=move || !is_overwrite() on:change=move |_| set_kind(RegexKind::Ephemeral) />
+                        <FieldLabel text="Change how messages are shown or sent" info=INFO_EPHEMERAL />
                     </label>
                     <Show when=move || !is_overwrite()>
                         <div class="regex-sub stack tight">
-                            {ephemeral("What you see in the chat", false)}
-                            {ephemeral("What the model is sent", true)}
+                            {check("What you see in the chat".into_any(), |s| s.mode.display, |s, on| s.mode.display = on)}
+                            {check("What the model is sent".into_any(), |s| s.mode.prompt, |s, on| s.mode.prompt = on)}
                             <Show when=move || script.with(|s| s.mode.is_idle())>
                                 <p class="warn-text small">"With neither ticked, this regex changes nothing."</p>
                             </Show>
                         </div>
                     </Show>
                     <label class="inline">
-                        <input type="radio" name="regex-mode" prop:checked=is_overwrite on:change=move |_| set_mode(true) />
-                        <FieldLabel text="Rewrite the message itself, for good" info=INFO_OVERWRITE />
+                        <input type="radio" name="regex-mode" prop:checked=is_overwrite on:change=move |_| set_kind(RegexKind::Overwrite) />
+                        <FieldLabel text="Change the messages themselves" info=INFO_OVERWRITE />
                     </label>
                     <Show when=is_overwrite>
                         <div class="regex-sub stack tight">
-                            <label class="inline">
-                                <input
-                                    type="checkbox"
-                                    prop:checked=move || script.with(|s| matches!(s.mode, RegexMode::Overwrite { on_edit: true }))
-                                    on:change=move |ev| {
-                                        let on = event_target_checked(&ev);
-                                        edit(&|s| s.mode = RegexMode::Overwrite { on_edit: on });
-                                    }
-                                />
-                                "Also when a message is edited"
-                            </label>
+                            {check("Also when a message is edited".into_any(), |s| s.mode.on_edit, |s, on| s.mode.on_edit = on)}
                         </div>
                     </Show>
                 </div>
@@ -401,6 +419,13 @@ fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
             </section>
 
             <TryIt script />
+
+            <div class="row">
+                <a class="button secondary" title="Download this regex as a file" href=api::regex_export_url(id) download on:click=download_saved()>
+                    "Export"
+                </a>
+                <button class="danger secondary" on:click=delete>"Delete"</button>
+            </div>
         </div>
     }
 }
@@ -437,7 +462,7 @@ fn TryIt(script: RwSignal<RegexScript>) -> impl IntoView {
                     }.into_any(),
                 })
             }}
-            <p class="hint">"{{char}} is \"Character\" here, {{user}} is \"You\"."</p>
+            <Hint text="`{{char}}` is \"Character\" here, `{{user}}` is \"You\"." />
         </section>
     }
 }
@@ -494,6 +519,16 @@ pub fn RegexPicker(
         f(&mut uses);
         on_change(uses);
     };
+    let reorder = Reorder::new();
+    // The listed scripts, one moved; the rest (not listed) after.
+    let move_script = move |from: usize, to: usize| {
+        let shown: Vec<RegexUse> = untrack(rows).into_iter().map(|(u, _)| u).collect();
+        let mut uses = moved(shown, from, to);
+        let rest: Vec<RegexUse> =
+            selected.get_untracked().into_iter().filter(|u| !uses.iter().any(|x| x.id == u.id)).collect();
+        uses.extend(rest);
+        on_change(uses);
+    };
     view! {
         <div class="stack tight lore-picker">
             {move || {
@@ -501,12 +536,13 @@ pub fn RegexPicker(
                 let empty = list.is_empty();
                 view! {
                     {empty.then(|| view! { <p class="muted small">"None yet."</p> })}
-                    <ul class="lore-picked">
-                        {list.into_iter().map(|(u, s)| {
+                    <ul class="lore-picked" node_ref=reorder.list()>
+                        {reorder.arrange(list).into_iter().map(|(place, (u, s))| {
                             let id = u.id;
                             let name = s.name.clone();
                             view! {
-                                <li class="lore-pick" class:off=!u.enabled>
+                                <li class="lore-pick" class:off=!u.enabled class:moving=reorder.is_moving(place) data-sort=place.to_string()>
+                                    {reorder.grip(place, move_script)}
                                     <input
                                         type="checkbox"
                                         title="Switch it on or off here"

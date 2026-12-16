@@ -89,7 +89,7 @@ pub fn ConnectionPage() -> impl IntoView {
     let key_list = LocalResource::new(api::list_keys);
     let keys = Memo::new(move |_| key_list.get().and_then(Result::ok).unwrap_or_default());
     let reload_keys = Callback::new(move |()| key_list.refetch());
-    let done = Callback::new(move |()| links.go("/connections"));
+    let done = Callback::new(move |()| links.back("/connections"));
     let form = move |existing: Option<ConnectionInfo>| {
         let editing = existing.is_some();
         view! {
@@ -721,7 +721,7 @@ fn ConnectionForm(
                         (provider.get() == ProviderKind::Anthropic)
                             .then(|| {
                                 view! {
-                                    <Field label="API version" hint="The current version no longer accepts temperature, top P or top K, so shima doesn't send them. Use 2023-06-01 to send them to older Claude models.">
+                                    <Field label="API version" hint="The current version no longer accepts temperature, top P or top K, so shima doesn't send them. Use `2023-06-01` to send them to older Claude models.">
                                         <input bind:value=api_version placeholder="2026-10-21" class="mono" />
                                     </Field>
                                 }

@@ -669,7 +669,7 @@ def check_preset_editor(s, ids):
     note.locator(".block-name").first.click()
 
     # Macros in help text look like code.
-    f.check(w, page.locator(".preset-main .hint code.macro", has_text="{{user}}").count() >= 1, "macros in hints are shown as code")
+    f.check(w, page.locator(".preset-main .hint code.ui", has_text="{{user}}").count() >= 1, "macros in hints are shown as code")
 
     # Drag the main prompt down two places, by its title bar. It's open: it
     # closes for the drag, and opens again after.
@@ -775,7 +775,7 @@ def check_preset_editor(s, ids):
     f.check(w, field("Frequency penalty").count() == 0, "settings Anthropic doesn't use are hidden")
     page.locator("label", has_text="Show settings this provider doesn't use").locator("input").check()
     f.check(w, field("Frequency penalty").locator(".tag.warn").count() == 1, "...and shown as not sent")
-    f.check(w, field("Temperature").locator(".tag", has_text="shared").count() == 1, "shared settings are marked")
+    f.check(w, field("Temperature").locator(".tag", has_text="all providers").count() == 1, "settings sent to all providers are marked")
 
     # Settings with a range: a slider that follows the provider, the number, and a clear button.
     temp = field("Temperature").locator("input[inputmode=decimal]")
@@ -1503,6 +1503,10 @@ def check_lore_panel(s, ids):
     panel.locator(".search-pop input").press("Enter")
     page.wait_for_timeout(300)
     f.check(w, button.inner_text().strip() == "Lore · 4" and own.is_checked(), "added again, it's used again")
+    f.check(w, panel.locator(".lore-pick", has_text="Old magic").locator(".handle svg").count() == 1
+            and panel.locator(".lore-pick", has_text="Willowmere").locator(".handle").count() == 1
+            and panel.locator(".lore-pick", has_text="Willowmere").locator(".handle svg").count() == 0,
+            "the chat's own books have a grip; books from elsewhere a space")
     panel.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
     page.wait_for_timeout(300)
     # Books from elsewhere can be left out of the chat.
@@ -1518,6 +1522,11 @@ def check_lore_panel(s, ids):
     after = prompt()
     f.check(w, "Willowmere is a quiet village" in before and "Willowmere is a quiet village" not in after,
             "unticking a global book leaves it out of the chat")
+    # Each book opens its editor, and Back comes back here.
+    panel.locator(".lore-pick a", has_text="card lorebook").click()
+    f.check(w, appears(panel.locator(".lorebook-editor")), "a book in the list opens its editor")
+    panel.locator(".lorebook-editor .page-head a[title=Back]").click()
+    f.check(w, appears(panel.locator(".lore-pick", has_text="Willowmere")), "and Back comes back to the list")
     page.reload()
     card.wait_for()
     f.check(w, not card.is_checked() and not willow.is_checked(), "and the card's own; the chat keeps it")
@@ -1558,15 +1567,23 @@ def check_side_panel(s, ids):
         f.check(w, chat_box and box and chat_box["x"] + chat_box["width"] <= box["x"] + 1, "the panel is beside the chat")
     s.shot("panel-preset", whole=False)
     panel.locator(".page-head a[title=Back]").click()
+    page.wait_for_url(f"**{chat}", timeout=5000)
+    page.wait_for_timeout(200)
+    f.check(w, panel.count() == 0 and kept(), "Back in the panel goes back to where the page was opened from: the chat")
+    # The presets list in the panel (as a link in the app would open it).
+    page.evaluate("""() => { const a = document.createElement('a'); a.href = location.pathname + '/presets';
+        document.body.append(a); a.click(); a.remove(); }""")
     page.wait_for_url(f"**{chat}/presets", timeout=5000)
-    f.check(w, True, "back in the panel goes to the presets list, still in the panel")
     panel.locator("a.grow").first.click()
     page.wait_for_url(f"**{chat}/presets/*", timeout=5000)
     f.check(w, kept(), "links inside the panel stay in it")
+    panel.locator(".page-head a[title=Back]").click()
+    page.wait_for_url(f"**{chat}/presets", timeout=5000)
+    f.check(w, True, "Back from a preset opened from the list goes to the list, still in the panel")
+    page.go_forward()
+    page.wait_for_url(f"**{chat}/presets/*", timeout=5000)
     page.go_back()
     page.wait_for_url(f"**{chat}/presets", timeout=5000)
-    page.go_back()
-    page.wait_for_url(f"**{chat}/presets/*", timeout=5000)
     page.go_back()
     page.wait_for_url(f"**{chat}", timeout=5000)
     page.wait_for_timeout(200)
@@ -1869,18 +1886,27 @@ def check_regexes(s, ids):
     chat = api.post("/api/chats", data={"character_id": rex}).json()["id"]
 
     s.goto("/regexes")
+    f.check(w, "SillyTavern" not in page.locator(".page").inner_text(), "the list doesn't advertise SillyTavern's format")
     page.locator("button", has_text="New regex").click()
     page.wait_for_url("**/regexes/*", timeout=5000)
     rid = page.url.rsplit("/", 1)[1]
     page.locator("input[aria-label='Regex name']").fill("Actions")
     field = lambda label: page.locator(".field", has=page.locator(".field-label", has_text=label))
     pattern = field("Pattern").locator("input")
+    flags = field("Pattern").locator(".affix").last
     pattern.fill("/\\*(.+?)\\*/i")
     f.check(w, pattern.input_value() == "\\*(.+?)\\*", f"a /pattern/flags paste is split ({pattern.input_value()})")
     every = page.locator("label", has_text="Every match").locator("input")
-    f.check(w, page.locator("label", has_text="Ignore case").locator("input").is_checked() and not every.is_checked(),
-            "...and its flags ticked")
+    f.check(w, page.locator("label", has_text="Ignore case").locator("input").is_checked() and not every.is_checked()
+            and flags.inner_text() == "/i", f"...and its flags ticked, and shown after it ({flags.inner_text()})")
     every.check()
+    f.check(w, flags.inner_text() == "/gi", f"the flags shown follow the boxes ({flags.inner_text()})")
+    f.check(w, page.locator("label", has_text="at each line").locator("code").count() == 2, "regex characters are code")
+    # Only the box and its text toggle it, not the space beside them.
+    label = page.locator("label.inline", has_text="Fill in macros")
+    box = label.bounding_box()
+    page.mouse.click(box["x"] + box["width"] + 30, box["y"] + box["height"] / 2)
+    f.check(w, not label.locator("input").is_checked() and box["width"] < 300, f"a click beside a box doesn't toggle it ({box['width']:.0f}px)")
     field("Replacement").locator("textarea").fill("[$1]")
     field("Text").locator("textarea").fill("*waves* and *smiles*")
     f.check(w, appears(page.locator(".regex-result", has_text="[waves] and [smiles]")), "trying it shows the result")
@@ -1892,48 +1918,97 @@ def check_regexes(s, ids):
     seen.uncheck()
     f.check(w, appears(page.locator(".warn-text", has_text="changes nothing")), "a regex that changes nothing says so")
     seen.check()
-    page.locator("label", has_text="Rewrite the message itself").locator("input").check()
-    f.check(w, appears(page.locator("label", has_text="Also when a message is edited")), "rewriting offers edits too")
-    page.locator("label", has_text="Change a copy").locator("input").check()
+    themselves = page.locator("label", has_text="Change the messages themselves").locator("input")
+    shown_or_sent = page.locator("label", has_text="Change how messages are shown or sent").locator("input")
+    themselves.check()
+    edited = page.locator("label", has_text="Also when a message is edited").locator("input")
+    f.check(w, appears(edited), "changing messages offers edits too")
+    edited.check()
+    shown_or_sent.check()
+    f.check(w, appears(seen) and seen.is_checked(), "switching back keeps what was ticked")
+    themselves.check()
+    f.check(w, appears(edited) and edited.is_checked(), "...both ways")
+    shown_or_sent.check()
     s.shot("regex-editor")
     wait_saved(page)
     saved = api.get(f"/api/regexes/{rid}").json()
     f.check(w, saved["name"] == "Actions" and saved["replacement"] == "[$1]" and saved["flags"]["all"]
-            and saved["mode"] == {"kind": "ephemeral", "display": True, "prompt": False}, f"it's saved ({saved})")
+            and saved["mode"] == {"kind": "ephemeral", "display": True, "prompt": False, "on_edit": True}, f"it's saved ({saved})")
     exported = api.get(f"/api/regexes/{rid}/export").json()
     f.check(w, exported["findRegex"] == "/\\*(.+?)\\*/gi" and exported["markdownOnly"], f"it exports as SillyTavern's ({exported})")
+
+    # Made global from its editor, and not again. (One that matches
+    # nothing: global ones apply to every chat, other checks' too.)
+    idle = api.post("/api/regexes/import", data={"scriptName": "Never", "findRegex": "zq-never-zq", "replaceString": "",
+                                                 "placement": [2], "markdownOnly": True}).json()[0]["id"]
+    s.goto(f"/regexes/{idle}")
+    every_chat = page.locator("label", has_text="Use in every chat").locator("input")
+    every_chat.check()
+    in_settings = lambda: [u["id"] for u in api.get("/api/settings").json()["regexes"]]
+    page.wait_for_function(f"fetch('/api/settings').then(r => r.json()).then(s => s.regexes.some(u => u.id === '{idle}'))", timeout=5000)
+    f.check(w, idle in in_settings(), "a regex is made global from its editor")
+    every_chat.uncheck()
+    page.wait_for_function(f"fetch('/api/settings').then(r => r.json()).then(s => !s.regexes.some(u => u.id === '{idle}'))", timeout=5000)
+    f.check(w, idle not in in_settings(), "...and not global again")
 
     # Used with the character, its chats show it; switched off there, they don't.
     s.goto(f"/characters/{rex}?tab=settings")
     regexes = page.locator("section", has=page.locator("h2", has_text="Regexes"))
-    regexes.locator("button", has_text="Add regex").click()
-    regexes.locator(".combobox-list [role=option]", has_text="Actions").first.click()
-    f.check(w, appears(regexes.locator(".lore-pick", has_text="Actions")), "a regex is added to a character")
+    for name in ["Actions", "Never"]:
+        regexes.locator("button", has_text="Add regex").click()
+        regexes.locator(".combobox-list [role=option]", has_text=name).first.click()
+        f.check(w, appears(regexes.locator(".lore-pick", has_text=name)), f"a regex is added to a character ({name})")
+    # Dragged by its grip, the second goes first.
+    order = lambda: [u["id"] for u in api.get(f"/api/characters/{rex}").json()["regexes"]]
+    grip = regexes.locator(".lore-pick", has_text="Never").locator(".handle")
+    first = regexes.locator(".lore-pick", has_text="Actions").bounding_box()
+    g = grip.bounding_box()
+    page.mouse.move(g["x"] + g["width"] / 2, g["y"] + g["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(g["x"] + g["width"] / 2, first["y"] + 4, steps=8)
+    page.mouse.up()
+    page.wait_for_function(f"fetch('/api/characters/{rex}').then(r => r.json()).then(c => c.regexes[0]?.id === '{idle}')", timeout=5000)
+    f.check(w, order() == [idle, rid], f"regexes are reordered by dragging ({order()})")
+    # Back from a regex opened here comes back here.
+    regexes.locator(".lore-pick a", has_text="Actions").click()
+    page.wait_for_url(f"**/regexes/{rid}", timeout=5000)
+    page.locator(".page-head a[title=Back]").click()
+    page.wait_for_url(f"**/characters/{rex}?tab=settings", timeout=5000)
+    f.check(w, True, "Back goes back to where the regex was opened from")
     greeting = lambda: page.locator(".msg .text").first.inner_text()
     go(page, f"/chat/{chat}")
     page.locator(".msg .text").first.wait_for()
     f.check(w, appears(page.locator(".msg .text", has_text="[waves] Hello.")), f"the chat shows it changed ({greeting()})")
     s.shot("regex-chat", whole=False)
     stored = api.get(f"/api/chats/{chat}/regexes").json()
-    f.check(w, len(stored["scripts"]) == 1, "the chat's regexes are listed")
+    f.check(w, len(stored["scripts"]) == 2, "the chat's regexes are listed")
     go(page, f"/characters/{rex}?tab=settings")
     regexes.locator(".lore-pick", has_text="Actions").locator("input[type=checkbox]").uncheck()
-    page.wait_for_function(f"fetch('/api/characters/{rex}').then(r => r.json()).then(c => c.regexes[0].enabled === false)", timeout=5000)
+    page.wait_for_function(f"fetch('/api/characters/{rex}').then(r => r.json()).then(c => c.regexes.some(u => u.id === '{rid}' && !u.enabled))", timeout=5000)
     go(page, f"/chat/{chat}")
     page.locator(".msg .text").first.wait_for()
     page.wait_for_timeout(300)
     f.check(w, "[waves]" not in greeting(), f"...and not when it's switched off ({greeting()})")
+
+    # Deleted from its editor, opened from the list: back to the list.
+    s.goto("/regexes")
+    page.locator(".list-item a", has_text="Never").click()
+    page.wait_for_url(f"**/regexes/{idle}", timeout=5000)
+    page.locator("button", has_text="Delete").click()
+    answer(page)
+    page.wait_for_url("**/regexes", timeout=5000)
+    f.check(w, appears(page.locator(".list-item", has_text="Actions")) and page.locator(".list-item", has_text="Never").count() == 0,
+            "a regex deleted from its editor is gone, and you're back at the list")
 
     # SillyTavern's files import, a list at once.
     st = [{"scriptName": "Tidy", "findRegex": "/ +/g", "replaceString": " ", "placement": [2], "markdownOnly": False,
            "promptOnly": False, "runOnEdit": True},
           {"scriptName": "Hide OOC", "findRegex": "/\\(OOC:.*?\\)/g", "replaceString": "", "placement": [1, 2],
            "markdownOnly": True, "promptOnly": True}]
-    s.goto("/regexes")
     page.locator("input[type=file]").set_input_files(files=[
         {"name": "regexes.json", "mimeType": "application/json", "buffer": json.dumps(st).encode()}])
     f.check(w, "Imported 2" in answer(page), "importing several says how many")
-    for name, what in [("Tidy", "Rewrites messages"), ("Hide OOC", "Shown and sent changed")]:
+    for name, what in [("Tidy", "Changes messages"), ("Hide OOC", "Changes what's shown and sent")]:
         f.check(w, appears(page.locator(".list-item", has_text=name).locator(".muted", has_text=what)), f"{name} is imported: {what}")
     s.shot("regexes")
 
@@ -2616,12 +2691,31 @@ def pages(ids):
     ]
 
 
+def check_stop(s, ids):
+    print(f"- {s.name} stopping a reply")
+    page, f, w = s.page, s.failures, s.where("stop")
+    chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()["id"]
+    s.goto(f"/chat/{chat}")
+    page.wait_for_selector("article.msg")
+    page.locator(".composer textarea").fill("Which road?")
+    page.locator(".composer button[type=submit]").click()
+    streaming = page.locator(".msg.streaming .text")
+    streaming.wait_for(timeout=5000)
+    page.wait_for_function("(document.querySelector('.msg.streaming .text')?.innerText || '').includes('mountain')", timeout=10000)
+    shown = page.evaluate("""() => { document.querySelector('.composer button.danger').click();
+        return document.querySelector('.msg.streaming .text').innerHTML; }""")
+    page.wait_for_selector(".composer button[type=submit]", timeout=10000)
+    page.wait_for_timeout(300)
+    kept = page.locator("article.msg .text").last.inner_html().replace("<!---->", "")
+    f.check(w, shown and kept == shown.replace("<!---->", ""), "a stopped reply stays as it was")
+
+
 CHECKS = [
     check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
-    check_recent, check_regexes,
+    check_recent, check_regexes, check_stop,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

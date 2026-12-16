@@ -99,7 +99,7 @@ pub fn SettingsPage() -> impl IntoView {
     }
 }
 
-const INFO_PERSONAS: &str = "A persona is who you play as: the name characters call you ({{user}} in prompts) and \
+const INFO_PERSONAS: &str = "A persona is who you play as: the name characters call you (`{{user}}` in prompts) and \
 a description of you, added to the prompt where the preset has a \"User persona\" block.\n\n\
 New chats use the default persona.";
 
@@ -446,7 +446,7 @@ fn PersonaEditor(
                             }
                         />
                     </Field>
-                    <Field label="Description" hint="Who you are, as the character should know it ({{persona}}).">
+                    <Field label="Description" hint="Who you are, as the character should know it (`{{persona}}`).">
                         <textarea
                             class="fold-empty"
                             placeholder=" "

@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use shima_protocol::Role;
 use shima_protocol::chat::Swipe;
 use shima_protocol::presets::{BlockKind, Preset, PromptBlock, Reasoning};
-use shima_protocol::regexes::{Affects, RegexFlags, RegexMode, RegexScript};
+use shima_protocol::regexes::{Affects, RegexFlags, RegexKind, RegexMode, RegexScript};
 
 use crate::lorebook::{Lorebook, LorebookEntry};
 use crate::rewrite::{split_slashed, to_slashed};
@@ -355,9 +355,9 @@ fn regex_script(v: &Value) -> Result<RegexScript, ImportError> {
     let (display, prompt) =
         (bool_of(v, "markdownOnly").unwrap_or(false), bool_of(v, "promptOnly").unwrap_or(false));
     let mode = if display || prompt {
-        RegexMode::Ephemeral { display, prompt }
+        RegexMode::ephemeral(display, prompt)
     } else {
-        RegexMode::Overwrite { on_edit: bool_of(v, "runOnEdit").unwrap_or(false) }
+        RegexMode::overwrite(bool_of(v, "runOnEdit").unwrap_or(false))
     };
     let depth = |key| int_of(v, key).and_then(|n| u32::try_from(n).ok());
     let trim = match v.get("trimStrings") {
@@ -397,9 +397,10 @@ pub fn regex_export(script: &RegexScript) -> Value {
         Affects::User => &[1],
         Affects::Character => &[2],
     };
-    let (markdown_only, prompt_only, run_on_edit) = match script.mode {
-        RegexMode::Ephemeral { display, prompt } => (display, prompt, false),
-        RegexMode::Overwrite { on_edit } => (false, false, on_edit),
+    let m = script.mode;
+    let (markdown_only, prompt_only, run_on_edit) = match m.kind {
+        RegexKind::Ephemeral => (m.display, m.prompt, false),
+        RegexKind::Overwrite => (false, false, m.on_edit),
     };
     serde_json::json!({
         "id": script.id.to_string(),
@@ -728,9 +729,9 @@ mod tests {
             (r"\*(.+?)\*", true, true)
         );
         assert_eq!(italics.affects, Affects::Character);
-        assert_eq!(italics.mode, RegexMode::Ephemeral { display: true, prompt: false });
+        assert_eq!(italics.mode, RegexMode::ephemeral(true, false));
         assert_eq!((italics.min_depth, italics.max_depth), (None, Some(3)));
-        assert_eq!(fix.mode, RegexMode::Overwrite { on_edit: true });
+        assert_eq!(fix.mode, RegexMode::overwrite(true));
         assert!(!fix.flags.all, "no slashes, no flags");
 
         let back = regex_export(italics);

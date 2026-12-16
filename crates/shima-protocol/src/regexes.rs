@@ -22,7 +22,7 @@ impl Affects {
         match self {
             Self::Both => "Everyone's messages",
             Self::User => "Your messages",
-            Self::Character => "The character's messages",
+            Self::Character => "Character's messages",
         }
     }
 
@@ -35,27 +35,51 @@ impl Affects {
     }
 }
 
-/// What a script changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum RegexMode {
+/// Whether a script changes how messages are shown or sent, or the
+/// messages themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegexKind {
     /// The message stays as written; only how it's shown and/or sent changes.
-    Ephemeral { display: bool, prompt: bool },
+    #[default]
+    Ephemeral,
     /// The message itself is rewritten when it's added to the chat (and,
     /// with `on_edit`, whenever it's edited).
-    Overwrite { on_edit: bool },
+    Overwrite,
+}
+
+/// What a script changes. The choices of both kinds are kept, so switching
+/// kinds and back loses nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RegexMode {
+    pub kind: RegexKind,
+    /// Ephemeral: what's shown in the chat changes.
+    pub display: bool,
+    /// Ephemeral: what's sent to the model changes.
+    pub prompt: bool,
+    /// Overwrite: edited messages are rewritten too.
+    pub on_edit: bool,
 }
 
 impl Default for RegexMode {
     fn default() -> Self {
-        Self::Ephemeral { display: true, prompt: false }
+        Self { kind: RegexKind::Ephemeral, display: true, prompt: false, on_edit: false }
     }
 }
 
 impl RegexMode {
+    pub fn ephemeral(display: bool, prompt: bool) -> Self {
+        Self { kind: RegexKind::Ephemeral, display, prompt, ..Self::default() }
+    }
+
+    pub fn overwrite(on_edit: bool) -> Self {
+        Self { kind: RegexKind::Overwrite, on_edit, ..Self::default() }
+    }
+
     /// A script that changes nothing: ephemeral, but neither shown nor sent.
     pub fn is_idle(self) -> bool {
-        self == Self::Ephemeral { display: false, prompt: false }
+        self.kind == RegexKind::Ephemeral && !self.display && !self.prompt
     }
 }
 
@@ -156,4 +180,19 @@ fn yes() -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatRegexes {
     pub scripts: Vec<RegexScript>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_read_as_first_stored() {
+        let read = |json: &str| serde_json::from_str::<RegexMode>(json).unwrap();
+        assert_eq!(
+            read(r#"{"kind":"ephemeral","display":false,"prompt":true}"#),
+            RegexMode::ephemeral(false, true)
+        );
+        assert_eq!(read(r#"{"kind":"overwrite","on_edit":true}"#), RegexMode::overwrite(true));
+    }
 }

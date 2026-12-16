@@ -525,8 +525,13 @@ pub enum ChatCommand {
     Regenerate,
     /// Extend the last message's current swipe.
     Continue,
-    /// Stop the running generation, keeping what was written so far.
-    Abort,
+    /// Stop the running generation, keeping what was written so far: with
+    /// `shown`, only what the client showed when Stop was pressed (more
+    /// may have arrived since).
+    Abort {
+        #[serde(default)]
+        shown: Option<Shown>,
+    },
     Edit {
         message_id: MessageId,
         swipe: usize,
@@ -634,6 +639,33 @@ pub struct Generation {
     pub reasoning: String,
 }
 
+/// How much of a generation a client has shown: the lengths (in bytes) of
+/// its text and reasoning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shown {
+    pub text: usize,
+    pub reasoning: usize,
+}
+
+impl Generation {
+    /// How much of it is shown now.
+    pub fn shown(&self) -> Shown {
+        Shown { text: self.text.len(), reasoning: self.reasoning.len() }
+    }
+
+    /// Cut it back to what was shown. (What's shown is always where it
+    /// started: pieces only add on.)
+    pub fn keep(&mut self, shown: Shown) {
+        let cut = |s: &mut String, len: usize| {
+            if len < s.len() && s.is_char_boundary(len) {
+                s.truncate(len);
+            }
+        };
+        cut(&mut self.text, shown.text);
+        cut(&mut self.reasoning, shown.reasoning);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum GenerationOutcome {
@@ -648,6 +680,32 @@ pub enum GenerationOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_generation_keeps_what_was_shown() {
+        let mut g = Generation {
+            id: Uuid::nil(),
+            kind: GenerationKind::New,
+            target: None,
+            author: Author::System,
+            started_at: 0,
+            by: None,
+            text: "Héllo".into(),
+            reasoning: "Hm".into(),
+        };
+        let shown = g.shown();
+        g.text.push_str(" there");
+        g.keep(shown);
+        assert_eq!((g.text.as_str(), g.reasoning.as_str()), ("Héllo", "Hm"));
+        // Not in the middle of a character.
+        g.keep(Shown { text: 2, reasoning: 9 });
+        assert_eq!(g.text, "Héllo");
+        g.keep(Shown { text: 1, reasoning: 0 });
+        assert_eq!((g.text.as_str(), g.reasoning.as_str()), ("H", ""));
+        // Without `shown`, as clients sent it before.
+        let old: ChatCommand = serde_json::from_str(r#"{"action":"abort"}"#).unwrap();
+        assert_eq!(old, ChatCommand::Abort { shown: None });
+    }
 
     fn chat() -> Chat {
         Chat::new(ChatHeader {

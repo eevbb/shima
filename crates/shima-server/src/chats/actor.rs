@@ -490,8 +490,11 @@ impl Actor {
                 self.start(prepared, user, GenerationKind::Continue);
                 Ok(())
             }
-            ChatCommand::Abort => {
-                if self.running.is_some() {
+            ChatCommand::Abort { shown } => {
+                if let Some(running) = self.running.as_mut() {
+                    if let Some(shown) = shown {
+                        running.generation.keep(shown);
+                    }
                     self.finish(None).await;
                 }
                 Ok(())
@@ -931,8 +934,11 @@ impl Actor {
         let aborted = result.is_none();
         let outcome = match result {
             Some(Err(message)) => GenerationOutcome::Failed { message },
-            _ if g.text.trim().is_empty() && aborted => GenerationOutcome::Aborted,
-            _ if g.text.trim().is_empty() => GenerationOutcome::Failed {
+            // Stopped while thinking: the thoughts are kept, if shown.
+            _ if aborted && g.text.trim().is_empty() && g.reasoning.trim().is_empty() => {
+                GenerationOutcome::Aborted
+            }
+            _ if !aborted && g.text.trim().is_empty() => GenerationOutcome::Failed {
                 message: match finish_reason {
                     Some(reason) => format!("The model returned an empty reply (finish reason: {reason})."),
                     None => "The model returned an empty reply.".into(),

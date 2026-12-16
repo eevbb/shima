@@ -255,7 +255,7 @@ pub fn CharactersPage() -> impl IntoView {
                 </div>
                 {move || selected.get().map(|id| view! {
                     <div class="characters-hub">
-                        <CharacterScreen id back=back_to_list />
+                        <CharacterScreen id back=back_to_list closes=true />
                     </div>
                 })}
             </div>
@@ -277,7 +277,8 @@ pub fn NewCharacterPage() -> impl IntoView {
         spawn_local(async move {
             match api::create_character(&fields).await {
                 Ok(c) => {
-                    links.go(&format!("/characters/{}", c.summary.id));
+                    // In place of the form: Back skips it.
+                    links.replace(&format!("/characters/{}", c.summary.id));
                 }
                 Err(e) => {
                     let _ = busy.try_set(false);
@@ -311,7 +312,13 @@ pub fn CharacterPage() -> impl IntoView {
 }
 
 #[component]
-fn CharacterScreen(id: Uuid, #[prop(into)] back: Signal<String>) -> impl IntoView {
+fn CharacterScreen(
+    id: Uuid,
+    #[prop(into)] back: Signal<String>,
+    /// Back closes it (beside the list) rather than going back a page.
+    #[prop(optional)]
+    closes: bool,
+) -> impl IntoView {
     let socket = expect_context::<Socket>();
     // Loaded once, for the editor (which saves as it goes, and takes in
     // changes made elsewhere); the rest of the page follows `live`.
@@ -324,7 +331,7 @@ fn CharacterScreen(id: Uuid, #[prop(into)] back: Signal<String>) -> impl IntoVie
     view! {
         <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
             {move || initial.get().map(|r| match r {
-                Ok(v) => view! { <CharacterDetailView detail=v.value version=v.version live back /> }.into_any(),
+                Ok(v) => view! { <CharacterDetailView detail=v.value version=v.version live back closes /> }.into_any(),
                 Err(e) => view! { <p class="error">{e}</p> }.into_any(),
             })}
         </Transition>
@@ -337,6 +344,7 @@ fn CharacterDetailView(
     version: Option<String>,
     live: Signal<Option<CharacterDetail>>,
     back: Signal<String>,
+    closes: bool,
 ) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let id = detail.summary.id;
@@ -389,7 +397,8 @@ fn CharacterDetailView(
             move || {
                 spawn_local(async move {
                     match api::delete_character(id).await {
-                        Ok(()) => links.go("/characters"),
+                        // Not Back: the page before may show it too.
+                        Ok(()) => links.replace(&back.get_untracked()),
                         Err(e) => error.set(Some(e)),
                     }
                 });
@@ -424,7 +433,10 @@ fn CharacterDetailView(
     // The card's own lorebook, among the others in Settings.
     let card_book = Signal::derive(move || {
         card_lorebook()
-            .map(|b| Locked { book: LockedBook::Card { name: b.name, entries: b.entries }, from: "card" })
+            .map(|b| Locked {
+                book: LockedBook::Card { character: id, name: b.name, entries: b.entries },
+                from: "card",
+            })
             .into_iter()
             .collect::<Vec<_>>()
     });
@@ -517,11 +529,7 @@ fn CharacterDetailView(
             </section>
         }
     };
-    // The card's lorebook editor comes back here.
-    let lorebook_href = move || {
-        let back = String::from(js_sys::encode_uri_component(&here.get()));
-        links.to(&format!("/characters/{id}/lorebook?back={back}"))
-    };
+    let lorebook_href = move || links.to(&format!("/characters/{id}/lorebook"));
     let remove_lorebook = move |()| {
         crate::lorebooks::confirm_delete(move || {
             spawn_local(async move {
@@ -606,7 +614,7 @@ fn CharacterDetailView(
 
     view! {
         <div class="stack narrow character-hub" node_ref=root>
-            <PageHeader back=back>
+            <PageHeader back=back closes>
                 <h1>{name}</h1>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
@@ -1110,7 +1118,7 @@ fn CharacterForm(
                         .into_any()
                     }
                 }}
-                <Field label="Nickname" hint="Used for {{char}} instead of the name, if set.">
+                <Field label="Nickname" hint="Used for `{{char}}` instead of the name, if set.">
                     <input bind:value=nickname />
                 </Field>
             </div>
@@ -1131,9 +1139,9 @@ fn CharacterForm(
                     </button>
                 </div>
             </details>
-            {area(3, "Start each example with <START>. They're left out, last first, when the chat needs the room.", 6)}
-            {area(4, "Replaces the preset's main prompt. Write {{original}} where its text should go.", 3)}
-            {area(5, "Replaces the preset's post-history instructions. Write {{original}} where its text should go.", 3)}
+            {area(3, "Start each example with `<START>`. They're left out, last first, when the chat needs the room.", 6)}
+            {area(4, "Replaces the preset's main prompt. Write `{{original}}` where its text should go.", 3)}
+            {area(5, "Replaces the preset's post-history instructions. Write `{{original}}` where its text should go.", 3)}
             <Field label="Creator's notes" hint="Shown to users, never sent to the model.">
                 <textarea class="fold-empty" placeholder=" " bind:value=creator_notes rows=3></textarea>
             </Field>

@@ -162,6 +162,17 @@ impl Links {
         );
     }
 
+    /// Back to the page before, as the browser's Back would, when that's
+    /// one of the app's; else to `fallback` (in place of this page, which
+    /// is often gone: deleted, or done with).
+    pub fn back(self, fallback: &str) {
+        if crate::history::can_go_back() {
+            crate::history::go_back();
+        } else {
+            self.replace(fallback);
+        }
+    }
+
     /// Opens the chat `id`, taking the page you're on along as its panel.
     pub fn go_chat(self, id: impl std::fmt::Display) {
         let href = untrack(|| self.chat(id));

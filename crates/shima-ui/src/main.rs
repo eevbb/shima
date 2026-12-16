@@ -11,6 +11,7 @@ mod chats;
 mod connections;
 mod dialog;
 mod highlight;
+mod history;
 mod inspector;
 mod lorebooks;
 mod markdown;
@@ -37,6 +38,7 @@ use crate::socket::Socket;
 
 fn main() {
     console_error_panic_hook::set_once();
+    history::install();
     markdown::install_copy_buttons();
     track_visual_viewport();
     leptos::mount::mount_to_body(App);

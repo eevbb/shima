@@ -150,7 +150,8 @@ a:not(:has(*)):hover { text-decoration: underline; }
 .small { font-size: 0.85rem; }
 .hint { font-size: 0.8rem; color: var(--muted); font-weight: 400; }
 /* A macro named in UI text, like markdown `code`. */
-code.macro { font-family: var(--mono); font-size: 0.9em; padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); white-space: nowrap; }
+/* Code in the app's own text (hints, labels), not in messages. */
+code.ui { font-family: var(--mono); font-size: 0.9em; padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); white-space: nowrap; }
 .center { text-align: center; padding: var(--sp-5) 0; }
 .nowrap { white-space: nowrap; }
 .prewrap { white-space: pre-wrap; }
@@ -168,7 +169,11 @@ details summary { cursor: pointer; color: var(--muted); }
 
 /* Form fields */
 label { display: flex; flex-direction: column; gap: var(--sp-1); font-size: 0.9rem; color: var(--muted); min-width: 0; }
-label.inline { flex-direction: row; align-items: center; gap: var(--sp-2); color: var(--text); min-height: var(--control-sm); }
+/* As wide as the box and its text: a click beside them toggles nothing. */
+label.inline {
+  flex-direction: row; align-items: center; gap: var(--sp-2); color: var(--text); min-height: var(--control-sm);
+  width: fit-content; max-width: 100%;
+}
 .field-label { display: inline-flex; align-items: center; gap: var(--sp-1); min-height: 22px; }
 /* Form fields (the <Field> component): label row, control, hint. Fields side by side go in
    .fields: rows are shared through subgrid, so controls line up whatever the labels and hints. */
@@ -728,6 +733,16 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none;
 
 /* Regex editor */
 .regex-sub { margin-left: 28px; }
+/* The pattern between its slashes and flags, which can't be edited. */
+.affixed {
+  display: flex; align-items: center; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg);
+}
+.affixed:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; }
+.affixed > input { border: none; background: transparent; padding: 0 2px; min-width: 0; flex: 1; }
+.affixed > input:focus { outline: none; }
+.affix { font-family: var(--mono); color: var(--muted); padding: 0 var(--sp-3) 0 var(--sp-3); user-select: none; white-space: nowrap; }
+.affix:first-child { padding-right: 0; }
+.affix:last-child { padding-left: 0; }
 .regex-result {
   margin: 0; padding: var(--sp-2) 10px; white-space: pre-wrap; overflow-wrap: anywhere;
   background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); font: inherit;

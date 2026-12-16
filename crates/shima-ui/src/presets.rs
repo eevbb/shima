@@ -508,7 +508,7 @@ fn bar_label(row: Row, only: bool) -> String {
 
 const INFO_CARD_OVERRIDE: &str = "Character cards can come with their own system prompt and post-history \
 instructions. When this is ticked, a card's version is sent instead of this block's text.\n\n\
-In the card's text, {{original}} stands for this block's text, so a card can add to it rather than replace it.";
+In the card's text, `{{original}}` stands for this block's text, so a card can add to it rather than replace it.";
 const INFO_DEPTH: &str = "Instead of its place in the list, the block is inserted between the chat's messages: \
 depth 0 is after the last message, 1 before the last message, and so on.\n\n\
 Text near the end of the prompt weighs more with most models, so this is good for reminders and author's notes. \
@@ -529,7 +529,7 @@ often they already appeared. Helps with loops; too high makes the wording odd. �
 const INFO_PRESENCE: &str = "Positive values make the model less likely to reuse any word that already appeared, \
 nudging it towards new topics. −2 to 2, usually 0–0.5.";
 const INFO_STOP: &str = "The reply ends as soon as the model writes one of these. Useful to stop a model from \
-writing the user's lines, e.g. \"{{user}}:\".";
+writing the user's lines, e.g. `{{user}}:`.";
 const INFO_SCAN_DEPTH: &str = "How many of the latest messages are searched for lorebook keywords. Higher finds \
 more but activates entries for things mentioned long ago.";
 const INFO_BUDGET: &str = "The most lorebook text added to one prompt, in tokens. When more entries activate, \
@@ -537,7 +537,11 @@ those with the highest priority (insertion order) are kept.";
 const INFO_RECURSION: &str = "With recursive scanning, the text of activated entries is searched for keywords \
 too, so one entry can bring in another. This limits how many rounds of that there are.";
 const INFO_REASONING: &str = "How much the model thinks before it replies. More thinking can mean better replies, \
-but they take longer and cost more. Not every model can turn it off or tune it: those do what they can.";
+but they take longer and cost more. It's sent the way each provider expects:\n\n\
+- Claude and Gemini: what a model accepts is known from its name. One that can't stop thinking thinks as little \
+as it can when this is Off.\n\
+- Other providers get their usual reasoning setting. Models that don't reason ignore it, or refuse the request.\n\
+- Mistral: not sent.";
 const INFO_SHOW_REASONING: &str = "Ask for the model's thoughts and keep them with each reply, folded above it. \
 Some models only give a summary, and some none at all.";
 const INFO_STREAM: &str = "Show the reply as it's written. Off, it appears all at once when it's done.";
@@ -548,7 +552,7 @@ This removes it.";
 const INFO_SQUASH: &str = "Blocks sent one after another as system messages are joined into one. Some models \
 handle one system message better than several.";
 const INFO_PROVIDER: &str = "Providers accept different settings. This shows the ones the chosen provider uses; \
-settings marked \"shared\" are sent to every provider.";
+settings marked \"all providers\" are sent to every one.";
 
 #[component]
 fn PresetEditor(mut initial: Preset, version: Option<String>) -> impl IntoView {
@@ -722,8 +726,8 @@ fn PresetEditor(mut initial: Preset, version: Option<String>) -> impl IntoView {
                     <h2>"Prompt blocks"</h2>
                     <Hint text="Blocks are sent top to bottom. Drag one by its title bar or grip to reorder it (or use \
                         the arrows), and untick it to leave it out. Blocks inside the chat history are inserted between \
-                        messages. Templates can use {{char}}, {{user}}, {{description}}, {{personality}}, {{scenario}}, \
-                        {{persona}}…" />
+                        messages. Templates can use `{{char}}`, `{{user}}`, `{{description}}`, `{{personality}}`, \
+                        `{{scenario}}`, `{{persona}}`…" />
                     <ul class="blocks" node_ref=ed.list>
                         <For each=move || top_items.get() key=Item::key children=item_view />
                     </ul>
@@ -989,8 +993,8 @@ fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
     let last_depth = RwSignal::new(depth().unwrap_or(4));
     let hint = match kind {
         BlockKind::MainPrompt | BlockKind::PostHistory | BlockKind::Custom => "",
-        BlockKind::ExampleDialogue => "Sent once per example dialogue, as {{example}}.",
-        BlockKind::LoreBefore | BlockKind::LoreAfter => "Activated lorebook entries, as {{lore}}.",
+        BlockKind::ExampleDialogue => "Sent once per example dialogue, as `{{example}}`.",
+        BlockKind::LoreBefore | BlockKind::LoreAfter => "Activated lorebook entries, as `{{lore}}`.",
         _ => "Left out when the character (or persona) has nothing for it.",
     };
     let role_now = move || block.with(|b| b.as_ref().map(|b| b.role).unwrap_or_default());
@@ -1100,7 +1104,7 @@ fn SamplingSection() -> impl IntoView {
             if !provider.get().supports(param) {
                 Some(view! { <span class="tag warn">"not sent"</span> }.into_any())
             } else if param.shared() {
-                Some(view! { <span class="tag">"shared"</span> }.into_any())
+                Some(view! { <span class="tag">"all providers"</span> }.into_any())
             } else {
                 None
             }
@@ -1205,7 +1209,7 @@ fn SamplingSection() -> impl IntoView {
                 "Show settings this provider doesn't use"
             </label>
             <div class="fields">
-                <Field label="Context size" info=INFO_CONTEXT hint="Tokens" badge=|| view! { <span class="tag">"shared"</span> }>
+                <Field label="Context size" info=INFO_CONTEXT hint="Tokens" badge=|| view! { <span class="tag">"all providers"</span> }>
                     <NumberField
                         value=Signal::derive(move || preset.with(|p| p.sampling.context_tokens))
                         format=num::show
@@ -1213,7 +1217,7 @@ fn SamplingSection() -> impl IntoView {
                         on_change=move |v| ed.edit(|p| p.sampling.context_tokens = v)
                     />
                 </Field>
-                <Field label="Reply length" info=INFO_REPLY hint="Tokens" badge=|| view! { <span class="tag">"shared"</span> }>
+                <Field label="Reply length" info=INFO_REPLY hint="Tokens" badge=|| view! { <span class="tag">"all providers"</span> }>
                     <NumberField
                         value=Signal::derive(move || preset.with(|p| p.sampling.max_tokens))
                         format=num::show

@@ -298,7 +298,7 @@ async fn one_generation_at_a_time_and_abort_without_text_commits_nothing() {
     });
     assert!(error.await.unwrap().contains("already"));
     // Nothing was streamed yet, so aborting commits nothing.
-    state.chats.send(&state, chat.id, command(3, ChatCommand::Abort)).ok();
+    state.chats.send(&state, chat.id, command(3, ChatCommand::Abort { shown: None })).ok();
     let outcome = a.until(|m| match m {
         ServerMsg::GenerationEnded { outcome, .. } => Some(outcome),
         ServerMsg::Events { .. } => panic!("nothing should be committed"),
@@ -359,21 +359,19 @@ async fn regex_scripts_rewrite_prompts_and_messages() {
     };
     let regexes = &state.regexes;
     let dog = regexes
-        .create(script("dog", "cat", "dog", Affects::Character, RegexMode::Overwrite { on_edit: false }))
+        .create(script("dog", "cat", "dog", Affects::Character, RegexMode::overwrite(false)))
         .await
         .unwrap();
-    let hide = RegexMode::Ephemeral { display: false, prompt: true };
+    let hide = RegexMode::ephemeral(false, true);
     let secret = regexes.create(script("secret", "secret", "[hidden]", Affects::User, hide)).await.unwrap();
-    let shown = RegexMode::Ephemeral { display: true, prompt: false };
+    let shown = RegexMode::ephemeral(true, false);
     let loud = regexes.create(script("loud", "sat", "SAT", Affects::Both, shown)).await.unwrap();
     let spelling = regexes
-        .create(script("spelling", "teh", "the", Affects::User, RegexMode::Overwrite { on_edit: true }))
+        .create(script("spelling", "teh", "the", Affects::User, RegexMode::overwrite(true)))
         .await
         .unwrap();
-    let off = regexes
-        .create(script("off", "The", "XX", Affects::Both, RegexMode::Overwrite { on_edit: true }))
-        .await
-        .unwrap();
+    let off =
+        regexes.create(script("off", "The", "XX", Affects::Both, RegexMode::overwrite(true))).await.unwrap();
 
     let on = |id| RegexUse { id, enabled: true };
     let mut settings = state.settings.get(user.id).await;
