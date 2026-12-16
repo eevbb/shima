@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Function names are nine tenths of a debug build's wasm (~165 of 185 MB),
+# and pages load slowly for it. Panics still say where they happened.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "strip=symbols"]

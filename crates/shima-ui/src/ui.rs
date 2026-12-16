@@ -410,7 +410,7 @@ impl Reorder {
             let rect = row.get_bounding_client_rect();
             grab_y = y - rect.top();
             let ghost = row.clone_node_with_deep(true).ok()?.dyn_into::<web_sys::HtmlElement>().ok()?;
-            let _ = ghost.class_list().add_2("drag-ghost", "card");
+            let _ = ghost.class_list().add_1("drag-ghost");
             let style = ghost.style();
             let _ = style.set_property("left", &format!("{}px", rect.left()));
             let _ = style.set_property("top", &format!("{}px", rect.top()));

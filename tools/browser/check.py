@@ -601,14 +601,15 @@ def check_preset_editor(s, ids):
     page, f, w = s.page, s.failures, s.where("preset")
     # The chat to preview with shows its character's picture, the same one
     # as in the chats list.
-    lead = page.locator("button[aria-label='Preview with'] .lead img")
-    page.wait_for_timeout(300)
-    f.check(w, lead.count() == 1 and "/api/characters/" in (lead.get_attribute("src") or ""),
-            "the preview's chat shows its character's picture")
+    # Other checks make chats as this runs, so pick one with a picture.
     chats = s.context.request.get("/api/chats").json()
     with_pic = [c for c in chats if c.get("character_avatar")]
-    f.check(w, with_pic and all(f"/api/characters/{c['character_id']}/avatar?v={c['character_avatar']}" for c in with_pic)
-            and (lead.get_attribute("src") or "").endswith(f"v={with_pic[0]['character_avatar']}"),
+    page.locator("button[aria-label='Preview with']").click()
+    page.locator(".search-pop li[role=option]", has_text=with_pic[0]["title"]).first.click()
+    lead = page.locator("button[aria-label='Preview with'] .lead img")
+    f.check(w, appears(lead) and "/api/characters/" in (lead.get_attribute("src") or ""),
+            "the preview's chat shows its character's picture")
+    f.check(w, (lead.get_attribute("src") or "").endswith(f"v={with_pic[0]['character_avatar']}"),
             "chats carry their character's picture, so every list shows the same one")
     names = block_names(page)
     f.check(w, names[:2] == ["Main prompt", "Style guide"], f"blocks listed ({names[:3]})")
@@ -1963,6 +1964,9 @@ def check_regexes(s, ids):
     f.check(w, page.locator(".drag-ghost", has_text="Never").count() == 1
             and regexes.locator(".lore-pick.moving", has_text="Never").count() == 1 and names()[0] == "Never",
             f"a dragged row floats along, leaving a gap where it would land ({names()})")
+    ghost, row = page.locator(".drag-ghost").bounding_box(), regexes.locator(".lore-pick", has_text="Actions").bounding_box()
+    f.check(w, abs(ghost["height"] - row["height"]) < 4, f"the floating copy looks like the row ({ghost['height']:.0f}px vs {row['height']:.0f}px)")
+    s.shot("list-dragging", whole=False)
     page.mouse.up()
     f.check(w, page.locator(".drag-ghost").count() == 0 and names() == ["Never", "Actions"],
             f"let go, it stays where it was dropped ({names()})")

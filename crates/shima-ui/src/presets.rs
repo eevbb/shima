@@ -536,10 +536,10 @@ const INFO_BUDGET: &str = "The most lorebook text added to one prompt, in tokens
 those with the highest priority (insertion order) are kept.";
 const INFO_RECURSION: &str = "With recursive scanning, the text of activated entries is searched for keywords \
 too, so one entry can bring in another. This limits how many rounds of that there are.";
-const INFO_REASONING: &str = "How much the model thinks before it replies. More thinking can mean better replies, \
+const INFO_REASONING: &str = "How much reasoning the model does before it replies. More can mean better replies, \
 but they take longer and cost more.\n\n\
-Models that can't stop thinking think as little as they can when this is Off. Models that don't reason \
-ignore it.";
+Off gives the lowest level for models where reasoning can't be turned off. Models without reasoning ignore \
+this setting.";
 const INFO_SHOW_REASONING: &str = "Ask for the model's thoughts and keep them with each reply, folded above it. \
 Some models only give a summary, and some none at all.";
 const INFO_STREAM: &str = "Show the reply as it's written. Off, it appears all at once when it's done.";

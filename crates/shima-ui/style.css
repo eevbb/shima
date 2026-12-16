@@ -501,7 +501,7 @@ button.icon:disabled { opacity: 0.3; }
 }
 .lore-pick.moving > * { visibility: hidden; }
 .lore-pick.moving + .lore-pick { border-top: none; }
-.lore-pick.drag-ghost { display: flex; padding-right: var(--sp-2); background: var(--panel); }
+.lore-pick.drag-ghost { padding-right: var(--sp-2); background: var(--panel); border: 1px solid var(--accent); border-radius: var(--radius); }
 .lore-pick > input[type=checkbox] { margin: 0; }
 .lore-add { position: relative; align-self: flex-start; }
 .menu { position: relative; }
