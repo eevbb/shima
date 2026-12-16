@@ -1,6 +1,7 @@
 //! A color picker: a swatch that opens a square for saturation and
-//! brightness, a hue bar, and other colors to pick from. It works with a
-//! mouse, a finger or the arrow keys.
+//! brightness, a hue bar, a slider and a box for each channel (RGB or HSV,
+//! out of 255 or of 1), a hex box, and other colors to pick from. It works
+//! with a mouse, a finger or the keys.
 
 use leptos::html;
 use leptos::prelude::*;
@@ -15,35 +16,29 @@ pub struct Hsv {
 }
 
 impl Hsv {
-    /// From `#rrggbb`.
+    /// From red, green and blue, each from 0 to 1.
     // r, g, b, h, s, v: the names the formulas go by.
     #[allow(clippy::many_single_char_names)]
-    pub fn from_hex(hex: &str) -> Option<Self> {
-        let hex = hex.strip_prefix('#')?;
-        if hex.len() != 6 {
-            return None;
-        }
-        let part = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
-        let bytes = [part(0)?, part(2)?, part(4)?];
-        let (top, low) = (bytes.iter().max().copied().unwrap_or(0), bytes.iter().min().copied().unwrap_or(0));
-        let [r, g, b] = bytes.map(|n| f64::from(n) / 255.0);
-        let (max, d) = (f64::from(top) / 255.0, f64::from(top - low) / 255.0);
-        let h = if top == low {
+    pub fn from_rgb(rgb: [f64; 3]) -> Self {
+        let [r, g, b] = rgb.map(|n| n.clamp(0.0, 1.0));
+        let max = r.max(g).max(b);
+        let d = max - r.min(g).min(b);
+        let h = if d <= f64::EPSILON {
             0.0
-        } else if top == bytes[0] {
+        } else if r >= g && r >= b {
             ((g - b) / d).rem_euclid(6.0) / 6.0
-        } else if top == bytes[1] {
+        } else if g >= b {
             ((b - r) / d + 2.0) / 6.0
         } else {
             ((r - g) / d + 4.0) / 6.0
         };
-        Some(Self { h, s: if top == 0 { 0.0 } else { d / max }, v: max })
+        Self { h, s: if max <= f64::EPSILON { 0.0 } else { d / max }, v: max }
     }
 
-    /// As `#rrggbb`.
+    /// As red, green and blue, each from 0 to 1.
     // r, g, b, h, s, v: the names the formulas go by.
     #[allow(clippy::many_single_char_names)]
-    pub fn to_hex(self) -> String {
+    pub fn to_rgb(self) -> [f64; 3] {
         let (h, s, v) = (self.h.rem_euclid(1.0) * 6.0, self.s.clamp(0.0, 1.0), self.v.clamp(0.0, 1.0));
         let c = v * s;
         let x = c * (1.0 - (h % 2.0 - 1.0).abs());
@@ -56,13 +51,180 @@ impl Hsv {
             _ => (c, 0.0, x),
         };
         let m = v - c;
-        let byte = |n: f64| {
+        [r + m, g + m, b + m]
+    }
+
+    /// From `#rrggbb`.
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        let hex = hex.strip_prefix('#')?;
+        if hex.len() != 6 {
+            return None;
+        }
+        let part = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok().map(|n| f64::from(n) / 255.0);
+        Some(Self::from_rgb([part(0)?, part(2)?, part(4)?]))
+    }
+
+    /// As `#rrggbb`.
+    pub fn to_hex(self) -> String {
+        let [r, g, b] = self.to_rgb().map(|n| {
             // In 0..=255 after clamping, so the cast loses nothing.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let b = ((n + m) * 255.0).round().clamp(0.0, 255.0) as u8;
-            b
-        };
-        format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
+            let byte = (n * 255.0).round().clamp(0.0, 255.0) as u8;
+            byte
+        });
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+
+    /// This color with its hue kept from `before` if it has none (a gray),
+    /// so the hue stays put while a color passes through gray.
+    fn hue_from(mut self, before: Self) -> Self {
+        if self.s <= f64::EPSILON || self.v <= f64::EPSILON {
+            self.h = before.h;
+        }
+        self
+    }
+}
+
+/// A color as typed: `#abc`, `abc`, `#aabbcc` or `aabbcc`, any case. As
+/// `#rrggbb`.
+pub fn parse_hex(text: &str) -> Option<String> {
+    let hex = text.trim().trim_start_matches('#').to_ascii_lowercase();
+    let hex = match hex.len() {
+        3 => hex.chars().flat_map(|c| [c, c]).collect(),
+        6 => hex,
+        _ => return None,
+    };
+    hex.chars().all(|c| c.is_ascii_hexdigit()).then(|| format!("#{hex}"))
+}
+
+/// Which channels the sliders show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Hsv,
+    Rgb,
+}
+
+/// What the channels count up to: 255 (hue in degrees, saturation and
+/// brightness in percent), or 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scale {
+    Whole,
+    Unit,
+}
+
+/// A channel: one of the mode's three.
+#[derive(Debug, Clone, Copy)]
+struct Channel {
+    mode: Mode,
+    index: usize,
+}
+
+impl Channel {
+    fn all(mode: Mode) -> [Channel; 3] {
+        [0, 1, 2].map(|index| Channel { mode, index })
+    }
+
+    fn letter(self) -> &'static str {
+        match self.mode {
+            Mode::Hsv => ["H", "S", "V"][self.index],
+            Mode::Rgb => ["R", "G", "B"][self.index],
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self.mode {
+            Mode::Hsv => ["Hue", "Saturation", "Brightness"][self.index],
+            Mode::Rgb => ["Red", "Green", "Blue"][self.index],
+        }
+    }
+
+    /// Its value in `c`, from 0 to 1.
+    fn get(self, c: Hsv) -> f64 {
+        match self.mode {
+            Mode::Hsv => [c.h, c.s, c.v][self.index],
+            Mode::Rgb => c.to_rgb()[self.index],
+        }
+    }
+
+    /// `c` with this channel set to `x` (from 0 to 1).
+    fn set(self, c: Hsv, x: f64) -> Hsv {
+        let x = x.clamp(0.0, 1.0);
+        match self.mode {
+            Mode::Hsv => {
+                let mut parts = [c.h, c.s, c.v];
+                parts[self.index] = x;
+                Hsv { h: parts[0], s: parts[1], v: parts[2] }
+            }
+            Mode::Rgb => {
+                let mut rgb = c.to_rgb();
+                rgb[self.index] = x;
+                Hsv::from_rgb(rgb).hue_from(c)
+            }
+        }
+    }
+
+    /// What 1 is shown as.
+    fn top(self, scale: Scale) -> f64 {
+        match (scale, self.mode) {
+            (Scale::Unit, _) => 1.0,
+            (Scale::Whole, Mode::Rgb) => 255.0,
+            (Scale::Whole, Mode::Hsv) => [360.0, 100.0, 100.0][self.index],
+        }
+    }
+
+    fn unit(self, scale: Scale) -> &'static str {
+        match (scale, self.mode) {
+            (Scale::Whole, Mode::Hsv) => ["°", "%", "%"][self.index],
+            _ => "",
+        }
+    }
+
+    fn show(self, c: Hsv, scale: Scale) -> String {
+        let n = self.get(c) * self.top(scale);
+        match scale {
+            Scale::Whole => format!("{}", n.round()),
+            Scale::Unit => {
+                let text = format!("{n:.3}");
+                text.trim_end_matches('0').trim_end_matches('.').to_owned()
+            }
+        }
+    }
+
+    /// A typed value, as from 0 to 1.
+    fn parse(self, text: &str, scale: Scale) -> Option<f64> {
+        let n: f64 = text.trim().trim_end_matches(['°', '%']).trim().parse().ok()?;
+        n.is_finite().then(|| (n / self.top(scale)).clamp(0.0, 1.0))
+    }
+
+    /// The slider's background: the colors it goes through.
+    fn track(self, c: Hsv) -> String {
+        if self.mode == Mode::Hsv && self.index == 0 {
+            return "linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)".into();
+        }
+        format!("linear-gradient(to right, {}, {})", self.set(c, 0.0).to_hex(), self.set(c, 1.0).to_hex())
+    }
+}
+
+const SETUP_KEY: &str = "shima.color-picker";
+
+/// The mode and scale last chosen.
+fn load_setup() -> (Mode, Scale) {
+    let stored = window().local_storage().ok().flatten().and_then(|s| s.get_item(SETUP_KEY).ok().flatten());
+    let stored = stored.unwrap_or_default();
+    (
+        if stored.contains("rgb") { Mode::Rgb } else { Mode::Hsv },
+        if stored.contains("unit") { Scale::Unit } else { Scale::Whole },
+    )
+}
+
+fn save_setup(mode: Mode, scale: Scale) {
+    let text = format!(
+        "{} {}",
+        if mode == Mode::Rgb { "rgb" } else { "hsv" },
+        if scale == Scale::Unit { "unit" } else { "whole" }
+    );
+    if let Ok(Some(s)) = window().local_storage() {
+        let _ = s.set_item(SETUP_KEY, &text);
     }
 }
 
@@ -100,14 +262,14 @@ pub fn ColorPicker(
     Effect::new(move |_| {
         let hex = value.get();
         if hsv.with_untracked(|c| c.to_hex()) != hex
-            && let Some(mut c) = Hsv::from_hex(&hex)
+            && let Some(c) = Hsv::from_hex(&hex)
         {
-            if c.s == 0.0 || c.v == 0.0 {
-                c.h = hsv.get_untracked().h;
-            }
-            hsv.set(c);
+            hsv.set(c.hue_from(hsv.get_untracked()));
         }
     });
+    let (mode, scale) = load_setup();
+    let (mode, scale) = (RwSignal::new(mode), RwSignal::new(scale));
+    Effect::new(move |_| save_setup(mode.get(), scale.get()));
     let set = move |c: Hsv| {
         let c = Hsv { h: c.h.clamp(0.0, 1.0), s: c.s.clamp(0.0, 1.0), v: c.v.clamp(0.0, 1.0) };
         hsv.set(c);
@@ -219,6 +381,64 @@ pub fn ColorPicker(
                             style:left=move || percent(hsv.get().h)
                             style:background=move || Hsv { s: 1.0, v: 1.0, ..hsv.get() }.to_hex()></span>
                     </div>
+                    <div class="color-setup">
+                        <div class="segmented" role="group" aria-label="Channels">
+                            {[(Mode::Hsv, "HSV"), (Mode::Rgb, "RGB")].map(|(m, text)| view! {
+                                <button type="button" class="small" aria-pressed=move || (mode.get() == m).to_string()
+                                    on:click=move |_| mode.set(m)>{text}</button>
+                            })}
+                        </div>
+                        <div class="segmented" role="group" aria-label="Out of">
+                            {[(Scale::Whole, "0–255"), (Scale::Unit, "0–1")].map(|(sc, text)| view! {
+                                <button type="button" class="small" aria-pressed=move || (scale.get() == sc).to_string()
+                                    title=if sc == Scale::Whole { "Red, green and blue out of 255; hue in degrees, saturation and brightness in percent" } else { "Every channel from 0 to 1" }
+                                    on:click=move |_| scale.set(sc)>{text}</button>
+                            })}
+                        </div>
+                    </div>
+                    <div class="color-channels">
+                        {move || Channel::all(mode.get()).map(|ch| {
+                            let top = move || ch.top(scale.get());
+                            view! {
+                                <label class="color-channel">
+                                    <span class="color-letter" title=ch.name()>{ch.letter()}</span>
+                                    <input type="range" min="0" aria-label=ch.name()
+                                        max=move || top().to_string()
+                                        step=move || if scale.get() == Scale::Whole { "1" } else { "0.001" }
+                                        prop:value=move || (ch.get(hsv.get()) * top()).to_string()
+                                        style:background=move || ch.track(hsv.get())
+                                        on:input=move |ev| {
+                                            if let Ok(n) = event_target_value(&ev).parse::<f64>() {
+                                                set(ch.set(hsv.get_untracked(), n / top()));
+                                            }
+                                        } />
+                                    <input class="mono color-num" inputmode="decimal" spellcheck="false"
+                                        aria-label=format!("{} as a number", ch.name())
+                                        prop:value=move || ch.show(hsv.get(), scale.get())
+                                        on:change=move |ev| {
+                                            let input = event_target::<web_sys::HtmlInputElement>(&ev);
+                                            match ch.parse(&input.value(), scale.get_untracked()) {
+                                                Some(x) => set(ch.set(hsv.get_untracked(), x)),
+                                                None => input.set_value(&ch.show(hsv.get_untracked(), scale.get_untracked())),
+                                            }
+                                        } />
+                                    <span class="color-unit muted small">{move || ch.unit(scale.get())}</span>
+                                </label>
+                            }
+                        }).collect_view()}
+                    </div>
+                    <label class="color-channel">
+                        <span class="color-letter">"#"</span>
+                        <input class="mono color-hex" spellcheck="false" aria-label="Hex"
+                            prop:value=move || value.get().trim_start_matches('#').to_owned()
+                            on:change=move |ev| {
+                                let input = event_target::<web_sys::HtmlInputElement>(&ev);
+                                match parse_hex(&input.value()).and_then(|h| Hsv::from_hex(&h)) {
+                                    Some(c) => set(c.hue_from(hsv.get_untracked())),
+                                    None => input.set_value(value.get_untracked().trim_start_matches('#')),
+                                }
+                            } />
+                    </label>
                     {move || {
                         let mut list = swatches.get();
                         list.sort();
@@ -255,5 +475,31 @@ mod tests {
         assert_eq!((red.h, red.s, red.v), (0.0, 1.0, 1.0));
         assert_eq!(Hsv { h: 1.0 / 3.0, s: 1.0, v: 1.0 }.to_hex(), "#00ff00");
         assert_eq!(Hsv::from_hex("red"), None);
+    }
+
+    #[test]
+    fn colors_as_typed() {
+        assert_eq!(parse_hex("#ABC").as_deref(), Some("#aabbcc"));
+        assert_eq!(parse_hex(" 12ab9F ").as_deref(), Some("#12ab9f"));
+        assert_eq!(parse_hex("#12ab9"), None);
+        assert_eq!(parse_hex("red"), None);
+    }
+
+    #[test]
+    fn channels() {
+        let c = Hsv::from_hex("#3d5bd1").unwrap();
+        let green = Channel { mode: Mode::Rgb, index: 1 };
+        assert_eq!(green.show(c, Scale::Whole), "91");
+        assert_eq!(green.set(c, 1.0).to_hex(), "#3dffd1");
+        let hue = Channel { mode: Mode::Hsv, index: 0 };
+        assert_eq!(hue.parse("120°", Scale::Whole), Some(1.0 / 3.0));
+        assert_eq!(hue.show(Hsv { h: 0.5, s: 1.0, v: 1.0 }, Scale::Unit), "0.5");
+        assert_eq!(green.parse("300", Scale::Whole), Some(1.0));
+        // Through gray and back, the hue stays.
+        let gray = Channel { mode: Mode::Hsv, index: 1 }.set(c, 0.0);
+        assert!((gray.h - c.h).abs() < 1e-9);
+        let red = Channel { mode: Mode::Rgb, index: 0 };
+        let grayed = Hsv::from_rgb([0.5, 0.5, 0.5]).hue_from(c);
+        assert!((red.set(grayed, 0.5).h - c.h).abs() < 1e-9);
     }
 }

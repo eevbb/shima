@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::autosave::{Autosave, AutosaveBar, Spec};
-use crate::color_picker::ColorPicker;
+use crate::color_picker::{ColorPicker, parse_hex};
 use crate::dialog::{Yes, confirm};
 use crate::panel::links;
 use crate::socket::Socket;
@@ -108,18 +108,6 @@ fn apply(palette: &Palette, keep: bool) {
     }
 }
 
-/// A color as typed: `#abc`, `abc`, `#aabbcc` or `aabbcc`, any case.
-fn parse_color(text: &str) -> Option<String> {
-    let hex = text.trim().trim_start_matches('#').to_ascii_lowercase();
-    let hex = match hex.len() {
-        3 => hex.chars().flat_map(|c| [c, c]).collect(),
-        6 => hex,
-        _ => return None,
-    };
-    let color = format!("#{hex}");
-    themes::is_color(&color).then_some(color)
-}
-
 /// A few of a theme's colors, side by side.
 #[component]
 fn Swatches(colors: Palette) -> impl IntoView {
@@ -151,37 +139,25 @@ pub fn ThemesPage() -> impl IntoView {
     let create = move |_| {
         copy(Theme { colors: themes.colors_in_use(), ..Theme::new("") }, "New theme".into());
     };
-    // Each built-in theme, to put back as it came.
-    let restore_items = move || {
+    // Each built-in theme, to import again as a new theme; not while one
+    // just like it (name and colors) is here.
+    let import_items = move || {
         let list = themes.list();
         themes::built_in()
             .into_iter()
             .map(|original| {
-                let id = original.id;
-                let current = list.iter().find(|t| t.id == id);
-                let changed = current.is_some_and(|t| t.name != original.name || t.colors != original.colors);
-                let restore = move || {
+                let here = list.iter().any(|t| t.name == original.name && t.colors == original.colors);
+                let name = original.name.clone();
+                MenuItem::new(format!("Import {name}"), Ic::Download, move || {
+                    let theme = Theme { colors: original.colors.clone(), ..Theme::new(name.clone()) };
                     spawn_local(async move {
-                        if let Err(e) = api::restore_theme(id).await {
+                        if let Err(e) = api::create_theme(&theme).await {
                             error.set(Some(e));
                         }
                     });
-                };
-                let name = original.name.clone();
-                let item = MenuItem::new(format!("Restore {}", original.name), Ic::Regenerate, move || {
-                    if changed {
-                        let question =
-                            format!("Put {name} back as it came? Your changes to it will be lost.");
-                        confirm(question, Yes::Danger("Restore"), restore);
-                    } else {
-                        restore();
-                    }
-                });
-                match current {
-                    None => item.note("deleted", None),
-                    Some(_) if changed => item.note("changed", None),
-                    Some(_) => item.note("as it came", None),
-                }
+                })
+                .disabled(here)
+                .note(if here { "already here" } else { "built in" }, None)
             })
             .collect()
     };
@@ -192,7 +168,7 @@ pub fn ThemesPage() -> impl IntoView {
                 <h1>"Themes"</h1>
                 <Actions slot>
                     <button on:click=create title="A new theme, starting from the colors in use">"New theme"</button>
-                    <Menu items=restore_items title="Built-in themes" />
+                    <Menu items=import_items title="Built-in themes" />
                 </Actions>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
@@ -203,7 +179,7 @@ pub fn ThemesPage() -> impl IntoView {
                 let list = themes.list();
                 if list.is_empty() {
                     return view! {
-                        <p class="muted center">"No themes. The built-in ones can be restored from the menu at the top."</p>
+                        <p class="muted center">"No themes. The built-in ones can be imported from the menu at the top."</p>
                     }.into_any();
                 }
                 let in_use = themes.in_use_id();
@@ -341,7 +317,7 @@ fn ThemeEditor(initial: Theme, version: Option<String>) -> impl IntoView {
                     {COLORS.iter().map(|c| {
                         let value = move || theme.with(|t| (c.get)(&t.colors).clone());
                         let set = move |text: &str| {
-                            let Some(color) = parse_color(text) else { return false };
+                            let Some(color) = parse_hex(text) else { return false };
                             edit(&|t| (c.get_mut)(&mut t.colors).clone_from(&color));
                             true
                         };
@@ -375,18 +351,5 @@ fn ThemeEditor(initial: Theme, version: Option<String>) -> impl IntoView {
                 <button class="danger secondary" on:click=delete>"Delete"</button>
             </div>
         </div>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn colors_as_typed() {
-        assert_eq!(parse_color("#ABC").as_deref(), Some("#aabbcc"));
-        assert_eq!(parse_color(" 12ab9F ").as_deref(), Some("#12ab9f"));
-        assert_eq!(parse_color("#12ab9"), None);
-        assert_eq!(parse_color("red"), None);
     }
 }

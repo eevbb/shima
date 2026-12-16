@@ -634,8 +634,47 @@ impl SwipeDrag {
         let _ = style.set_property("opacity", &format!("{}", 1.0 - (dx.abs() / 400.0).min(0.6)));
     }
 
+    /// While a finger drags a message sideways, the chat doesn't scroll.
+    fn hold_scroll(self, held: bool) {
+        let scroller = self.article.get_untracked().and_then(|a| a.closest(".messages").ok().flatten());
+        if let Some(scroller) = scroller.and_then(|s| s.dyn_into::<web_sys::HtmlElement>().ok()) {
+            let _ = scroller.style().set_property("overflow-y", if held { "hidden" } else { "" });
+        }
+    }
+
+    /// Follow a finger across the message. Listened to on the message
+    /// itself, and not passively, so a sideways drag can keep the page from
+    /// scrolling too.
+    fn listen(self, ctx: &Ctx) {
+        let ctx = *ctx;
+        let on_move =
+            Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |ev: web_sys::TouchEvent| self.moved(&ctx, &ev));
+        let on_move = StoredValue::new_local(on_move);
+        Effect::new(move |_| {
+            let Some(article) = self.article.get() else { return };
+            let options = web_sys::AddEventListenerOptions::new();
+            options.set_passive(false);
+            on_move.with_value(|f| {
+                let _ = article.add_event_listener_with_callback_and_add_event_listener_options(
+                    "touchmove",
+                    f.as_ref().unchecked_ref(),
+                    &options,
+                );
+            });
+        });
+        on_cleanup(move || {
+            if let Some(article) = self.article.get_untracked() {
+                on_move.with_value(|f| {
+                    let _ =
+                        article.remove_event_listener_with_callback("touchmove", f.as_ref().unchecked_ref());
+                });
+            }
+        });
+    }
+
     /// Back to where it was.
     fn settle(self) {
+        self.hold_scroll(false);
         if let Some(el) = self.content() {
             Self::place(&el, 0.0, true);
         }
@@ -663,9 +702,16 @@ impl SwipeDrag {
                 (dy.abs() > DRAG_SLOP).then_some(false)
             }
         });
+        let started = self.start.get_value().is_some_and(|(.., s)| s == Some(true));
         self.start.set_value(Some((x, y, at, sideways)));
         if sideways != Some(true) {
             return;
+        }
+        if ev.cancelable() {
+            ev.prevent_default();
+        }
+        if !started {
+            self.hold_scroll(true);
         }
         // Where there's nothing to go to, it gives way only a little.
         let open =
@@ -683,6 +729,7 @@ impl SwipeDrag {
     fn up(self, ctx: &Ctx, ev: &web_sys::TouchEvent) {
         let Some((x, y, at, sideways)) = self.start.get_value() else { return };
         self.start.set_value(None);
+        self.hold_scroll(false);
         let Some(touch) = ev.changed_touches().get(0) else { return self.settle() };
         let (dx, dy) = (touch.client_x() - x, touch.client_y() - y);
         let sideways = sideways.unwrap_or(dx.abs() > DRAG_SLOP && dx.abs() > dy.abs());
@@ -1009,6 +1056,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         }
     };
     let drag = SwipeDrag::new();
+    drag.listen(&ctx);
 
     let text_for_edit = message.text().to_owned();
     let start_edit = move |_| {
@@ -1076,7 +1124,16 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                     </button>
                     <button class="swipe-count" title="All swipes"
                         on:click=move |_| ctx.swipe_list.set(Some(id))>
-                        {format!("{}/{}", active + 1, count)}
+                        // A new swipe being written goes at the end; it counts
+                        // once its text starts arriving (if none comes, it
+                        // isn't kept).
+                        {move || match live() {
+                            Some(g) if g.kind == GenerationKind::Swipe => {
+                                let arrived = !(g.text.is_empty() && g.reasoning.is_empty());
+                                format!("{}/{}", count + 1, if arrived { count + 1 } else { count })
+                            }
+                            _ => format!("{}/{}", active + 1, count),
+                        }}
                     </button>
                     <button class="icon" title="Next swipe (Right)" disabled={move || active + 1 >= count || generating()}
                         on:click=move |_| ctx.select_swipe(id, active + 1, true)>
@@ -1204,7 +1261,6 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         <article class="msg" class:char=is_character class:user=!is_character class:editing=editing data-msg=id.to_string()
             node_ref=drag.article
             on:touchstart=move |ev| drag.down(&ev, is_last.get_untracked() && ctx.swipeable().is_some())
-            on:touchmove=move |ev| drag.moved(&ctx, &ev)
             on:touchend=move |ev| drag.up(&ctx, &ev)
             on:touchcancel=move |_| {
                 drag.start.set_value(None);

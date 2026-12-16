@@ -2867,8 +2867,14 @@ def check_themes(s, ids):
         s.goto(f"/chat/{ids['chat']}")
         s.shot("chat-light", whole=False)
 
-        # Built-in ones can be changed, and put back as they came.
+        # Built-in ones can be changed or deleted, and imported again.
         s.goto("/themes")
+        menu = lambda: page.locator(".page-head button[aria-haspopup=menu]").click()
+        item = lambda name: page.locator(".action-menu [role=menuitem]", has_text=f"Import {name}")
+        menu()
+        f.check(w, item("Light").is_disabled() and "already here" in item("Light").inner_text(),
+                "a built-in theme that's here as it came can't be imported again")
+        page.keyboard.press("Escape")
         row("Light").locator("a.theme-name").click()
         page.wait_for_url(f"**/themes/{built_in['Light']}", timeout=5000)
         hex_of = lambda label: page.locator(f".theme-hex[aria-label='{label} as hex']")
@@ -2877,20 +2883,24 @@ def check_themes(s, ids):
         f.check(w, wait_var(page, "--accent", "#00aa00"), "a built-in theme can be changed")
         wait_saved(page)
         page.locator(".page-head a[title=Back]").click()
-        page.locator(".page-head button[aria-haspopup=menu]").click()
-        item = page.locator(".action-menu [role=menuitem]", has_text="Restore Light")
-        f.check(w, "changed" in item.inner_text(), f"the menu says it was changed ({item.inner_text()!r})")
-        item.click()
-        answer(page)
-        f.check(w, wait_var(page, "--accent", "#3d5bd1"), "restoring puts it back as it came")
+        menu()
+        f.check(w, item("Light").is_enabled(), "changed, it can be imported again")
+        item("Light").click()
+        f.check(w, appears(page.locator(".themes .list-item[data-theme='Light']").nth(1)), "as a new theme beside it")
+        f.check(w, root_var(page, "--accent") == "#00aa00", "the changed one stays in use")
         row("Dark").locator("button[title=Delete]").click()
         answer(page)
         page.wait_for_selector(".themes .list-item[data-theme='Dark']", state="detached", timeout=5000)
-        page.locator(".page-head button[aria-haspopup=menu]").click()
-        item = page.locator(".action-menu [role=menuitem]", has_text="Restore Dark")
-        f.check(w, "deleted" in item.inner_text(), "a deleted built-in theme can be restored")
-        item.click()
-        f.check(w, appears(row("Dark")), "and comes back")
+        menu()
+        item("Dark").click()
+        f.check(w, appears(row("Dark")), "a deleted one can be imported again")
+        dark = [t for t in api.get("/api/themes").json() if t["name"] == "Dark"]
+        f.check(w, len(dark) == 1 and dark[0]["id"] != built_in["Dark"], "as a new theme")
+        for t in api.get("/api/themes").json():
+            if t["name"] == "Light" and t["id"] != built_in["Light"]:
+                api.delete(f"/api/themes/{t['id']}")
+        api.put(f"/api/themes/{built_in['Light']}", data={**api.get(f"/api/themes/{built_in['Light']}").json(), "colors": {**api.get(f"/api/themes/{built_in['Light']}").json()["colors"], "accent": "#3d5bd1"}})
+        s.goto("/themes")
 
         # A new theme starts from the colors in use, and is shown while it's edited.
         page.locator(".page-head button", has_text="New theme").click()
@@ -2907,7 +2917,8 @@ def check_themes(s, ids):
         page.wait_for_timeout(200)
         f.check(w, hex_of("Accent").input_value() == "#ff0000", "a color that isn't one is put back")
 
-        # The picker: a square, a hue bar and the theme's other colors.
+        # The picker: a square, a hue bar, channels, hex and the theme's other colors.
+        page.evaluate("localStorage.removeItem('shima.color-picker')")
         swatch = page.locator(".color-swatch[aria-label='Accent']")
         swatch.click()
         pop = page.locator(".color-pop")
@@ -2930,12 +2941,34 @@ def check_themes(s, ids):
         hue.focus()
         page.keyboard.press("Shift+ArrowRight")
         f.check(w, hex_of("Accent").input_value() != before, "and so do the arrow keys")
+        num = lambda name: pop.locator(f".color-num[aria-label='{name} as a number']")
+        f.check(w, num("Hue").count() == 1 and pop.locator("input[type=range][aria-label=Saturation]").count() == 1,
+                "it starts with HSV sliders")
+        num("Saturation").fill("0")
+        num("Saturation").press("Enter")
+        page.wait_for_timeout(100)
+        r, g, b = rgb(hex_of("Accent").input_value())
+        f.check(w, r == g == b, f"a typed channel sets it ({hex_of('Accent').input_value()})")
+        pop.locator(".segmented button", has_text="RGB").click()
+        f.check(w, num("Red").count() == 1 and num("Hue").count() == 0, "it switches to RGB")
+        num("Red").fill("255")
+        num("Red").press("Enter")
+        f.check(w, wait_var(page, "--accent", "#ff" + hex_of("Accent").input_value()[3:]), "red can be set out of 255")
+        pop.locator("input[type=range][aria-label=Blue]").fill("0")
+        page.wait_for_timeout(100)
+        f.check(w, hex_of("Accent").input_value().endswith("00"), f"the sliders set it ({hex_of('Accent').input_value()})")
+        pop.locator(".segmented button", has_text="0–1").click()
+        f.check(w, num("Red").input_value() == "1", f"out of 1, full red is 1 ({num('Red').input_value()})")
+        pop.locator("input[aria-label=Hex]").fill("0f0")
+        pop.locator("input[aria-label=Hex]").press("Enter")
+        f.check(w, wait_var(page, "--accent", "#00ff00") and num("Green").input_value() == "1", "a hex color can be typed")
         s.shot("color-picker", whole=False)
         pop.locator(".color-chip[title='#1c1d22']").click()
         f.check(w, wait_var(page, "--accent", "#1c1d22"), "another of the theme's colors can be picked")
         page.keyboard.press("Escape")
         f.check(w, pop.count() == 0, "Esc closes it")
         swatch.click()
+        f.check(w, num("Red").count() == 1 and num("Red").input_value() == "0.11", "it opens as it was left: RGB, out of 1")
         page.mouse.click(5, 5)
         f.check(w, pop.count() == 0, "and so does a click elsewhere")
 
@@ -2968,11 +3001,12 @@ def check_themes(s, ids):
     finally:
         settings = api.get("/api/settings").json()
         api.put("/api/settings", data={**settings, "theme_id": None})
+        kept = set()
         for t in api.get("/api/themes").json():
-            if t["id"] not in built_in.values():
+            if t["name"] in ("Dark", "Light") and t["name"] not in kept:
+                kept.add(t["name"])
+            else:
                 api.delete(f"/api/themes/{t['id']}")
-        for id in built_in.values():
-            api.post(f"/api/themes/built-in/{id}")
 
 
 def rgb(hex):
@@ -3029,8 +3063,15 @@ def check_swipe_keys(s, ids):
     page.wait_for_timeout(500)
     f.check(w, swipe_count(page) == "1/1", "while typing, the arrow keys are the text box's")
     page.evaluate("document.activeElement.blur()")
+    page.evaluate("""() => { window.__counts = [];
+        new MutationObserver(() => { const t = document.querySelector('article.msg:last-of-type .swipe-count')?.textContent.trim();
+            if (t && window.__counts.at(-1) !== t) window.__counts.push(t); })
+          .observe(document.querySelector('.messages'), {subtree: true, childList: true, characterData: true}); }""")
     page.keyboard.press("Control+ArrowRight")
     f.check(w, wait_count(page, "2/2"), "Ctrl+Right writes a new swipe")
+    counts = page.evaluate("window.__counts")
+    f.check(w, "2/1" in counts and counts.index("2/1") < counts.index("2/2"),
+            f"while it's on its way, it's numbered after the others; it counts once it arrives ({counts})")
     page.keyboard.press("ArrowLeft")
     f.check(w, wait_count(page, "1/2"), "Left shows the swipe before")
     f.check(w, appears(page.locator("article.msg").last.locator(".msg-content.slide-from-left")), "which slides in from the left")
@@ -3066,8 +3107,10 @@ TOUCH_JS = """([dx, dy, end]) => {
   const start = touch(x, y), half = touch(x + dx / 2, y + dy / 2), last = touch(x + dx, y + dy);
   el.dispatchEvent(new TouchEvent('touchstart', {bubbles: true, cancelable: true, touches: [start], changedTouches: [start]}));
   el.dispatchEvent(new TouchEvent('touchmove', {bubbles: true, cancelable: true, touches: [half], changedTouches: [half]}));
-  el.dispatchEvent(new TouchEvent('touchmove', {bubbles: true, cancelable: true, touches: [last], changedTouches: [last]}));
+  const move = new TouchEvent('touchmove', {bubbles: true, cancelable: true, touches: [last], changedTouches: [last]});
+  el.dispatchEvent(move);
   const moved = el.style.transform;
+  window.__heldScroll = move.defaultPrevented && getComputedStyle(document.querySelector('.messages')).overflowY === 'hidden';
   if (end) el.dispatchEvent(new TouchEvent('touchend', {bubbles: true, cancelable: true, touches: [], changedTouches: [last]}));
   return moved;
 }"""
@@ -3082,6 +3125,7 @@ def check_touch_swipe(s, ids):
     swipe = lambda dx, dy=0, end=True: page.evaluate(TOUCH_JS, [dx, dy, end])
     moved = swipe(-50, 0, False)
     f.check(w, moved == "translateX(-50px)", f"the text follows the finger ({moved!r})")
+    f.check(w, page.evaluate("window.__heldScroll"), "and the chat doesn't scroll meanwhile")
     page.evaluate("""() => { const el = [...document.querySelectorAll('article.msg')].pop().querySelector('.msg-content');
         el.dispatchEvent(new TouchEvent('touchcancel', {bubbles: true})); }""")
     page.wait_for_timeout(300)
@@ -3101,6 +3145,8 @@ def check_touch_swipe(s, ids):
     page.wait_for_timeout(500)
     f.check(w, swipe_count(page) == "2/2" and page.locator(".composer button.danger").count() == 0,
             "scrolling up and down isn't swiping")
+    f.check(w, page.evaluate("getComputedStyle(document.querySelector('.messages')).overflowY") == "auto",
+            "and the chat scrolls again once let go")
     f.check(w, page.evaluate("() => { const m = document.querySelector('.messages'); return m.scrollWidth <= m.clientWidth; }"),
             "nothing sticks out sideways")
     s.shot("touch-swipe", whole=False)

@@ -88,7 +88,7 @@ pub const DEFAULT_THEME: Uuid = Uuid::nil();
 pub const LIGHT_THEME: Uuid = Uuid::from_u128(1);
 
 /// The themes that come with shima. They're added once, then changed and
-/// deleted like any other; each can be restored as it came.
+/// deleted like any other; each can be imported again as a new theme.
 pub fn built_in() -> [Theme; 2] {
     [
         Theme { id: DEFAULT_THEME, name: "Dark".into(), colors: Palette::default(), updated_at: 0 },

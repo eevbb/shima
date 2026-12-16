@@ -63,7 +63,7 @@ impl ThemeStore {
             }
         }
         // The built-in themes are added once; after that they're like any
-        // other, and deleting one deletes it (it can be restored).
+        // other. (They can be imported again as new themes.)
         let added = dir.join(".built-in-added");
         if !added.exists() {
             for theme in themes::built_in() {
@@ -77,14 +77,6 @@ impl ThemeStore {
             std::fs::write(&added, b"").with_context(|| format!("writing {}", added.display()))?;
         }
         Ok(Self { dir, themes: RwLock::new(themes) })
-    }
-
-    /// Put a built-in theme back as it came, whether it was changed or
-    /// deleted.
-    pub async fn restore(&self, id: Uuid) -> Result<Theme, ThemeError> {
-        let mut theme = themes::built_in().into_iter().find(|t| t.id == id).ok_or(ThemeError::NotFound)?;
-        theme.updated_at = now_ms();
-        self.save(theme).await
     }
 
     pub async fn list(&self) -> Vec<Theme> {
@@ -147,11 +139,6 @@ mod tests {
             store.delete(*id).await.unwrap();
         }
         assert!(ThemeStore::load(dir.clone()).unwrap().list().await.is_empty());
-        let mut dark = store.restore(built_in[0]).await.unwrap();
-        dark.colors.text = "#000000".into();
-        store.update(dark.id, dark).await.unwrap();
-        assert_eq!(store.restore(built_in[0]).await.unwrap().colors, themes::built_in()[0].colors);
-        store.delete(built_in[0]).await.unwrap();
         assert!(matches!(store.create(Theme::new(" ")).await, Err(ThemeError::Invalid(_))));
         let mut bad = Theme::new("Bad");
         bad.colors.text = "red".into();

@@ -977,6 +977,8 @@ pub struct MenuItem {
     pub label: String,
     pub icon: Ic,
     pub danger: bool,
+    /// Shown, but can't be picked (the note can say why).
+    pub disabled: bool,
     /// A short note at the right, like a count, with an optional icon after
     /// it saying what's counted.
     pub note: Option<(String, Option<Ic>)>,
@@ -989,6 +991,7 @@ impl MenuItem {
             label: label.into(),
             icon,
             danger: false,
+            disabled: false,
             note: None,
             action: Callback::new(move |()| action()),
         }
@@ -996,6 +999,11 @@ impl MenuItem {
 
     pub fn note(mut self, note: impl Into<String>, icon: Option<Ic>) -> Self {
         self.note = Some((note.into(), icon));
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -1138,6 +1146,7 @@ pub fn Menu(
                                         type="button"
                                         role="menuitem"
                                         class:danger=item.danger
+                                        disabled=item.disabled
                                         on:click=move |_| { close(); action.run(()); }
                                     >
                                         <Icon icon=item.icon />

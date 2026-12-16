@@ -16,10 +16,7 @@ use crate::themes::ThemeError;
 use crate::versions::{IfMatch, versioned};
 
 pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/", get(list).post(create))
-        .route("/{id}", get(get_one).put(update).delete(remove))
-        .route("/built-in/{id}", axum::routing::post(restore))
+    Router::new().route("/", get(list).post(create)).route("/{id}", get(get_one).put(update).delete(remove))
 }
 
 impl From<ThemeError> for ApiErr {
@@ -69,18 +66,6 @@ async fn update(
     let theme = state.themes.update(id, theme).await?;
     state.notify(Resource::Themes);
     Ok(versioned(&theme))
-}
-
-/// Put a built-in theme back as it came.
-async fn restore(
-    AuthUser(_): AuthUser,
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-) -> ApiResult<Json<Theme>> {
-    let _edit = state.edits.lock().await;
-    let theme = state.themes.restore(id).await?;
-    state.notify(Resource::Themes);
-    Ok(Json(theme))
 }
 
 async fn remove(
