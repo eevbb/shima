@@ -65,6 +65,9 @@ pub struct GenInfo {
     pub usage: Usage,
     #[serde(default)]
     pub elapsed_ms: u64,
+    /// How long the reasoning took (ms), if there was any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_ms: Option<u64>,
 }
 
 impl GenInfo {
@@ -679,6 +682,9 @@ pub struct Generation {
     /// Everything streamed so far.
     pub text: String,
     pub reasoning: String,
+    /// How long the reasoning took (ms), once the reply's text started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_ms: Option<u64>,
 }
 
 /// How much of a generation a client has shown: the lengths (in bytes) of
@@ -733,6 +739,7 @@ mod tests {
             stopped,
             usage: Usage::default(),
             elapsed_ms: 0,
+            reasoning_ms: None,
         };
         let reason = |r: &str| info(Some(r), false).stop_reason();
         for r in ["stop", "end_turn", "STOP"] {
@@ -761,6 +768,7 @@ mod tests {
             by: None,
             text: "Héllo".into(),
             reasoning: "Hm".into(),
+            reasoning_ms: None,
         };
         let shown = g.shown();
         g.text.push_str(" there");

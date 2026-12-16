@@ -1,18 +1,20 @@
 //! A color picker: a swatch that opens a square for saturation and
 //! brightness, a hue bar, a slider and a box for each channel (RGB or HSV,
-//! out of 255 or of 1), a hex box, and other colors to pick from. It works
-//! with a mouse, a finger or the keys.
+//! and alpha, out of 255 or of 1), a hex box, and other colors to pick
+//! from. It works with a mouse, a finger or the keys.
 
 use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-/// A color as hue, saturation and value (brightness), each from 0 to 1.
+/// A color as hue, saturation and value (brightness), and alpha
+/// (opacity), each from 0 to 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hsv {
     pub h: f64,
     pub s: f64,
     pub v: f64,
+    pub a: f64,
 }
 
 impl Hsv {
@@ -32,7 +34,7 @@ impl Hsv {
         } else {
             ((r - g) / d + 4.0) / 6.0
         };
-        Self { h, s: if max <= f64::EPSILON { 0.0 } else { d / max }, v: max }
+        Self { h, s: if max <= f64::EPSILON { 0.0 } else { d / max }, v: max, a: 1.0 }
     }
 
     /// As red, green and blue, each from 0 to 1.
@@ -54,25 +56,35 @@ impl Hsv {
         [r + m, g + m, b + m]
     }
 
-    /// From `#rrggbb`.
+    /// From `#rrggbb` or `#rrggbbaa`.
     pub fn from_hex(hex: &str) -> Option<Self> {
         let hex = hex.strip_prefix('#')?;
-        if hex.len() != 6 {
+        if hex.len() != 6 && hex.len() != 8 {
             return None;
         }
         let part = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok().map(|n| f64::from(n) / 255.0);
-        Some(Self::from_rgb([part(0)?, part(2)?, part(4)?]))
+        let a = if hex.len() == 8 { part(6)? } else { 1.0 };
+        Some(Self { a, ..Self::from_rgb([part(0)?, part(2)?, part(4)?]) })
     }
 
-    /// As `#rrggbb`.
+    /// As `#rrggbb`, or `#rrggbbaa` if it's see-through.
     pub fn to_hex(self) -> String {
-        let [r, g, b] = self.to_rgb().map(|n| {
+        let byte = |n: f64| {
             // In 0..=255 after clamping, so the cast loses nothing.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let byte = (n * 255.0).round().clamp(0.0, 255.0) as u8;
             byte
-        });
-        format!("#{r:02x}{g:02x}{b:02x}")
+        };
+        let [r, g, b] = self.to_rgb().map(byte);
+        match byte(self.a) {
+            255 => format!("#{r:02x}{g:02x}{b:02x}"),
+            a => format!("#{r:02x}{g:02x}{b:02x}{a:02x}"),
+        }
+    }
+
+    /// It without its opacity.
+    fn opaque(self) -> Self {
+        Self { a: 1.0, ..self }
     }
 
     /// This color with its hue kept from `before` if it has none (a gray),
@@ -85,16 +97,23 @@ impl Hsv {
     }
 }
 
-/// A color as typed: `#abc`, `abc`, `#aabbcc` or `aabbcc`, any case. As
-/// `#rrggbb`.
+/// A color as typed: `#abc`, `#aabbcc`, or either with an alpha digit or
+/// two after (`#abcd`, `#aabbccdd`), with or without the `#`, any case. As
+/// `#rrggbb`, or `#rrggbbaa` if it's see-through.
 pub fn parse_hex(text: &str) -> Option<String> {
     let hex = text.trim().trim_start_matches('#').to_ascii_lowercase();
-    let hex = match hex.len() {
-        3 => hex.chars().flat_map(|c| [c, c]).collect(),
-        6 => hex,
+    let mut hex: String = match hex.len() {
+        3 | 4 => hex.chars().flat_map(|c| [c, c]).collect(),
+        6 | 8 => hex,
         _ => return None,
     };
-    hex.chars().all(|c| c.is_ascii_hexdigit()).then(|| format!("#{hex}"))
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    if hex.len() == 8 && hex.ends_with("ff") {
+        hex.truncate(6);
+    }
+    Some(format!("#{hex}"))
 }
 
 /// Which channels the sliders show.
@@ -112,53 +131,57 @@ enum Scale {
     Unit,
 }
 
-/// A channel: one of the mode's three.
+/// A channel: one of the mode's three, or alpha (index 3).
 #[derive(Debug, Clone, Copy)]
 struct Channel {
     mode: Mode,
     index: usize,
 }
 
+const ALPHA: usize = 3;
+
 impl Channel {
-    fn all(mode: Mode) -> [Channel; 3] {
-        [0, 1, 2].map(|index| Channel { mode, index })
+    fn all(mode: Mode) -> [Channel; 4] {
+        [0, 1, 2, ALPHA].map(|index| Channel { mode, index })
     }
 
     fn letter(self) -> &'static str {
         match self.mode {
-            Mode::Hsv => ["H", "S", "V"][self.index],
-            Mode::Rgb => ["R", "G", "B"][self.index],
+            Mode::Hsv => ["H", "S", "V", "A"][self.index],
+            Mode::Rgb => ["R", "G", "B", "A"][self.index],
         }
     }
 
     fn name(self) -> &'static str {
         match self.mode {
-            Mode::Hsv => ["Hue", "Saturation", "Brightness"][self.index],
-            Mode::Rgb => ["Red", "Green", "Blue"][self.index],
+            Mode::Hsv => ["Hue", "Saturation", "Brightness", "Alpha"][self.index],
+            Mode::Rgb => ["Red", "Green", "Blue", "Alpha"][self.index],
         }
     }
 
     /// Its value in `c`, from 0 to 1.
     fn get(self, c: Hsv) -> f64 {
-        match self.mode {
-            Mode::Hsv => [c.h, c.s, c.v][self.index],
-            Mode::Rgb => c.to_rgb()[self.index],
+        match (self.mode, self.index) {
+            (_, ALPHA) => c.a,
+            (Mode::Hsv, i) => [c.h, c.s, c.v][i],
+            (Mode::Rgb, i) => c.to_rgb()[i],
         }
     }
 
     /// `c` with this channel set to `x` (from 0 to 1).
     fn set(self, c: Hsv, x: f64) -> Hsv {
         let x = x.clamp(0.0, 1.0);
-        match self.mode {
-            Mode::Hsv => {
+        match (self.mode, self.index) {
+            (_, ALPHA) => Hsv { a: x, ..c },
+            (Mode::Hsv, i) => {
                 let mut parts = [c.h, c.s, c.v];
-                parts[self.index] = x;
-                Hsv { h: parts[0], s: parts[1], v: parts[2] }
+                parts[i] = x;
+                Hsv { h: parts[0], s: parts[1], v: parts[2], a: c.a }
             }
-            Mode::Rgb => {
+            (Mode::Rgb, i) => {
                 let mut rgb = c.to_rgb();
-                rgb[self.index] = x;
-                Hsv::from_rgb(rgb).hue_from(c)
+                rgb[i] = x;
+                Hsv { a: c.a, ..Hsv::from_rgb(rgb).hue_from(c) }
             }
         }
     }
@@ -168,13 +191,13 @@ impl Channel {
         match (scale, self.mode) {
             (Scale::Unit, _) => 1.0,
             (Scale::Whole, Mode::Rgb) => 255.0,
-            (Scale::Whole, Mode::Hsv) => [360.0, 100.0, 100.0][self.index],
+            (Scale::Whole, Mode::Hsv) => [360.0, 100.0, 100.0, 100.0][self.index],
         }
     }
 
     fn unit(self, scale: Scale) -> &'static str {
         match (scale, self.mode) {
-            (Scale::Whole, Mode::Hsv) => ["°", "%", "%"][self.index],
+            (Scale::Whole, Mode::Hsv) => ["°", "%", "%", "%"][self.index],
             _ => "",
         }
     }
@@ -201,11 +224,24 @@ impl Channel {
         if self.mode == Mode::Hsv && self.index == 0 {
             return "linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)".into();
         }
-        format!("linear-gradient(to right, {}, {})", self.set(c, 0.0).to_hex(), self.set(c, 1.0).to_hex())
+        // See-through colors over a checkerboard.
+        format!(
+            "linear-gradient(to right, {}, {}), {CHECKERS}",
+            self.set(c, 0.0).to_hex(),
+            self.set(c, 1.0).to_hex()
+        )
     }
 }
 
 const SETUP_KEY: &str = "shima.color-picker";
+
+/// A checkerboard, to show see-through colors over.
+pub const CHECKERS: &str = "repeating-conic-gradient(#c8c8c8 0 25%, #fff 0 50%) 0 0 / 10px 10px";
+
+/// A CSS background of `color` over a checkerboard.
+pub fn over_checkers(color: &str) -> String {
+    format!("linear-gradient({color}, {color}), {CHECKERS}")
+}
 
 /// The mode and scale last chosen.
 fn load_setup() -> (Mode, Scale) {
@@ -258,7 +294,12 @@ pub fn ColorPicker(
     let button = NodeRef::<html::Button>::new();
     // Kept apart from the value: a gray has no hue, but the hue bar keeps
     // its place while the color goes through gray.
-    let hsv = RwSignal::new(Hsv::from_hex(&value.get_untracked()).unwrap_or(Hsv { h: 0.0, s: 0.0, v: 0.0 }));
+    let hsv = RwSignal::new(Hsv::from_hex(&value.get_untracked()).unwrap_or(Hsv {
+        h: 0.0,
+        s: 0.0,
+        v: 0.0,
+        a: 1.0,
+    }));
     Effect::new(move |_| {
         let hex = value.get();
         if hsv.with_untracked(|c| c.to_hex()) != hex
@@ -271,7 +312,12 @@ pub fn ColorPicker(
     let (mode, scale) = (RwSignal::new(mode), RwSignal::new(scale));
     Effect::new(move |_| save_setup(mode.get(), scale.get()));
     let set = move |c: Hsv| {
-        let c = Hsv { h: c.h.clamp(0.0, 1.0), s: c.s.clamp(0.0, 1.0), v: c.v.clamp(0.0, 1.0) };
+        let c = Hsv {
+            h: c.h.clamp(0.0, 1.0),
+            s: c.s.clamp(0.0, 1.0),
+            v: c.v.clamp(0.0, 1.0),
+            a: c.a.clamp(0.0, 1.0),
+        };
         hsv.set(c);
         on_change(c.to_hex());
     };
@@ -356,20 +402,20 @@ pub fn ColorPicker(
             }>
             <button type="button" class="color-swatch" node_ref=button aria-label=label aria-haspopup="dialog"
                 aria-expanded=move || open.get().to_string()
-                style:background=move || value.get()
+                style:background=move || over_checkers(&value.get())
                 on:click=move |_| open.update(|o| *o = !*o)></button>
             {move || open.get().then(|| view! {
                 <div class="color-pop" role="dialog" aria-label=label>
                     <div class="color-square" tabindex="0" role="slider" aria-label="Saturation and brightness"
                         aria-valuetext=move || hsv.with(|c| format!("saturation {:.0}%, brightness {:.0}%", c.s * 100.0, c.v * 100.0))
-                        style:background-color=move || Hsv { s: 1.0, v: 1.0, ..hsv.get() }.to_hex()
+                        style:background-color=move || Hsv { s: 1.0, v: 1.0, ..hsv.get() }.opaque().to_hex()
                         on:pointerdown=move |ev| press(ev, true)
                         on:pointermove=move |ev| follow(ev, true)
                         on:keydown=square_keys>
                         <span class="color-handle"
                             style:left=move || percent(hsv.get().s)
                             style:top=move || percent(1.0 - hsv.get().v)
-                            style:background=move || value.get()></span>
+                            style:background=move || hsv.get().opaque().to_hex()></span>
                     </div>
                     <div class="color-hue" tabindex="0" role="slider" aria-label="Hue"
                         aria-valuemin="0" aria-valuemax="360"
@@ -379,7 +425,7 @@ pub fn ColorPicker(
                         on:keydown=hue_keys>
                         <span class="color-handle"
                             style:left=move || percent(hsv.get().h)
-                            style:background=move || Hsv { s: 1.0, v: 1.0, ..hsv.get() }.to_hex()></span>
+                            style:background=move || Hsv { s: 1.0, v: 1.0, ..hsv.get() }.opaque().to_hex()></span>
                     </div>
                     <div class="color-setup">
                         <div class="segmented" role="group" aria-label="Channels">
@@ -449,7 +495,7 @@ pub fn ColorPicker(
                                     let pick = c.clone();
                                     view! {
                                         <button type="button" class="color-chip" title=c.clone() aria-label=format!("Use {c}")
-                                            style:background=c.clone()
+                                            style:background=over_checkers(&c)
                                             on:click=move |_| on_change(pick.clone())></button>
                                     }
                                 }).collect_view()}
@@ -473,8 +519,11 @@ mod tests {
         }
         let red = Hsv::from_hex("#ff0000").unwrap();
         assert_eq!((red.h, red.s, red.v), (0.0, 1.0, 1.0));
-        assert_eq!(Hsv { h: 1.0 / 3.0, s: 1.0, v: 1.0 }.to_hex(), "#00ff00");
+        assert_eq!(Hsv { h: 1.0 / 3.0, s: 1.0, v: 1.0, a: 1.0 }.to_hex(), "#00ff00");
         assert_eq!(Hsv::from_hex("red"), None);
+        let half = Hsv::from_hex("#ff000080").unwrap();
+        assert!((half.a - 128.0 / 255.0).abs() < 1e-9);
+        assert_eq!(half.to_hex(), "#ff000080");
     }
 
     #[test]
@@ -482,6 +531,8 @@ mod tests {
         assert_eq!(parse_hex("#ABC").as_deref(), Some("#aabbcc"));
         assert_eq!(parse_hex(" 12ab9F ").as_deref(), Some("#12ab9f"));
         assert_eq!(parse_hex("#12ab9"), None);
+        assert_eq!(parse_hex("#abc8").as_deref(), Some("#aabbcc88"));
+        assert_eq!(parse_hex("AABBCCFF").as_deref(), Some("#aabbcc"));
         assert_eq!(parse_hex("red"), None);
     }
 
@@ -493,7 +544,11 @@ mod tests {
         assert_eq!(green.set(c, 1.0).to_hex(), "#3dffd1");
         let hue = Channel { mode: Mode::Hsv, index: 0 };
         assert_eq!(hue.parse("120°", Scale::Whole), Some(1.0 / 3.0));
-        assert_eq!(hue.show(Hsv { h: 0.5, s: 1.0, v: 1.0 }, Scale::Unit), "0.5");
+        assert_eq!(hue.show(Hsv { h: 0.5, s: 1.0, v: 1.0, a: 1.0 }, Scale::Unit), "0.5");
+        let alpha = Channel { mode: Mode::Rgb, index: ALPHA };
+        assert_eq!(alpha.set(c, 0.0).to_hex(), "#3d5bd100");
+        assert_eq!(alpha.show(alpha.set(c, 0.5), Scale::Whole), "128");
+        assert!(green.set(alpha.set(c, 0.0), 1.0).a.abs() < 1e-9);
         assert_eq!(green.parse("300", Scale::Whole), Some(1.0));
         // Through gray and back, the hue stays.
         let gray = Channel { mode: Mode::Hsv, index: 1 }.set(c, 0.0);

@@ -1,355 +1,281 @@
-//! Themes: the one in use is applied to the whole app, and the pages to
-//! make, change and choose them.
-//!
-//! A theme sets the stylesheet's color variables on the page's root. They
-//! are also kept in localStorage, so index.html can set them before
-//! anything is drawn.
+//! Themes: colors, fonts and the background. What every look has (the
+//! list, the editor, applying the one in use) is in `looks.rs`.
 
-use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::hooks::use_params_map;
-use shima_protocol::themes::{self, COLORS, DEFAULT_THEME, Palette, Theme};
+use shima_protocol::settings::UserSettings;
+use shima_protocol::themes::{
+    self, BLUR, COLORS, CORNERS, Color, DEFAULT_THEME, Style, TEXT_SIZES, Theme, Unset,
+};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::api;
-use crate::autosave::{Autosave, AutosaveBar, Spec};
-use crate::color_picker::{ColorPicker, parse_hex};
-use crate::dialog::{Yes, confirm};
-use crate::panel::links;
-use crate::socket::Socket;
-use crate::ui::{Actions, Ic, Icon, Menu, MenuItem, PageHeader};
+use crate::color_picker::{ColorPicker, over_checkers, parse_hex};
+use crate::looks::{Look, NumberSetting, picked_file};
+use crate::ui::{Ic, Icon};
 
-const STORED_KEY: &str = "shima.theme";
+impl Look for Theme {
+    const WHAT: &'static str = "theme";
+    const TITLE: &'static str = "Themes";
+    const PAGE: &'static str = "/themes";
+    const RESOURCE: Resource = Resource::Themes;
+    const DEFAULT: Uuid = DEFAULT_THEME;
+    const KEY: &'static str = "theme";
 
-/// The themes, the one in use, and the one being edited (shown instead).
-#[derive(Clone, Copy)]
-pub struct Themes {
-    /// None until they're loaded.
-    list: Memo<Option<Vec<Theme>>>,
-    /// The chosen theme's id from the settings; none until they're loaded.
-    chosen: Memo<Option<Uuid>>,
-    /// Colors shown while a theme is edited.
-    preview: RwSignal<Option<Palette>>,
-}
-
-impl Themes {
-    pub fn list(self) -> Vec<Theme> {
-        self.list.get().unwrap_or_default()
+    fn id(&self) -> Uuid {
+        self.id
     }
-
-    /// The theme in use, if it (still) exists; without one, the
-    /// stylesheet's own colors are.
-    pub fn in_use(self) -> Option<Theme> {
-        let chosen = self.chosen.get().unwrap_or(DEFAULT_THEME);
-        self.list().into_iter().find(|t| t.id == chosen)
+    fn name(&self) -> &str {
+        &self.name
     }
-
-    fn in_use_id(self) -> Option<Uuid> {
-        self.in_use().map(|t| t.id)
+    fn set_name(&mut self, name: String) {
+        self.name = name;
     }
-
-    fn colors_in_use(self) -> Palette {
-        self.in_use().map(|t| t.colors).unwrap_or_default()
+    fn plain(name: &str) -> Self {
+        Theme::new(name)
     }
-}
-
-/// Use the theme `id` from now on.
-fn use_theme(id: Uuid, error: RwSignal<Option<String>>) {
-    spawn_local(async move {
-        if let Err(e) = api::update_settings(move |s| s.theme_id = (id != DEFAULT_THEME).then_some(id)).await
-        {
-            error.set(Some(e));
+    fn built_in() -> Vec<Self> {
+        themes::built_in().into()
+    }
+    fn looks_like(&self, other: &Self) -> bool {
+        Theme::looks_like(self, other)
+    }
+    fn chosen(settings: &UserSettings) -> Option<Uuid> {
+        settings.theme_id
+    }
+    fn choose(settings: &mut UserSettings, id: Option<Uuid>) {
+        settings.theme_id = id;
+    }
+    fn css(&self) -> String {
+        Theme::css(self)
+    }
+    /// Blurring costs something: panels only do it when there's blur.
+    const CLASSES: &'static [&'static str] = &["blurred"];
+    fn classes(&self) -> Vec<&'static str> {
+        if self.style.blur > 0 { vec!["blurred"] } else { Vec::new() }
+    }
+    /// The browser's own controls (scrollbars, date pickers) to match.
+    fn applied(&self) {
+        if let Ok(Some(meta)) = document().query_selector("meta[name=color-scheme]") {
+            let _ = meta.set_attribute("content", if self.colors.is_light() { "light" } else { "dark" });
         }
-    });
-}
+    }
 
-/// Loads the themes and keeps the one in use applied.
-pub fn provide() {
-    let socket = expect_context::<Socket>();
-    let list = LocalResource::new(move || {
-        socket.version(Resource::Themes);
-        api::list_themes()
-    });
-    let settings = LocalResource::new(move || {
-        socket.version(Resource::Settings);
-        api::settings()
-    });
-    let themes = Themes {
-        list: Memo::new(move |_| list.get().and_then(Result::ok)),
-        chosen: Memo::new(move |_| {
-            settings.get().and_then(Result::ok).map(|s| s.theme_id.unwrap_or(DEFAULT_THEME))
-        }),
-        preview: RwSignal::new(None),
-    };
-    provide_context(themes);
-    Effect::new(move |_| {
-        if let Some(palette) = themes.preview.get() {
-            apply(&palette, false);
-        } else if themes.list.with(Option::is_some) && themes.chosen.with(Option::is_some) {
-            apply(&themes.colors_in_use(), true);
+    /// A few of its colors, side by side.
+    fn preview(&self) -> AnyView {
+        let colors = &self.colors;
+        let style = format!("background: {}; border-color: {}", colors.background, colors.border);
+        let shown = ["--panel", "--text", "--accent", "--quote"].map(|var| colors.start(var));
+        view! {
+            <span class="theme-swatches" style=style aria-hidden="true">
+                {shown.into_iter().map(|c| view! { <span style=format!("background: {}", over_checkers(&c)) /> }).collect_view()}
+            </span>
         }
-    });
-}
-
-/// Set the page's colors; `keep` also keeps them for the next load.
-fn apply(palette: &Palette, keep: bool) {
-    let css = palette.css();
-    let document = document();
-    if let Some(root) = document.document_element() {
-        let _ = root.set_attribute("style", &css);
+        .into_any()
     }
-    if let Ok(Some(meta)) = document.query_selector("meta[name=color-scheme]") {
-        let _ = meta.set_attribute("content", if palette.is_light() { "light" } else { "dark" });
-    }
-    if keep && let Ok(Some(storage)) = window().local_storage() {
-        let _ = storage.set_item(STORED_KEY, &css);
-    }
-}
 
-/// A few of a theme's colors, side by side.
-#[component]
-fn Swatches(colors: Palette) -> impl IntoView {
-    let style = format!("background: {}; border-color: {}", colors.background, colors.border);
-    view! {
-        <span class="theme-swatches" style=style aria-hidden="true">
-            {[&colors.panel, &colors.text, &colors.accent, &colors.quote]
-                .into_iter()
-                .map(|c| view! { <span style=format!("background: {c}") /> })
-                .collect_view()}
-        </span>
-    }
-}
-
-#[component]
-pub fn ThemesPage() -> impl IntoView {
-    let themes = expect_context::<Themes>();
-    let error = RwSignal::new(None::<String>);
-    let links = links();
-    let copy = move |from: Theme, name: String| {
-        spawn_local(async move {
-            let theme = Theme { name, ..from };
-            match api::create_theme(&theme).await {
-                Ok(t) => links.go(&format!("/themes/{}", t.id)),
-                Err(e) => error.set(Some(e)),
-            }
-        });
-    };
-    let create = move |_| {
-        copy(Theme { colors: themes.colors_in_use(), ..Theme::new("") }, "New theme".into());
-    };
-    // Each built-in theme, to import again as a new theme; not while one
-    // just like it (name and colors) is here.
-    let import_items = move || {
-        let list = themes.list();
-        themes::built_in()
-            .into_iter()
-            .map(|original| {
-                let here = list.iter().any(|t| t.name == original.name && t.colors == original.colors);
-                let name = original.name.clone();
-                MenuItem::new(format!("Import {name}"), Ic::Download, move || {
-                    let theme = Theme { colors: original.colors.clone(), ..Theme::new(name.clone()) };
-                    spawn_local(async move {
-                        if let Err(e) = api::create_theme(&theme).await {
-                            error.set(Some(e));
-                        }
-                    });
-                })
-                .disabled(here)
-                .note(if here { "already here" } else { "built in" }, None)
-            })
-            .collect()
-    };
-
-    view! {
-        <div class="stack narrow">
-            <PageHeader>
-                <h1>"Themes"</h1>
-                <Actions slot>
-                    <button on:click=create title="A new theme, starting from the colors in use">"New theme"</button>
-                    <Menu items=import_items title="Built-in themes" />
-                </Actions>
-            </PageHeader>
-            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
-            {move || {
-                if themes.list.with(Option::is_none) {
-                    return view! { <p class="muted">"Loading…"</p> }.into_any();
-                }
-                let list = themes.list();
-                if list.is_empty() {
-                    return view! {
-                        <p class="muted center">"No themes. The built-in ones can be imported from the menu at the top."</p>
-                    }.into_any();
-                }
-                let in_use = themes.in_use_id();
-                view! {
-                    <ul class="list card flush themes">
-                        {list.into_iter().map(|t| {
-                            let id = t.id;
-                            let name = t.name.clone();
-                            let copy_it = {
-                                let t = t.clone();
-                                move |_| copy(t.clone(), format!("{} (copy)", t.name))
-                            };
-                            let delete = move |_| {
-                                confirm("Delete this theme?", Yes::Danger("Delete"), move || {
-                                    spawn_local(async move {
-                                        if let Err(e) = api::delete_theme(id).await {
-                                            error.set(Some(e));
-                                        }
-                                    });
-                                });
-                            };
-                            view! {
-                                <li>
-                                    <div class="list-item" data-theme=name.clone()>
-                                        <a class="grow row theme-name" href=links.to(&format!("/themes/{id}"))>
-                                            <Swatches colors=t.colors.clone() />
-                                            <span class="grow row tight theme-text">
-                                                <strong class="clamp">{t.name.clone()}</strong>
-                                                {(Some(id) == in_use).then(|| view! { <span class="tag">"in use"</span> })}
-                                            </span>
-                                        </a>
-                                        {(Some(id) != in_use).then(|| view! {
-                                            <button class="secondary small" on:click=move |_| use_theme(id, error)>"Use"</button>
-                                        })}
-                                        <button class="icon" title="Copy" on:click=copy_it><Icon icon=Ic::Copy /></button>
-                                        <button class="icon" title="Delete" on:click=delete><Icon icon=Ic::Trash /></button>
-                                    </div>
-                                </li>
-                            }
-                        }).collect_view()}
-                    </ul>
-                }.into_any()
-            }}
-        </div>
-    }
-}
-
-#[component]
-pub fn ThemePage() -> impl IntoView {
-    let params = use_params_map();
-    let id = Memo::new(move |_| params.read().get("id").and_then(|s| Uuid::parse_str(&s).ok()));
-    move || match id.get() {
-        Some(id) => {
-            // Loaded once: the editor keeps its own copy, saved as it changes.
-            let theme = LocalResource::new(move || api::theme(id));
-            view! {
-                <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
-                    {move || theme.get().map(|r| match r {
-                        Ok(t) => view! { <ThemeEditor initial=t.value version=t.version /> }.into_any(),
-                        Err(e) => view! { <p class="error">{e}</p> }.into_any(),
-                    })}
-                </Transition>
-            }
-            .into_any()
-        }
-        None => view! { <p class="muted center">"No such theme."</p> }.into_any(),
-    }
-}
-
-#[component]
-fn ThemeEditor(initial: Theme, version: Option<String>) -> impl IntoView {
-    let themes = expect_context::<Themes>();
-    let links = links();
-    let id = initial.id;
-    let theme = RwSignal::new(initial);
-    let error = RwSignal::new(None::<String>);
-    let auto = Autosave::new(Spec {
-        label: "the theme".into(),
-        resource: Resource::Themes,
-        version,
-        read: Box::new(move || theme.get()),
-        write: Box::new(move |t| {
-            let _ = theme.try_set(t);
-        }),
-        save: Box::new(move |t, version| {
-            async move { api::update_theme(id, &t, version.as_deref()).await }.boxed_local()
-        }),
-        load: Box::new(move || api::theme(id).boxed_local()),
-    });
-    // The app is shown in this theme while it's edited.
-    Effect::new(move |_| themes.preview.set(Some(theme.with(|t| t.colors.clone()))));
-    on_cleanup(move || {
-        let _ = themes.preview.try_set(None);
-    });
-    let edit = move |f: &dyn Fn(&mut Theme)| theme.update(|t| f(t));
-    let in_use = move || themes.in_use_id() == Some(id);
-    let delete = move |_| {
-        confirm("Delete this theme?", Yes::Danger("Delete"), move || {
-            spawn_local(async move {
-                match api::delete_theme(id).await {
-                    Ok(()) => links.back("/themes"),
-                    Err(e) => error.set(Some(e)),
-                }
-            });
-        });
-    };
-
-    view! {
-        <div class="stack narrow">
-            <PageHeader back="/themes">
-                <input
-                    class="grow title-input"
-                    aria-label="Theme name"
-                    prop:value=move || theme.with(|t| t.name.clone())
-                    on:input=move |ev| {
-                        let name = event_target_value(&ev);
-                        edit(&|t| t.name.clone_from(&name));
-                    }
-                />
-                <Actions slot>
-                    <AutosaveBar auto />
-                </Actions>
-            </PageHeader>
-            {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
-            {move || (!in_use()).then(|| view! {
-                <div class="row theme-use">
-                    <p class="muted small grow">"You're seeing this theme while you edit it."</p>
-                    <button class="small" on:click=move |_| use_theme(id, error)>"Use this theme"</button>
-                </div>
-            })}
-
+    fn editor(theme: RwSignal<Self>, error: RwSignal<Option<String>>) -> AnyView {
+        view! {
             <section class="card stack">
                 <h2>"Colors"</h2>
                 <div class="theme-colors">
-                    {COLORS.iter().map(|c| {
-                        let value = move || theme.with(|t| (c.get)(&t.colors).clone());
-                        let set = move |text: &str| {
-                            let Some(color) = parse_hex(text) else { return false };
-                            edit(&|t| (c.get_mut)(&mut t.colors).clone_from(&color));
-                            true
-                        };
-                        // The theme's other colors, to pick from.
-                        let others = Signal::derive(move || theme.with(|t| {
-                            COLORS.iter().filter(|o| o.var != c.var).map(|o| (o.get)(&t.colors).clone()).collect::<Vec<_>>()
-                        }));
-                        view! {
-                            <div class="theme-color">
-                                <ColorPicker value=Signal::derive(value) label=c.label swatches=others
-                                    on_change=move |hex| { set(&hex); } />
-                                <span class="grow option-text">
-                                    <span>{c.label}</span>
-                                    {(!c.hint.is_empty()).then(|| view! { <span class="muted small">{c.hint}</span> })}
-                                </span>
-                                <input class="mono theme-hex" spellcheck="false" aria-label=format!("{} as hex", c.label)
-                                    prop:value=value
-                                    on:change=move |ev| {
-                                        let input = event_target::<web_sys::HtmlInputElement>(&ev);
-                                        if !set(&input.value()) {
-                                            input.set_value(&value());
-                                        }
-                                    } />
-                            </div>
-                        }
-                    }).collect_view()}
+                    {COLORS.iter().map(|c| view! { <ColorRow c theme /> }).collect_view()}
                 </div>
             </section>
+            <StyleCard theme />
+            <BackgroundCard theme error />
+        }
+        .into_any()
+    }
+}
 
-            <div class="row">
-                <button class="danger secondary" on:click=delete>"Delete"</button>
+/// One color: a picker, what it's for, and a box for its hex. An optional
+/// one can be unset, and then says what it follows.
+#[component]
+fn ColorRow(c: &'static Color, theme: RwSignal<Theme>) -> impl IntoView {
+    let own = move || theme.with(|t| (c.get)(&t.colors).cloned());
+    let start = move || theme.with(|t| t.colors.start(c.var));
+    let set = move |color: Option<String>| theme.update(|t| (c.set)(&mut t.colors, color));
+    // What it is when unset.
+    let unset_text = match c.unset {
+        Unset::Never => None,
+        Unset::Like(other) => {
+            Some(format!("as {}", themes::color(other).map_or("", |o| o.label).to_lowercase()))
+        }
+        Unset::Own(says, _) => Some(says.to_owned()),
+    };
+    let optional = unset_text.is_some();
+    // The theme's other colors, to pick from.
+    let others = Signal::derive(move || {
+        theme.with(|t| {
+            COLORS.iter().filter(|o| o.var != c.var).filter_map(|o| t.colors.shown(o.var)).collect::<Vec<_>>()
+        })
+    });
+    view! {
+        <div class="theme-color" class:unset=move || own().is_none()>
+            <ColorPicker value=Signal::derive(start) label=c.label swatches=others
+                on_change=move |hex| set(Some(hex)) />
+            <span class="grow option-text">
+                <span>{c.label}</span>
+                {(!c.hint.is_empty()).then(|| view! { <span class="muted small">{c.hint}</span> })}
+                {move || own().is_none().then(|| unset_text.clone().map(|t| view! {
+                    <span class="muted small">{format!("Unset: {t}")}</span>
+                }))}
+            </span>
+            <input class="mono theme-hex" spellcheck="false" aria-label=format!("{} as hex", c.label)
+                placeholder=if optional { "unset" } else { "" }
+                prop:value=move || own().unwrap_or_default()
+                on:change=move |ev| {
+                    let input = event_target::<web_sys::HtmlInputElement>(&ev);
+                    let text = input.value();
+                    if optional && text.trim().is_empty() {
+                        set(None);
+                    } else if let Some(color) = parse_hex(&text) {
+                        set(Some(color));
+                    } else {
+                        input.set_value(&own().unwrap_or_default());
+                    }
+                } />
+            {optional.then(|| view! {
+                <button class="icon small" title="Unset" aria-label=format!("Unset {}", c.label)
+                    disabled=move || own().is_none()
+                    on:click=move |_| set(None)>
+                    <Icon icon=Ic::Close />
+                </button>
+            })}
+        </div>
+    }
+}
+
+/// Fonts offered by name, as CSS font lists; "" is the system's.
+const FONTS: [(&str, &str); 4] = [
+    ("", "The system's"),
+    ("Georgia, \"Times New Roman\", serif", "Serif"),
+    ("ui-rounded, \"SF Pro Rounded\", Nunito, sans-serif", "Rounded"),
+    ("ui-monospace, \"Cascadia Code\", Consolas, monospace", "Monospace"),
+];
+
+/// Pick a font from [`FONTS`] or name one ("Other").
+#[component]
+fn FontSetting(
+    label: &'static str,
+    #[prop(into)] value: Signal<String>,
+    on_change: impl Fn(String) + Copy + Send + Sync + 'static,
+    /// What the first choice says ("The system's", "As the app's").
+    plain: &'static str,
+) -> impl IntoView {
+    let offered = move |f: &str| FONTS.iter().any(|(css, _)| *css == f);
+    let other = RwSignal::new(!offered(&value.get_untracked()));
+    view! {
+        <div class="look-setting">
+            <span class="grow option-text">{label}</span>
+            <div class="row tight font-setting">
+                <select aria-label=label
+                    on:change=move |ev| {
+                        let picked = event_target_value(&ev);
+                        if picked == "other" {
+                            other.set(true);
+                        } else {
+                            other.set(false);
+                            on_change(picked);
+                        }
+                    }>
+                    {FONTS.iter().map(|(css, name)| {
+                        let css = *css;
+                        let name = if css.is_empty() { plain } else { name };
+                        view! { <option value=css selected=move || !other.get() && value.get() == css>{name}</option> }
+                    }).collect_view()}
+                    <option value="other" selected=move || other.get()>"Other…"</option>
+                </select>
+                {move || other.get().then(|| view! {
+                    <input aria-label=format!("{label}: its name") placeholder="A font's name"
+                        prop:value=move || value.get()
+                        on:change=move |ev| on_change(event_target_value(&ev)) />
+                })}
             </div>
         </div>
+    }
+}
+
+#[component]
+fn StyleCard(theme: RwSignal<Theme>) -> impl IntoView {
+    let get = move |f: fn(&Style) -> u32| Signal::derive(move || theme.with(|t| f(&t.style)));
+    let edit = move |f: &dyn Fn(&mut Style)| theme.update(|t| f(&mut t.style));
+    view! {
+        <section class="card stack">
+            <h2>"Style"</h2>
+            <FontSetting label="Font" plain="The system's"
+                value=Signal::derive(move || theme.with(|t| t.style.font.clone()))
+                on_change=move |f| edit(&|s| s.font.clone_from(&f)) />
+            <FontSetting label="Message font" plain="As the rest"
+                value=Signal::derive(move || theme.with(|t| t.style.chat_font.clone()))
+                on_change=move |f| edit(&|s| s.chat_font.clone_from(&f)) />
+            <p class="muted small">"Fonts are named as your device knows them: one that isn't installed falls back to the system's."</p>
+            <NumberSetting label="Message text size" value=get(|s| s.text_size) unit="px"
+                min=TEXT_SIZES.0 max=TEXT_SIZES.1
+                on_change=move |n| edit(&|s| s.text_size = n) />
+            <NumberSetting label="Corners" hint="How round" value=get(|s| s.corners) unit="px"
+                min=CORNERS.0 max=CORNERS.1
+                on_change=move |n| edit(&|s| s.corners = n) />
+            <NumberSetting label="Blur behind panels" hint="Seen through panels whose color is see-through (its A below 255)"
+                value=get(|s| s.blur) unit="px" min=BLUR.0 max=BLUR.1
+                on_change=move |n| edit(&|s| s.blur = n) />
+        </section>
+    }
+}
+
+#[component]
+fn BackgroundCard(theme: RwSignal<Theme>, error: RwSignal<Option<String>>) -> impl IntoView {
+    let get = move |f: fn(&Style) -> u32| Signal::derive(move || theme.with(|t| f(&t.style)));
+    let edit = move |f: &dyn Fn(&mut Style)| theme.update(|t| f(&mut t.style));
+    let id = theme.with_untracked(|t| t.id);
+    let busy = RwSignal::new(false);
+    // The server sets the picture; the theme comes back with its new
+    // version (and the editor takes it as a change made elsewhere).
+    let done = move |result: Result<Theme, String>| {
+        busy.set(false);
+        match result {
+            Ok(saved) => theme.update(|t| t.background = saved.background),
+            Err(e) => error.set(Some(e)),
+        }
+    };
+    let upload = move |ev: leptos::ev::Event| {
+        let Some(file) = picked_file(&ev) else { return };
+        busy.set(true);
+        spawn_local(async move { done(api::set_theme_background(id, &file).await) });
+    };
+    let remove = move |_| {
+        busy.set(true);
+        spawn_local(async move { done(api::delete_theme_background(id).await) });
+    };
+    let url = move || theme.with(Theme::background_url);
+    view! {
+        <section class="card stack">
+            <h2>"Background"</h2>
+            <div class="row theme-picture">
+                {move || match url() {
+                    Some(url) => view! { <img class="theme-picture-preview" src=url alt="The background picture" /> }.into_any(),
+                    None => view! { <span class="theme-picture-preview muted small">"No picture"</span> }.into_any(),
+                }}
+                <div class="stack tight grow">
+                    <label class="button secondary small" class:disabled=busy>
+                        {move || if url().is_some() { "Change the picture" } else { "Add a picture" }}
+                        <input type="file" accept="image/*" hidden on:change=upload disabled=busy />
+                    </label>
+                    {move || url().is_some().then(|| view! {
+                        <button class="secondary small" disabled=busy on:click=remove>"Remove it"</button>
+                    })}
+                </div>
+            </div>
+            {move || url().is_some().then(|| view! {
+                <NumberSetting label="Picture's opacity" hint="Over the background color"
+                    value=get(|s| s.background_opacity) unit="%" min=0 max=100
+                    on_change=move |n| edit(&|s| s.background_opacity = n) />
+            })}
+            <NumberSetting label="The character's picture" hint="Behind the chat, over the background; 0 hides it"
+                value=get(|s| s.character_picture) unit="%" min=0 max=100
+                on_change=move |n| edit(&|s| s.character_picture = n) />
+        </section>
     }
 }

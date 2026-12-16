@@ -15,7 +15,9 @@ mod dialog;
 mod highlight;
 mod history;
 mod inspector;
+mod layout;
 mod logos;
+mod looks;
 mod lorebooks;
 mod markdown;
 mod nav;
@@ -37,6 +39,8 @@ use leptos_router::components::{ParentRoute, Route, Router, Routes};
 use leptos_router::{MatchNestedRoutes, path};
 use shima_protocol::UserInfo;
 use shima_protocol::auth::Credentials;
+use shima_protocol::layouts::Layout;
+use shima_protocol::themes::Theme;
 
 use crate::socket::Socket;
 
@@ -181,7 +185,8 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
     provide_context(user);
     provide_context(OpenChatCharacter(RwSignal::new(None)));
     recent::provide();
-    theme::provide();
+    looks::provide::<Theme>();
+    looks::provide::<Layout>();
     provide_context(Logout(Callback::new(move |()| {
         socket.close();
         spawn_local(async move {
@@ -229,8 +234,10 @@ fn PageRoutes() -> impl MatchNestedRoutes + Clone {
         <Route path=path!("/lorebooks/:id") view=lorebooks::LorebookPage />
         <Route path=path!("/regexes") view=regexes::RegexesPage />
         <Route path=path!("/regexes/:id") view=regexes::RegexPage />
-        <Route path=path!("/themes") view=theme::ThemesPage />
-        <Route path=path!("/themes/:id") view=theme::ThemePage />
+        <Route path=path!("/themes") view={looks::looks_page::<Theme>} />
+        <Route path=path!("/themes/:id") view={looks::look_page::<Theme>} />
+        <Route path=path!("/layouts") view={looks::looks_page::<Layout>} />
+        <Route path=path!("/layouts/:id") view={looks::look_page::<Layout>} />
         <Route path=path!("/settings") view=settings::SettingsPage />
         <Route path=path!("/personas") view=settings::PersonasPage />
         <Route path=path!("/connections") view=connections::ConnectionsPage />

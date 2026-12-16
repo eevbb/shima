@@ -81,6 +81,9 @@ struct Ctx {
     /// The message whose shown swipe was just changed, and whether forward:
     /// it slides in from that side.
     swipe_motion: StoredValue<Option<(Uuid, bool)>>,
+    /// The reasoning opened, by message and swipe: a reply's stays open
+    /// when the streamed reply becomes the saved one.
+    reasoning_open: StoredValue<HashSet<(Uuid, usize)>>,
 }
 
 impl Ctx {
@@ -333,6 +336,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         now: generation_clock(view),
         regexes,
         swipe_motion: StoredValue::new(None),
+        reasoning_open: StoredValue::new(HashSet::new()),
     };
     swipe_keys(&ctx);
     let chat_lorebooks = Signal::derive(move || {
@@ -494,6 +498,11 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     };
     view! {
         <div class="chat-split">
+        // The character's picture behind the chat, as the theme has it
+        // (--character-picture is its opacity; 0 hides it).
+        {move || avatar.get().map(|url| view! {
+            <div class="chat-backdrop" aria-hidden="true" style=format!("background-image: url(\"{url}\")")></div>
+        })}
         <div class="chat">
             <header class="chat-head">
                 {move || view! { <Avatar name=ctx.character_name() url=avatar.get() /> }}
@@ -921,15 +930,43 @@ fn markdown(text: &str) -> impl IntoView + use<> {
     view! { <div class="text" inner_html=to_html(text)></div> }
 }
 
-fn reasoning_block(reasoning: &str, open: bool) -> impl IntoView + use<> {
-    (!reasoning.trim().is_empty()).then(move || {
-        view! {
-            <details class="reasoning" open=open>
-                <summary>"Reasoning"</summary>
-                {markdown(reasoning)}
-            </details>
-        }
-    })
+/// A reply's reasoning, folded away until it's opened. Whether it's open
+/// is kept by `key` (message and swipe), so it stays as it was when the
+/// streamed reply becomes the saved one.
+#[component]
+fn Reasoning(
+    ctx: Ctx,
+    key: (Uuid, usize),
+    #[prop(into)] text: Signal<String>,
+    /// How long it took (ms), once that's known.
+    #[prop(into)]
+    took: Signal<Option<u64>>,
+) -> impl IntoView {
+    let open = ctx.reasoning_open.with_value(|o| o.contains(&key));
+    let title = move || match took.get() {
+        // As the message's own time is shown (`MessageStats`).
+        #[allow(clippy::cast_precision_loss)]
+        Some(ms) => format!("Reasoned for {:.1}s", ms as f64 / 1000.0),
+        None => "Reasoning".into(),
+    };
+    let toggled = move |ev: leptos::ev::Event| {
+        let open = event_target::<web_sys::HtmlDetailsElement>(&ev).open();
+        ctx.reasoning_open.update_value(|o| {
+            if open {
+                o.insert(key);
+            } else {
+                o.remove(&key);
+            }
+        });
+    };
+    // Always there, hidden while there's none: what's shown after it in the
+    // message is placed by it.
+    view! {
+        <details class="reasoning" open=open on:toggle=toggled hidden=move || text.with(|t| t.trim().is_empty())>
+            <summary>{title}</summary>
+            {move || text.with(|t| (!t.trim().is_empty()).then(|| markdown(t)))}
+        </details>
+    }
 }
 
 #[component]
@@ -942,7 +979,6 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) ->
     let reasoning = Memo::new(move |_| {
         view.generation.with(|g| g.as_ref().map(|g| g.reasoning.clone()).unwrap_or_default())
     });
-    let writing = Memo::new(move |_| text.with(String::is_empty));
     view! {
         <article class="msg char streaming">
             <div class="msg-side">
@@ -961,12 +997,16 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) ->
             </div>
             <div class="body">
                 <header><span class="name">{name}</span></header>
-                {move || reasoning_block(&reasoning.get(), writing.get())}
-                {move || if writing.get() {
+                // A new message takes the generation's id.
+                <Reasoning ctx key=(view.generation.with_untracked(|g| g.as_ref().map(|g| g.id)).unwrap_or_default(), 0)
+                    text=reasoning took=Signal::derive(move || view.generation.with(|g| g.as_ref().and_then(|g| g.reasoning_ms))) />
+                // Reads only `text`: also reading a memo made from it would
+                // be a diamond, which can miss its changes.
+                {move || text.with(|t| if t.is_empty() {
                     view! { <p class="muted typing">"…"</p> }.into_any()
                 } else {
-                    text.with(|t| markdown(&ctx.shown(t, true, || 0))).into_any()
-                }}
+                    markdown(&ctx.shown(t, true, || 0)).into_any()
+                })}
             </div>
         </article>
     }
@@ -1004,6 +1044,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let base_text = swipe.text.clone();
     let live_base = swipe.text.clone();
     let depth = ctx.depth_of(id);
+    let took = swipe.gen_info.as_ref().and_then(|g| g.reasoning_ms);
     // What's shown changes as a whole (so it can slide in) only when this
     // does; the text within updates in place.
     let mode = Memo::new(move |_| match live() {
@@ -1023,13 +1064,14 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let body = move || match mode.get() {
         Shown::NewSwipe => view! {
             <div class="msg-content slide-from-right">
-                {move || live().map(|g| {
-                    let text = if g.text.is_empty() {
-                        view! { <p class="muted typing">"…"</p> }.into_any()
-                    } else {
-                        markdown(&ctx.shown(&g.text, true, || 0)).into_any()
-                    };
-                    view! { {reasoning_block(&g.reasoning, g.text.is_empty())} {text} }
+                // The new swipe goes after the others.
+                <Reasoning ctx key=(id, count)
+                    text=Signal::derive(move || live().map(|g| g.reasoning).unwrap_or_default())
+                    took=Signal::derive(move || live().and_then(|g| g.reasoning_ms)) />
+                {move || live().map(|g| if g.text.is_empty() {
+                    view! { <p class="muted typing">"…"</p> }.into_any()
+                } else {
+                    markdown(&ctx.shown(&g.text, true, || 0)).into_any()
                 })}
             </div>
         }
@@ -1048,7 +1090,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             let text = ctx.shown(&swipe.text, is_character, move || depth.get());
             view! {
                 <div class=format!("msg-content {}", arrived.unwrap_or_default())>
-                    {reasoning_block(&swipe.reasoning, false)}
+                    <Reasoning ctx key=(id, active) text=swipe.reasoning.clone() took=took />
                     {markdown(&text)}
                 </div>
             }

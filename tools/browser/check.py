@@ -1857,11 +1857,11 @@ def check_sidebar(s, ids):
     s.goto("/")
     side = page.locator("nav.sidebar")
     labels = [a.get_attribute("title") for a in side.locator("a[title]").all()]
-    f.check(w, labels == ["Chats", "Characters", "Personas", "Lorebooks", "Connections", "Presets", "Regexes", "Themes", "Settings"],
+    f.check(w, labels == ["Chats", "Characters", "Personas", "Lorebooks", "Connections", "Presets", "Regexes", "Themes", "Layouts", "Settings"],
             f"every section is listed, in order ({labels})")
     marked = lambda: side.locator("a[aria-current=page]").get_attribute("title")
     paths = {"Characters": "/characters", "Personas": "/personas", "Lorebooks": "/lorebooks",
-             "Connections": "/connections", "Presets": "/presets", "Regexes": "/regexes", "Themes": "/themes", "Settings": "/settings",
+             "Connections": "/connections", "Presets": "/presets", "Regexes": "/regexes", "Themes": "/themes", "Layouts": "/layouts", "Settings": "/settings",
              "Chats": "/"}
     for label, path in paths.items():
         pick_section(page, label)
@@ -2850,7 +2850,7 @@ def check_themes(s, ids):
     built_in = {"Dark": "00000000-0000-0000-0000-000000000000", "Light": "00000000-0000-0000-0000-000000000001"}
     try:
         s.goto("/themes")
-        row = lambda name: page.locator(f".themes .list-item[data-theme='{name}']")
+        row = lambda name: page.locator(f".looks .list-item[data-look='{name}']")
         f.check(w, row("Dark").count() == 1 and row("Light").count() == 1, "Dark and Light come with shima")
         f.check(w, row("Dark").locator(".tag", has_text="in use").count() == 1, "Dark is in use to begin with")
         row("Light").locator("button", has_text="Use").click()
@@ -2875,7 +2875,7 @@ def check_themes(s, ids):
         f.check(w, item("Light").is_disabled() and "already here" in item("Light").inner_text(),
                 "a built-in theme that's here as it came can't be imported again")
         page.keyboard.press("Escape")
-        row("Light").locator("a.theme-name").click()
+        row("Light").locator("a.look-name").click()
         page.wait_for_url(f"**/themes/{built_in['Light']}", timeout=5000)
         hex_of = lambda label: page.locator(f".theme-hex[aria-label='{label} as hex']")
         hex_of("Accent").fill("#00aa00")
@@ -2886,11 +2886,11 @@ def check_themes(s, ids):
         menu()
         f.check(w, item("Light").is_enabled(), "changed, it can be imported again")
         item("Light").click()
-        f.check(w, appears(page.locator(".themes .list-item[data-theme='Light']").nth(1)), "as a new theme beside it")
+        f.check(w, appears(page.locator(".looks .list-item[data-look='Light']").nth(1)), "as a new theme beside it")
         f.check(w, root_var(page, "--accent") == "#00aa00", "the changed one stays in use")
         row("Dark").locator("button[title=Delete]").click()
         answer(page)
-        page.wait_for_selector(".themes .list-item[data-theme='Dark']", state="detached", timeout=5000)
+        page.wait_for_selector(".looks .list-item[data-look='Dark']", state="detached", timeout=5000)
         menu()
         item("Dark").click()
         f.check(w, appears(row("Dark")), "a deleted one can be imported again")
@@ -2908,7 +2908,9 @@ def check_themes(s, ids):
         page.locator(".theme-color").first.wait_for()
         f.check(w, page.locator("h2", has_text="Colors").count() == 1, "it says Colors")
         f.check(w, hex_of("Accent").input_value() == "#3d5bd1", f"a new theme starts from the one in use ({hex_of('Accent').input_value()})")
-        f.check(w, page.locator(".theme-color").count() == 12, "every color can be changed")
+        f.check(w, page.locator(".theme-color").count() == 19, "every color can be changed")
+        f.check(w, page.get_by_text("Behind everything").count() == 0 and page.get_by_text("Lines around and between elements").count() == 1,
+                "colors are explained only where they need it")
         hex_of("Accent").fill("#F00")
         hex_of("Accent").press("Enter")
         f.check(w, wait_var(page, "--accent", "#ff0000"), "a typed color is shown at once, everywhere")
@@ -2962,6 +2964,13 @@ def check_themes(s, ids):
         pop.locator("input[aria-label=Hex]").fill("0f0")
         pop.locator("input[aria-label=Hex]").press("Enter")
         f.check(w, wait_var(page, "--accent", "#00ff00") and num("Green").input_value() == "1", "a hex color can be typed")
+        num("Alpha").fill("0.5")
+        num("Alpha").press("Enter")
+        f.check(w, wait_var(page, "--accent", "#00ff0080") and hex_of("Accent").input_value() == "#00ff0080",
+                "it has alpha, kept as #rrggbbaa")
+        pop.locator("input[aria-label=Hex]").fill("00ff00ff")
+        pop.locator("input[aria-label=Hex]").press("Enter")
+        f.check(w, wait_var(page, "--accent", "#00ff00"), "opaque, it's #rrggbb again")
         s.shot("color-picker", whole=False)
         pop.locator(".color-chip[title='#1c1d22']").click()
         f.check(w, wait_var(page, "--accent", "#1c1d22"), "another of the theme's colors can be picked")
@@ -2972,16 +2981,72 @@ def check_themes(s, ids):
         page.mouse.click(5, 5)
         f.check(w, pop.count() == 0, "and so does a click elsewhere")
 
+        # Optional colors: unset, they follow another.
+        muted = page.locator(".theme-color", has=page.locator(".theme-hex[aria-label='Muted text as hex']"))
+        hex_of("Muted text").fill("")
+        hex_of("Muted text").press("Enter")
+        f.check(w, wait_var(page, "--muted", root_var(page, "--text")), "an optional color left empty follows another")
+        f.check(w, "Unset: as text" in muted.inner_text() and muted.evaluate("e => e.classList.contains('unset')"),
+                "and says which")
+        hex_of("Bold").fill("#c00")
+        hex_of("Bold").press("Enter")
+        f.check(w, wait_var(page, "--bold", "#cc0000"), "bold text can have a color of its own")
+        page.locator("button[aria-label='Unset Bold']").click()
+        f.check(w, wait_var(page, "--bold", ""), "and lose it again")
+
+        # The rest of the look: fonts and sizes, and the background.
+        page.locator("select[aria-label=Font]").select_option(label="Serif")
+        f.check(w, page.wait_for_function("getComputedStyle(document.body).fontFamily.startsWith('Georgia')", timeout=3000) is not None,
+                "a font can be picked")
+        page.locator("select[aria-label='Message font']").select_option(label="Other…")
+        page.locator("input[aria-label='Message font: its name']").fill("Courier New")
+        page.locator("input[aria-label='Message font: its name']").press("Enter")
+        f.check(w, page.wait_for_function(
+            "getComputedStyle(document.querySelector('.theme-color')).getPropertyValue('--chat-font').trim().startsWith('Courier New')",
+            timeout=3000) is not None, "or named")
+        num_of = lambda label: page.locator(f'.look-number input[aria-label="{label} as a number"]')
+        num_of("Message text size").fill("20")
+        num_of("Message text size").press("Enter")
+        f.check(w, wait_var(page, "--chat-size", "20px"), "the message text size can be set")
+        num_of("Blur behind panels").fill("12")
+        num_of("Blur behind panels").press("Enter")
+        f.check(w, page.wait_for_function("document.documentElement.classList.contains('blurred')", timeout=3000) is not None,
+                "with blur, panels blur what's behind them")
+        page.locator(".theme-picture input[type=file]").set_input_files(
+            files=[{"name": "sky.png", "mimeType": "image/png", "buffer": png(64, 40, (40, 90, 160))}])
+        f.check(w, appears(page.locator("img.theme-picture-preview")), "a background picture can be added")
+        f.check(w, "url(" in root_var(page, "--bg-image"), "and is shown")
+        num_of("Picture's opacity").fill("60")
+        num_of("Picture's opacity").press("Enter")
+        f.check(w, wait_var(page, "--bg-image-opacity", "0.6"), "at the opacity chosen")
+        num_of("The character's picture").fill("40")
+        num_of("The character's picture").press("Enter")
+        f.check(w, wait_var(page, "--character-picture", "0.4"), "the character's picture can be shown behind the chat")
+
         page.locator(".title-input").fill("Mine")
         wait_saved(page)
         mine = page.url.rsplit("/", 1)[1]
         saved = api.get(f"/api/themes/{mine}").json()
         f.check(w, saved["name"] == "Mine" and saved["colors"]["accent"] == "#1c1d22", "the theme is saved as it's edited")
-        f.check(w, page.locator(".theme-use").count() == 1, "it says it's only shown while edited")
+        f.check(w, saved["colors"]["muted"] is None and saved["style"]["text_size"] == 20 and saved["background"] > 0,
+                f"unset colors, the style and the picture too ({saved['colors']['muted']}, {saved['style']}, {saved['background']})")
+        f.check(w, page.locator(".look-use").count() == 1, "it says it's only shown while edited")
         s.shot("theme-editor")
-        page.locator(".theme-use button", has_text="Use this theme").click()
-        page.wait_for_selector(".theme-use", state="detached", timeout=5000)
+        page.locator(".look-use button", has_text="Use this theme").click()
+        page.wait_for_selector(".look-use", state="detached", timeout=5000)
         f.check(w, True, "it can be used from its page")
+        s.goto(f"/chat/{ids['chat']}")
+        backdrop = page.locator(".chat-backdrop")
+        f.check(w, appears(backdrop) and backdrop.evaluate("e => getComputedStyle(e).opacity") == "0.4",
+                "the chat has the character's picture behind it")
+        s.shot("chat-backdrop", whole=False)
+        s.goto("/themes")
+        row("Mine").locator("button[title=Copy]").click()
+        page.wait_for_url("**/themes/*", timeout=5000)
+        f.check(w, appears(page.locator("img.theme-picture-preview")), "a copy has the picture too")
+        page.locator(".theme-picture button", has_text="Remove it").click()
+        f.check(w, appears(page.get_by_text("No picture")), "a picture can be removed")
+        f.check(w, api.get(f"/api/themes/{mine}/background").ok, "from the copy only")
 
         # Editing another shows it only while it's open.
         s.goto("/themes")
@@ -2992,8 +3057,10 @@ def check_themes(s, ids):
                 "a copy opens to be edited, shown while it is")
         page.locator(".page-head a[title=Back]").click()
         f.check(w, wait_var(page, "--accent", "#1c1d22"), "leaving it goes back to the theme in use")
-        row("Dark (copy)").locator("button[title=Delete]").click()
-        answer(page)
+        for copy in ("Dark (copy)", "Mine (copy)"):
+            row(copy).locator("button[title=Delete]").click()
+            answer(page)
+            page.wait_for_selector(f".looks .list-item[data-look='{copy}']", state="detached", timeout=5000)
         row("Mine").locator("button[title=Delete]").click()
         answer(page)
         f.check(w, wait_var(page, "--bg", "#15161a"), "deleting the theme in use goes back to Dark")
@@ -3007,6 +3074,85 @@ def check_themes(s, ids):
                 kept.add(t["name"])
             else:
                 api.delete(f"/api/themes/{t['id']}")
+
+
+def check_layouts(s, ids):
+    print(f"- {s.name} layouts")
+    page, f, w = s.page, s.failures, s.where("layouts")
+    api = s.context.request
+    try:
+        s.goto("/layouts")
+        row = lambda name: page.locator(f".looks .list-item[data-look='{name}']")
+        f.check(w, row("Rows").locator(".tag", has_text="in use").count() == 1 and row("Bubbles").count() == 1,
+                "Rows and Bubbles come with shima, Rows in use")
+        row("Bubbles").locator("button", has_text="Use").click()
+        f.check(w, page.wait_for_function(
+            "['bubbles', 'user-right'].every(c => document.documentElement.classList.contains(c))", timeout=3000) is not None,
+            "Use applies a layout")
+        f.check(w, wait_var(page, "--chat-avatar", "48px") and wait_var(page, "--avatar-ratio", "1"), "with its pictures")
+        new_reply(s, ids)
+        user = page.locator("article.msg.user").first
+        body = user.locator(".body")
+        f.check(w, user.evaluate("e => getComputedStyle(e).flexDirection") == "row-reverse", "your messages are on the right")
+        f.check(w, body.evaluate("e => getComputedStyle(e).borderTopStyle") == "solid", "in bubbles")
+        avatar = page.locator("article.msg .avatar").first.bounding_box()
+        f.check(w, round(avatar["width"]) == 48 and round(avatar["height"]) == 48, f"with square pictures ({avatar})")
+        s.shot("chat-bubbles", whole=False)
+
+        # A copy, changed: shown while it's edited.
+        s.goto("/layouts")
+        row("Bubbles").locator("button[title=Copy]").click()
+        page.wait_for_url("**/layouts/*", timeout=5000)
+        page.locator("label.look-setting", has_text="Bubbles").locator("input[type=checkbox]").uncheck()
+        f.check(w, page.wait_for_function("!document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,
+                "a layout is shown while it's edited")
+        page.locator("label.look-setting", has_text="Full-width chat").locator("input[type=checkbox]").check()
+        f.check(w, wait_var(page, "--chat-width", "none"), "the chat can be as wide as there's room")
+        page.locator(".segmented button", has_text="Portrait").click()
+        page.locator(".look-number input[aria-label='Size as a number']").fill("64")
+        page.locator(".look-number input[aria-label='Size as a number']").press("Enter")
+        f.check(w, wait_var(page, "--chat-avatar", "64px") and wait_var(page, "--avatar-ratio", "2 / 3"), "and the pictures changed")
+        wait_saved(page)
+        mine = page.url.rsplit("/", 1)[1]
+        saved = api.get(f"/api/layouts/{mine}").json()
+        f.check(w, not saved["bubbles"] and saved["chat_width"] is None and saved["avatar_size"] == 64,
+                f"it's saved as it's edited ({saved})")
+        s.shot("layout-editor")
+        page.locator(".page-head a[title=Back]").click()
+        f.check(w, page.wait_for_function("document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,
+                "leaving it goes back to the one in use")
+        s.no_errors("layouts")
+    finally:
+        settings = api.get("/api/settings").json()
+        api.put("/api/settings", data={**settings, "layout_id": None})
+        for l in api.get("/api/layouts").json():
+            if l["name"] not in ("Rows", "Bubbles"):
+                api.delete(f"/api/layouts/{l['id']}")
+
+
+def check_reasoning(s, ids):
+    print(f"- {s.name} reasoning")
+    page, f, w = s.page, s.failures, s.where("reasoning")
+    chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()["id"]
+    s.goto(f"/chat/{chat}")
+    page.locator(".composer textarea").fill("Which road? think it over")
+    page.locator(".composer button[type=submit]").click()
+    block = page.locator(".msg.streaming details.reasoning")
+    f.check(w, appears(block), "a reply's reasoning shows as it's written")
+    f.check(w, not block.evaluate("e => e.open"), "folded: it doesn't open on its own")
+    block.locator("summary").click()
+    page.wait_for_function("document.querySelector('.msg.streaming .body > .text')", timeout=10_000)
+    title = block.locator("summary").inner_text()
+    f.check(w, title.startswith("Reasoned for "), f"once the reply starts, it says how long it took ({title!r})")
+    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
+    saved = page.locator("article.msg").last.locator("details.reasoning")
+    f.check(w, saved.evaluate("e => e.open"), "opened, it stays open when the reply is done")
+    f.check(w, saved.locator("summary").inner_text() == title, "and keeps its time")
+    s.goto(f"/chat/{chat}")
+    saved = page.locator("article.msg").last.locator("details.reasoning")
+    f.check(w, not saved.evaluate("e => e.open") and saved.locator("summary").inner_text().startswith("Reasoned for "),
+            "a saved reply's reasoning starts folded, with its time")
+    s.no_errors("reasoning")
 
 
 def rgb(hex):
@@ -3159,7 +3305,7 @@ CHECKS = [
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info,
-    check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew,
+    check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_layouts, check_reasoning,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

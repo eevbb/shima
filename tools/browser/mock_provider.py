@@ -1,6 +1,7 @@
 """A fake OpenAI-compatible provider for tests.
 
-Streams a fixed markdown reply word by word. Usage:
+Streams a fixed markdown reply word by word; asked to "think it over", it
+reasons first. Usage:
     python mock_provider.py PORT [DELAY_SECONDS]
 """
 import json
@@ -15,6 +16,7 @@ REPLY = (
     "2. The ~~old~~ river road, long and <mark>safe</mark>.\n\n"
     '"Which one?" she asks, tapping the map. ' + "She waits. " * 40
 )
+THOUGHTS = "Two roads. The pass is quicker, but it's cold up there and night is coming. " * 3
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -56,6 +58,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
         try:
+            if b"think it over" in LAST[0]:
+                for word in THOUGHTS.split(" "):
+                    chunk = {"choices": [{"delta": {"reasoning_content": word + " "}}]}
+                    self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                    self.wfile.flush()
+                    time.sleep(DELAY)
             for word in REPLY.split(" "):
                 chunk = {"choices": [{"delta": {"content": word + " "}}]}
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())

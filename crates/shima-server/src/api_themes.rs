@@ -1,8 +1,10 @@
-//! `/api/themes`: the app's colors.
+//! `/api/themes`: the routes every library has, and a theme's background
+//! picture.
 
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::response::Response;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use shima_protocol::themes::Theme;
@@ -10,70 +12,77 @@ use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
+use crate::characters::image_type;
 use crate::error::{ApiErr, ApiResult};
+use crate::library::LibraryError;
 use crate::state::AppState;
-use crate::themes::ThemeError;
-use crate::versions::{IfMatch, versioned};
+use crate::storage;
+use crate::users::now_ms;
+
+const MAX_BACKGROUND_BYTES: usize = 32 * 1024 * 1024;
+const BACKGROUND: &str = "background";
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/", get(list).post(create)).route("/{id}", get(get_one).put(update).delete(remove))
+    crate::api_library::routes::<Theme>().route(
+        "/{id}/background",
+        get(background)
+            .put(set_background)
+            .delete(delete_background)
+            .layer(DefaultBodyLimit::max(MAX_BACKGROUND_BYTES)),
+    )
 }
 
-impl From<ThemeError> for ApiErr {
-    fn from(err: ThemeError) -> Self {
-        match err {
-            ThemeError::Invalid(message) => ApiErr::bad_request(message),
-            ThemeError::NotFound => ApiErr::new(StatusCode::NOT_FOUND, "no such theme"),
-            ThemeError::Io(e) => e.into(),
-        }
-    }
-}
-
-async fn list(AuthUser(_): AuthUser, State(state): State<AppState>) -> Json<Vec<Theme>> {
-    Json(state.themes.list().await)
-}
-
-async fn get_one(
+/// Cached for good: the URL carries the picture's version (`?v=`).
+async fn background(
     AuthUser(_): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Response> {
-    Ok(versioned(&*state.themes.get(id).await.ok_or(ThemeError::NotFound)?))
+    let none = || ApiErr::new(StatusCode::NOT_FOUND, "no picture");
+    if state.themes.get(id).await.is_none_or(|t| t.background == 0) {
+        return Err(none());
+    }
+    let bytes = tokio::fs::read(state.themes.file(id, BACKGROUND)).await.map_err(|_| none())?;
+    let mime = image_type(&bytes).map_or("application/octet-stream", |(mime, _)| mime);
+    Ok((
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
+            (header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=31536000, immutable")),
+            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
-async fn create(
+async fn set_background(
     AuthUser(_): AuthUser,
     State(state): State<AppState>,
-    Json(theme): Json<Theme>,
+    Path(id): Path<Uuid>,
+    body: Bytes,
 ) -> ApiResult<Json<Theme>> {
-    let theme = state.themes.create(theme).await?;
+    if image_type(&body).is_none() {
+        return Err(ApiErr::bad_request("That isn't a PNG, JPEG, WebP, GIF or AVIF image."));
+    }
+    let _edit = state.edits.lock().await;
+    if state.themes.get(id).await.is_none() {
+        return Err(LibraryError::NotFound("theme").into());
+    }
+    storage::write_atomic(&state.themes.file(id, BACKGROUND), body.to_vec()).await?;
+    // A new version, so the browser's cached copy isn't used.
+    let theme = state.themes.change(id, |t| t.background = t.background.max(now_ms()) + 1).await?;
     state.notify(Resource::Themes);
     Ok(Json(theme))
 }
 
-async fn update(
+async fn delete_background(
     AuthUser(_): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-    if_match: IfMatch,
-    Json(theme): Json<Theme>,
-) -> ApiResult<Response> {
+) -> ApiResult<Json<Theme>> {
     let _edit = state.edits.lock().await;
-    let current = state.themes.get(id).await.ok_or(ThemeError::NotFound)?;
-    if let Err(conflict) = if_match.check(&*current) {
-        return Ok(conflict);
-    }
-    let theme = state.themes.update(id, theme).await?;
+    let theme = state.themes.change(id, |t| t.background = 0).await?;
+    let _ = tokio::fs::remove_file(state.themes.file(id, BACKGROUND)).await;
     state.notify(Resource::Themes);
-    Ok(versioned(&theme))
-}
-
-async fn remove(
-    AuthUser(_): AuthUser,
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-) -> ApiResult<StatusCode> {
-    state.themes.delete(id).await?;
-    state.notify(Resource::Themes);
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(theme))
 }

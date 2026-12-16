@@ -23,7 +23,23 @@
   --warn: #e0b45c;
   --quote: #e8c48a;
   --on-accent: #111111;
+  /* Colors a theme may leave unset: these follow others. (Bold, underline
+     and the message backgrounds have no default: see their rules.) */
+  --italic: var(--muted);
+  --user-text: var(--text);
+  --character-text: var(--text);
   color-scheme: dark;
+
+  /* The rest of a theme (themes.rs, `Style`). */
+  --font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --chat-font: var(--font);
+  --chat-size: 16px;
+  --blur: 0px;
+  --bg-image: none;
+  --bg-image-opacity: 1;
+  --character-picture: 0;
+  /* A layout's (layouts.rs); the pictures' are with avatars below. */
+  --chat-width: 900px;
 
   --sp-1: 4px;
   --sp-2: 8px;
@@ -38,9 +54,14 @@
   --icon: 18px;
   --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
 
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--font);
   color: var(--text);
   background: var(--bg);
+}
+/* The theme's picture, over its background color. */
+body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: var(--bg-image) center / cover no-repeat; opacity: var(--bg-image-opacity);
 }
 
 /* Reset: no outer margins anywhere (rule 2). Message text gets its own below. */
@@ -535,7 +556,9 @@ button.icon:disabled { opacity: 0.3; }
 /* Blocks inside quotes, list items and details are spaced the same way. */
 .text :is(p, ul, ol, blockquote, .codeblock, table, h1, h2, h3, h4, h5, h6, hr, details, pre)
   + :is(p, ul, ol, blockquote, .codeblock, table, h1, h2, h3, h4, h5, h6, hr, details, pre) { margin-top: 0.6em; }
-.text em { color: var(--muted); }
+.text em { color: var(--italic); }
+.text strong { color: var(--bold, currentColor); }
+.text u { color: var(--underline, currentColor); text-decoration-color: currentColor; }
 .text .quote { color: var(--quote); }
 .text .quote em { color: inherit; }
 .text mark { background: color-mix(in srgb, var(--warn) 30%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
@@ -574,7 +597,15 @@ button.icon:disabled { opacity: 0.3; }
 .page:has(> .chat-split) { padding: 0; overflow: hidden; }
 /* A chat, and beside it the side panel (panel.rs). */
 .page > .chat-split { height: 100%; display: flex; max-width: none; }
-.chat { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; max-width: 900px; margin: 0 auto; position: relative; }
+.chat { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; max-width: var(--chat-width); margin: 0 auto; position: relative; }
+/* The character's picture behind the chat, if the theme shows it: whole on
+   a wide screen, filling a narrow one. */
+.chat-split { position: relative; isolation: isolate; }
+.chat-backdrop {
+  position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: center / contain no-repeat; opacity: var(--character-picture);
+}
+@media (max-width: 800px) { .chat-backdrop { background-size: cover; background-position: top center; } }
 .side-panel { display: none; }
 .side-panel.open {
   display: flex; flex: 0 0 var(--panel-w, 480px); max-width: calc(100% - 320px); min-width: 0; position: relative;
@@ -625,7 +656,6 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 .creator-notes summary { font-size: 0.85rem; padding: var(--sp-1) 0; }
 .creator-notes .text { margin-top: var(--sp-1); padding: var(--sp-2) var(--sp-3); border-left: 3px solid var(--border); font-size: 0.92rem; }
 /* Pictures in the chat: the messages' and the one beside the message box. */
-.chat { --chat-avatar: 80px; }
 .msg .avatar, .composer-avatar .avatar { --avatar: var(--chat-avatar); }
 .msg { display: flex; gap: 10px; padding: 10px var(--sp-1); }
 .msg + .msg { border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
@@ -647,13 +677,34 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 .msg header { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--control-sm); }
 .msg .name { font-weight: 600; }
 .msg.user .name { color: var(--accent); }
+/* Message text, in the theme's message font and colors. */
+.msg .text { font-family: var(--chat-font); font-size: var(--chat-size); }
+.msg.char .text { color: var(--character-text); }
+.msg.user .text { color: var(--user-text); }
+.msg.char { background: var(--character-bg, none); }
+.msg.user { background: var(--user-bg, none); }
+.msg:is(.char, .user) { border-radius: var(--radius); }
+/* Bubbles (a layout's): the message, not its row, has the background. */
+.bubbles .msg { background: none; padding: 6px var(--sp-1); }
+.bubbles .msg + .msg { border-top: 0; }
+.bubbles .msg .body {
+  flex: 0 1 auto; min-width: min(16em, 100%); padding: var(--sp-2) var(--sp-3);
+  background: var(--character-bg, var(--panel)); border: 1px solid var(--border); border-radius: var(--radius-lg);
+}
+.bubbles .msg.user .body { background: var(--user-bg, var(--panel)); }
+.bubbles .msg.editing .body { flex: 1; }
+/* Your messages on the right (a layout's), their picture after them. */
+.user-right .msg.user { flex-direction: row-reverse; }
+.user-right .msg.user header { flex-direction: row-reverse; }
+.user-right .msg.user header .actions { margin-left: 0; margin-right: auto; }
 .msg .actions { margin-left: auto; display: flex; gap: 2px; opacity: 0.35; transition: opacity 0.15s; }
 .msg:hover .actions, .msg:focus-within .actions, .msg .actions.editing { opacity: 1; }
 .msg .actions.editing { flex-wrap: wrap; justify-content: flex-end; align-items: center; }
 .msg.editing { background: color-mix(in srgb, var(--accent) 5%, transparent); border-radius: var(--radius); }
 .msg header .choose { min-width: 0; }
 .reasoning { padding: var(--sp-1) 10px; border-left: 3px solid var(--border); font-size: 0.9rem; }
-.reasoning .text { color: var(--muted); margin-top: var(--sp-1); }
+.reasoning summary { color: var(--muted); }
+.msg .reasoning .text { color: var(--muted); margin-top: var(--sp-1); font-size: calc(var(--chat-size) * 0.9); }
 .swipes { display: flex; align-items: center; gap: var(--sp-1); }
 .swipe-count {
   background: transparent; border: 1px solid transparent; color: var(--muted); font-size: 0.85rem; font-weight: 400;
@@ -843,8 +894,40 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
   .search { width: 100%; order: 5; }
 }
 
-/* Themes */
-.list-item .theme-name, .list-item a.theme-name { flex-direction: row; align-items: center; gap: var(--sp-3); color: var(--text); min-width: 0; }
+/* Themes and layouts (looks.rs). */
+.list-item .look-name, .list-item a.look-name { flex-direction: row; align-items: center; gap: var(--sp-3); color: var(--text); min-width: 0; }
+.list-item .look-text { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: var(--sp-2); min-width: 0; }
+.look-setting { display: flex; flex-direction: row; align-items: center; gap: var(--sp-3); }
+.look-setting .option-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.look-setting input[type=range] { flex: 0 1 180px; min-width: 80px; width: auto; min-height: 0; padding: 0; }
+.look-setting input[type=checkbox] { flex-shrink: 0; }
+.look-number { display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
+.look-number input { width: 6ch; min-height: var(--control-sm); padding: 0 6px; text-align: right; }
+.look-number .muted { width: 1.5em; }
+.font-setting { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+.font-setting select { width: auto; }
+.font-setting input { width: 16ch; }
+@media (max-width: 600px) {
+  .look-setting { flex-wrap: wrap; }
+  .look-setting .option-text { flex-basis: 100%; }
+  .look-setting input[type=range] { flex: 1; }
+}
+.theme-picture { align-items: center; gap: var(--sp-3); }
+.theme-picture-preview {
+  width: 120px; height: 72px; flex-shrink: 0; object-fit: cover; border-radius: var(--radius);
+  border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center;
+}
+.theme-picture .stack { align-items: flex-start; }
+/* A layout, drawn small: two messages. */
+.layout-sketch {
+  display: inline-flex; flex-direction: column; gap: 3px; width: 52px; padding: 4px; flex-shrink: 0;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg);
+}
+.sketch-msg { display: flex; gap: 3px; align-items: flex-start; }
+.sketch-avatar { width: 9px; height: 9px; flex-shrink: 0; background: var(--muted); }
+.sketch-text { flex: 1; height: 7px; margin-top: 1px; border-radius: 2px; background: var(--border); }
+.layout-sketch.bubbles .sketch-text { height: 9px; border-radius: 4px; background: var(--panel-2); border: 1px solid var(--border); }
+.layout-sketch.user-right .sketch-msg.user { flex-direction: row-reverse; }
 .theme-swatches {
   display: inline-flex; gap: 3px; padding: 5px; flex-shrink: 0;
   border: 1px solid; border-radius: var(--radius);
@@ -852,6 +935,8 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
 .theme-swatches > span { width: 12px; height: 12px; border-radius: 50%; }
 .theme-colors { display: flex; flex-direction: column; gap: var(--sp-2); }
 .theme-color { display: flex; align-items: center; gap: var(--sp-3); }
+/* Unset: its picker shows what it follows. */
+.theme-color.unset .color-swatch { border-style: dashed; }
 
 /* The color picker (color_picker.rs). */
 .color-picker { position: relative; flex-shrink: 0; }
@@ -907,9 +992,20 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
 .color-channel .color-hex { flex: 1; min-height: var(--control-sm); }
 .color-chip { width: 22px; height: 22px; min-height: 0; padding: 0; border-radius: 50%; border: 1px solid var(--border); }
 
-.theme-hex { width: 11ch; flex-shrink: 0; }
+.theme-hex { width: 12ch; flex-shrink: 0; }
 .theme-color .option-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
-.list-item .theme-text { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: var(--sp-2); min-width: 0; }
+.theme-color button.icon.small { flex-shrink: 0; }
+
+/* Blur behind panels (a theme's), where their color lets it show. On a
+   layer of its own: on the panel itself it would also move pop-ups inside
+   it, which are placed on the page. */
+/* With no weight, so where a panel is placed otherwise (the phone's drawer,
+   the side panel over the chat) that wins. */
+:where(.blurred) :where(.sidebar, .phone-bar, .chat-head, .composer-wrap, .card, .side-panel.open, .bubbles .msg .body) { position: relative; }
+.blurred :is(.sidebar, .phone-bar, .chat-head, .composer-wrap, .card, .side-panel.open, .bubbles .msg .body)::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  border-radius: inherit; backdrop-filter: blur(var(--blur)); -webkit-backdrop-filter: blur(var(--blur));
+}
 
 /* Motion. Only for those who haven't asked their system for less. */
 @media (prefers-reduced-motion: no-preference) {

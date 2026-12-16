@@ -197,7 +197,7 @@ impl Socket {
                     view.generation.set(Some(generation));
                 }
             }
-            ServerMsg::GenerationDelta { chat_id, id, text, reasoning } => {
+            ServerMsg::GenerationDelta { chat_id, id, text, reasoning, reasoning_ms } => {
                 if let Some(view) = self.view_of(chat_id)
                     && view.stopped.get_untracked() != Some(id)
                 {
@@ -205,6 +205,7 @@ impl Socket {
                         if let Some(g) = g.as_mut().filter(|g| g.id == id) {
                             g.text.push_str(&text);
                             g.reasoning.push_str(&reasoning);
+                            g.reasoning_ms = g.reasoning_ms.or(reasoning_ms);
                         }
                     });
                 }

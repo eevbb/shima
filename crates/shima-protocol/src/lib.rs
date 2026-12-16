@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod chat;
+pub mod layouts;
 pub mod presets;
 pub mod regexes;
 pub mod themes;
@@ -498,6 +499,8 @@ pub mod settings {
         pub regexes: Vec<crate::regexes::RegexUse>,
         /// The theme the app is shown in (shima's own colors if unset).
         pub theme_id: Option<Uuid>,
+        /// The layout the app is shown in (shima's own if unset).
+        pub layout_id: Option<Uuid>,
     }
 
     impl UserSettings {
@@ -520,6 +523,7 @@ pub mod settings {
         lorebook_ids: Vec<Uuid>,
         regexes: Vec<crate::regexes::RegexUse>,
         theme_id: Option<Uuid>,
+        layout_id: Option<Uuid>,
         /// Before personas: one name and description.
         display_name: String,
         persona: String,
@@ -547,6 +551,7 @@ pub mod settings {
                 lorebook_ids: s.lorebook_ids,
                 regexes: s.regexes,
                 theme_id: s.theme_id,
+                layout_id: s.layout_id,
             }
         }
     }
@@ -720,6 +725,7 @@ pub mod ws {
         Lorebooks,
         Regexes,
         Themes,
+        Layouts,
         /// When things were last used (`usage::LastUsed`).
         Usage,
     }
@@ -768,6 +774,9 @@ pub mod ws {
             id: Uuid,
             text: String,
             reasoning: String,
+            /// How long the reasoning took (ms), once the reply's text starts.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            reasoning_ms: Option<u64>,
         },
         /// Sent after the generation's result (if any) was sent as an event.
         GenerationEnded {

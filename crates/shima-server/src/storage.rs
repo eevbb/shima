@@ -70,6 +70,10 @@ impl DataDir {
         self.root.join("themes")
     }
 
+    pub fn layouts_dir(&self) -> PathBuf {
+        self.root.join("layouts")
+    }
+
     pub fn chats_dir(&self) -> PathBuf {
         self.root.join("chats")
     }

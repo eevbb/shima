@@ -15,6 +15,7 @@ use shima_protocol::chat::{BranchChat, ChatSummary, NewChat, NextReply};
 use shima_protocol::connections::{
     ConnectionInfo, ConnectionInput, KeyInfo, KeyInput, ModelInfo, ProbeModels, TestResult,
 };
+use shima_protocol::layouts::Layout;
 use shima_protocol::lorebooks::LorebookSummary;
 use shima_protocol::presets::{AssembledPrompt, Preset, PromptPreview, TokenCounts, TokensRequest};
 use shima_protocol::regexes::{ChatRegexes, RegexScript, RegexUse};
@@ -421,28 +422,56 @@ pub fn regex_export_url(id: Uuid) -> String {
 
 pub const REGEXES_EXPORT_URL: &str = "/api/regexes/export";
 
-pub async fn list_themes() -> Result<Vec<Theme>, String> {
-    get_json("/api/themes").await
+/// What `/api/themes` and `/api/layouts` keep: the same calls work for
+/// both.
+pub trait Library: Clone + Serialize + DeserializeOwned + 'static {
+    const API: &'static str;
 }
 
-pub async fn theme(id: Uuid) -> Result<Versioned<Theme>, String> {
-    get_versioned(&format!("/api/themes/{id}")).await
+impl Library for Theme {
+    const API: &'static str = "/api/themes";
 }
 
-pub async fn create_theme(theme: &Theme) -> Result<Theme, String> {
-    post_json("/api/themes", theme).await
+impl Library for Layout {
+    const API: &'static str = "/api/layouts";
 }
 
-pub async fn update_theme(
+pub async fn list_of<T: Library>() -> Result<Vec<T>, String> {
+    get_json(T::API).await
+}
+
+pub async fn one_of<T: Library>(id: Uuid) -> Result<Versioned<T>, String> {
+    get_versioned(&format!("{}/{id}", T::API)).await
+}
+
+pub async fn create_in<T: Library>(item: &T) -> Result<T, String> {
+    post_json(T::API, item).await
+}
+
+pub async fn update_in<T: Library>(
     id: Uuid,
-    theme: &Theme,
+    item: &T,
     version: Option<&str>,
-) -> Result<Versioned<Theme>, SaveError<Theme>> {
-    put_versioned(&format!("/api/themes/{id}"), theme, version).await
+) -> Result<Versioned<T>, SaveError<T>> {
+    put_versioned(&format!("{}/{id}", T::API), item, version).await
 }
 
-pub async fn delete_theme(id: Uuid) -> Result<(), String> {
-    delete(&format!("/api/themes/{id}")).await
+/// A copy named `name` (with a theme's picture).
+pub async fn copy_in<T: Library>(id: Uuid, name: &str) -> Result<T, String> {
+    post_json(&format!("{}/{id}/copy", T::API), &serde_json::json!({ "name": name })).await
+}
+
+pub async fn delete_in<T: Library>(id: Uuid) -> Result<(), String> {
+    delete(&format!("{}/{id}", T::API)).await
+}
+
+pub async fn set_theme_background(id: Uuid, file: &web_sys::File) -> Result<Theme, String> {
+    put_blob(&format!("/api/themes/{id}/background"), file).await
+}
+
+pub async fn delete_theme_background(id: Uuid) -> Result<Theme, String> {
+    decode(Request::delete(&format!("/api/themes/{id}/background")).send().await.map_err(network_error)?)
+        .await
 }
 
 pub async fn set_character_regexes(id: Uuid, uses: &[RegexUse]) -> Result<CharacterDetail, String> {

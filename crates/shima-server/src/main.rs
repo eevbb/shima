@@ -5,6 +5,7 @@
 mod api_characters;
 mod api_chats;
 mod api_connections;
+mod api_library;
 mod api_lorebooks;
 mod api_presets;
 mod api_regexes;
@@ -19,6 +20,7 @@ mod config;
 mod connections;
 mod error;
 mod host_guard;
+mod library;
 mod lorebooks;
 mod model_cache;
 mod presets;
@@ -27,7 +29,6 @@ mod sessions;
 mod settings;
 mod state;
 mod storage;
-mod themes;
 mod usage;
 mod users;
 mod versions;
@@ -49,6 +50,7 @@ use crate::chats::ChatHub;
 use crate::config::Config;
 use crate::connections::ConnectionStore;
 use crate::error::ApiErr;
+use crate::library::Library;
 use crate::lorebooks::LorebookStore;
 use crate::presets::PresetStore;
 use crate::regexes::RegexStore;
@@ -56,7 +58,6 @@ use crate::sessions::SessionStore;
 use crate::settings::SettingsStore;
 use crate::state::{AppState, Inner};
 use crate::storage::DataDir;
-use crate::themes::ThemeStore;
 use crate::users::UserStore;
 
 #[derive(Parser)]
@@ -134,7 +135,8 @@ async fn serve(
     let presets = PresetStore::load(data.presets_dir())?;
     let lorebooks = LorebookStore::load(data.lorebooks_dir())?;
     let regexes = RegexStore::load(data.regexes_dir())?;
-    let themes = ThemeStore::load(data.themes_dir())?;
+    let themes = Library::load(data.themes_dir())?;
+    let layouts = Library::load(data.layouts_dir())?;
     let usage = usage::UsageStore::load(data.usage_file())?;
     let chats = ChatHub::load(data.chats_dir())?;
     let http = shima_providers::http_client();
@@ -150,6 +152,7 @@ async fn serve(
         lorebooks,
         regexes,
         themes,
+        layouts,
         usage,
         chats,
         edits: versions::EditLock::default(),
@@ -171,6 +174,7 @@ async fn serve(
         .nest("/lorebooks", api_lorebooks::routes())
         .nest("/regexes", api_regexes::routes())
         .nest("/themes", api_themes::routes())
+        .nest("/layouts", api_library::routes::<shima_protocol::layouts::Layout>())
         .route("/tokens", axum::routing::post(api_tokens::count))
         .route("/usage", get(api_settings::usage))
         .route("/ws", get(ws::upgrade))

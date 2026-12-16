@@ -169,6 +169,8 @@ struct Running {
     swipe: usize,
     base_text: String,
     base_reasoning: String,
+    /// For continues: how long the reasoning before took.
+    base_reasoning_ms: Option<u64>,
     /// Removes the character's name from the start of the reply.
     strip: NameStrip,
     /// Keep the model's thoughts.
@@ -832,11 +834,14 @@ impl Actor {
             GenerationKind::Swipe | GenerationKind::Continue => messages.last(),
         };
 
-        let (swipe, base_text, base_reasoning) = match target {
-            Some(m) if kind == GenerationKind::Continue => {
-                (m.active, m.text().to_owned(), m.current().reasoning.clone())
-            }
-            _ => (0, String::new(), String::new()),
+        let (swipe, base_text, base_reasoning, base_reasoning_ms) = match target {
+            Some(m) if kind == GenerationKind::Continue => (
+                m.active,
+                m.text().to_owned(),
+                m.current().reasoning.clone(),
+                m.current().gen_info.as_ref().and_then(|g| g.reasoning_ms),
+            ),
+            _ => (0, String::new(), String::new(), None),
         };
         let generation = Generation {
             id: Uuid::new_v4(),
@@ -850,6 +855,7 @@ impl Actor {
             by: Some(user.id),
             text: String::new(),
             reasoning: String::new(),
+            reasoning_ms: None,
         };
 
         let (tx, rx) = mpsc::unbounded_channel();
@@ -877,6 +883,7 @@ impl Actor {
             swipe,
             base_text,
             base_reasoning,
+            base_reasoning_ms,
             // A continued reply already has its start.
             strip: NameStrip::new(
                 &p.prompt.card.data.name,
@@ -910,10 +917,18 @@ impl Actor {
             next = running.rx.try_recv().ok();
         }
         if !text.is_empty() || !reasoning.is_empty() {
-            running.generation.text.push_str(&text);
-            running.generation.reasoning.push_str(&reasoning);
-            let (chat_id, id) = (self.chat.id(), running.generation.id);
-            self.broadcast(&ServerMsg::GenerationDelta { chat_id, id, text, reasoning });
+            let g = &mut running.generation;
+            g.text.push_str(&text);
+            g.reasoning.push_str(&reasoning);
+            // The reasoning is over once the reply's text starts.
+            let reasoning_ms =
+                (g.reasoning_ms.is_none() && !g.reasoning.is_empty() && !g.text.trim().is_empty())
+                    .then(|| millis(running.started.elapsed()));
+            if reasoning_ms.is_some() {
+                g.reasoning_ms = reasoning_ms;
+            }
+            let (chat_id, id) = (self.chat.id(), g.id);
+            self.broadcast(&ServerMsg::GenerationDelta { chat_id, id, text, reasoning, reasoning_ms });
         }
         if let Some(result) = done {
             self.finish(Some(result)).await;
@@ -941,7 +956,13 @@ impl Actor {
             finish_reason: finish_reason.clone(),
             stopped: result.is_none(),
             usage,
-            elapsed_ms: u64::try_from(running.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            elapsed_ms: millis(running.started.elapsed()),
+            // Stopped (or ended) while still reasoning: all of it was.
+            reasoning_ms: match g.reasoning_ms {
+                Some(ms) => Some(ms),
+                None if !g.reasoning.is_empty() => Some(millis(running.started.elapsed())),
+                None => running.base_reasoning_ms,
+            },
         };
         let aborted = result.is_none();
         let outcome = match result {
@@ -990,4 +1011,8 @@ impl Actor {
         let (chat_id, id) = (self.id(), running.generation.id);
         self.broadcast(&ServerMsg::GenerationEnded { chat_id, id, outcome });
     }
+}
+
+fn millis(d: std::time::Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }

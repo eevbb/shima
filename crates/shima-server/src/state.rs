@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use shima_protocol::UserId;
+use shima_protocol::layouts::Layout;
+use shima_protocol::themes::Theme;
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use tokio::sync::{broadcast, watch};
@@ -10,12 +12,12 @@ use crate::characters::CharacterStore;
 use crate::chats::ChatHub;
 use crate::config::Config;
 use crate::connections::ConnectionStore;
+use crate::library::Library;
 use crate::lorebooks::LorebookStore;
 use crate::presets::PresetStore;
 use crate::regexes::RegexStore;
 use crate::sessions::SessionStore;
 use crate::settings::SettingsStore;
-use crate::themes::ThemeStore;
 use crate::users::UserStore;
 
 #[derive(Clone)]
@@ -31,7 +33,8 @@ pub struct Inner {
     pub presets: PresetStore,
     pub lorebooks: LorebookStore,
     pub regexes: RegexStore,
-    pub themes: ThemeStore,
+    pub themes: Library<Theme>,
+    pub layouts: Library<Layout>,
     pub usage: crate::usage::UsageStore,
     pub chats: ChatHub,
     /// Checks and applies saves of versioned things one at a time.

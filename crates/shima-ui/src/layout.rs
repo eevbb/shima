@@ -1,0 +1,137 @@
+//! Layouts: how the chat is arranged and sized. What every look has (the
+//! list, the editor, applying the one in use) is in `looks.rs`.
+
+use leptos::prelude::*;
+use shima_protocol::layouts::{self, AVATAR_SIZES, AvatarShape, CHAT_WIDTHS, DEFAULT_LAYOUT, Layout};
+use shima_protocol::settings::UserSettings;
+use shima_protocol::ws::Resource;
+use uuid::Uuid;
+
+use crate::looks::{Look, NumberSetting};
+
+impl Look for Layout {
+    const WHAT: &'static str = "layout";
+    const TITLE: &'static str = "Layouts";
+    const PAGE: &'static str = "/layouts";
+    const RESOURCE: Resource = Resource::Layouts;
+    const DEFAULT: Uuid = DEFAULT_LAYOUT;
+    const KEY: &'static str = "layout";
+
+    fn id(&self) -> Uuid {
+        self.id
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+    fn plain(name: &str) -> Self {
+        Layout { name: name.into(), ..Layout::default() }
+    }
+    fn built_in() -> Vec<Self> {
+        layouts::built_in().into()
+    }
+    fn looks_like(&self, other: &Self) -> bool {
+        Layout::looks_like(self, other)
+    }
+    fn chosen(settings: &UserSettings) -> Option<Uuid> {
+        settings.layout_id
+    }
+    fn choose(settings: &mut UserSettings, id: Option<Uuid>) {
+        settings.layout_id = id;
+    }
+    fn css(&self) -> String {
+        Layout::css(self)
+    }
+    const CLASSES: &'static [&'static str] = &["bubbles", "user-right"];
+    fn classes(&self) -> Vec<&'static str> {
+        Layout::classes(self)
+    }
+
+    /// Two messages, drawn as this layout has them.
+    fn preview(&self) -> AnyView {
+        let class = format!("layout-sketch {}", Layout::classes(self).join(" "));
+        let round = format!("border-radius: {}%", self.avatar_corners);
+        view! {
+            <span class=class aria-hidden="true">
+                {["char", "user"].map(|who| view! {
+                    <span class=format!("sketch-msg {who}")>
+                        <span class="sketch-avatar" style=round.clone() />
+                        <span class="sketch-text" />
+                    </span>
+                })}
+            </span>
+        }
+        .into_any()
+    }
+
+    fn editor(layout: RwSignal<Self>, _error: RwSignal<Option<String>>) -> AnyView {
+        let edit = move |f: &dyn Fn(&mut Layout)| layout.update(|l| f(l));
+        let get = move |f: fn(&Layout) -> u32| Signal::derive(move || layout.with(f));
+        let shape = move || layout.with(|l| l.avatar_shape);
+        let full = move || layout.with(|l| l.chat_width.is_none());
+        view! {
+            <section class="card stack">
+                <h2>"Pictures"</h2>
+                <p class="muted small">"Characters' and personas' pictures, beside messages and in lists."</p>
+                <NumberSetting label="Size" hint="Beside messages" value=get(|l| l.avatar_size) unit="px"
+                    min=AVATAR_SIZES.0 max=AVATAR_SIZES.1
+                    on_change=move |n| edit(&|l| l.avatar_size = n) />
+                <div class="look-setting">
+                    <span class="grow">"Shape"</span>
+                    <div class="segmented" role="group" aria-label="Shape">
+                        {[(AvatarShape::Portrait, "Portrait"), (AvatarShape::Square, "Square")].map(|(s, text)| view! {
+                            <button type="button" class="small" aria-pressed=move || (shape() == s).to_string()
+                                on:click=move |_| edit(&|l| l.avatar_shape = s)>{text}</button>
+                        })}
+                    </div>
+                </div>
+                <NumberSetting label="Corners" hint="How round; at 50% a square is a circle"
+                    value=get(|l| l.avatar_corners) unit="%" min=0 max=50
+                    on_change=move |n| edit(&|l| l.avatar_corners = n) />
+            </section>
+            <section class="card stack">
+                <h2>"Messages"</h2>
+                <label class="look-setting">
+                    <span class="grow option-text">
+                        <span>"Bubbles"</span>
+                        <span class="muted small">"Each message in a bubble"</span>
+                    </span>
+                    <input type="checkbox" prop:checked=move || layout.with(|l| l.bubbles)
+                        on:change=move |ev| {
+                            let on = event_target_checked(&ev);
+                            edit(&|l| l.bubbles = on);
+                        } />
+                </label>
+                <label class="look-setting">
+                    <span class="grow option-text">
+                        <span>"Your messages on the right"</span>
+                    </span>
+                    <input type="checkbox" prop:checked=move || layout.with(|l| l.user_right)
+                        on:change=move |ev| {
+                            let on = event_target_checked(&ev);
+                            edit(&|l| l.user_right = on);
+                        } />
+                </label>
+                <label class="look-setting">
+                    <span class="grow option-text">
+                        <span>"Full-width chat"</span>
+                    </span>
+                    <input type="checkbox" prop:checked=full
+                        on:change=move |ev| {
+                            let on = event_target_checked(&ev);
+                            edit(&|l| l.chat_width = if on { None } else { Layout::default().chat_width });
+                        } />
+                </label>
+                {move || (!full()).then(|| view! {
+                    <NumberSetting label="Chat width" hint="At most" unit="px" step=20
+                        value=get(|l| l.chat_width.unwrap_or_default())
+                        min=CHAT_WIDTHS.0 max=CHAT_WIDTHS.1
+                        on_change=move |n| edit(&|l| l.chat_width = Some(n)) />
+                })}
+            </section>
+        }
+        .into_any()
+    }
+}
