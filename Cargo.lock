@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "shima-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "crc32fast",
@@ -2778,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "shima-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2788,7 +2788,7 @@ dependencies = [
 
 [[package]]
 name = "shima-providers"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -2802,7 +2802,7 @@ dependencies = [
 
 [[package]]
 name = "shima-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2830,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "shima-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "console_error_panic_hook",
  "emojis",
@@ -3802,7 +3802,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "xxhash-rust"

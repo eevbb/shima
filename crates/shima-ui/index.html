@@ -6,7 +6,10 @@
     <meta name="color-scheme" content="dark" />
     <title>shima</title>
     <link data-trunk rel="css" href="style.css" />
-    <link data-trunk rel="rust" data-wasm-opt="z" />
+    <!-- The wasm is built without symbols (.cargo/config.toml), which also
+         drops its list of the features it uses: these are Rust's defaults. -->
+    <link data-trunk rel="rust" data-wasm-opt="z"
+      data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-multivalue --enable-reference-types" />
   </head>
   <body></body>
 </html>
