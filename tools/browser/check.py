@@ -771,17 +771,46 @@ def check_preset_editor(s, ids):
     f.check(w, "(current)" in sel.locator("option:checked").inner_text(), "sampling starts on the current provider")
     sel.select_option(label="Anthropic (Claude)")
     page.wait_for_timeout(100)
-    f.check(w, page.locator("label", has_text="Frequency penalty").count() == 0, "settings Anthropic doesn't use are hidden")
+    field = lambda label: page.locator(".field", has=page.locator(".field-label", has_text=label))
+    f.check(w, field("Frequency penalty").count() == 0, "settings Anthropic doesn't use are hidden")
     page.locator("label", has_text="Show settings this provider doesn't use").locator("input").check()
-    f.check(w, page.locator("label", has_text="Frequency penalty").locator(".tag.warn").count() == 1, "...and shown as not sent")
-    f.check(w, page.locator("label", has_text="Temperature").locator(".tag", has_text="shared").count() == 1, "shared settings are marked")
+    f.check(w, field("Frequency penalty").locator(".tag.warn").count() == 1, "...and shown as not sent")
+    f.check(w, field("Temperature").locator(".tag", has_text="shared").count() == 1, "shared settings are marked")
+
+    # Settings with a range: a slider that follows the provider, the number, and a clear button.
+    temp = field("Temperature").locator("input[inputmode=decimal]")
+    slider = field("Temperature").locator("input[type=range]")
+    f.check(w, slider.get_attribute("max") == "1" and field("Temperature").locator(".hint", has_text="0 to 1").count() == 1,
+            "Claude's temperature goes to 1")
+    temp.fill("1.5")
+    temp.blur()
+    f.check(w, appears(field("Temperature").locator(".hint", has_text="Sent as 1")), "a value past the range says what's sent")
+    sel.select_option(label="OpenAI")
+    page.wait_for_timeout(100)
+    f.check(w, slider.get_attribute("max") == "2" and field("Temperature").locator(".hint", has_text="Sent as").count() == 0,
+            "...and OpenAI's goes to 2")
+    f.check(w, field("Frequency penalty").locator(".tag.warn").count() == 0, "tags follow the provider shown")
+    field("Temperature").locator("button[title^=Clear]").click()
+    f.check(w, temp.input_value() == "" and "unset" in (field("Temperature").locator(".range-field").get_attribute("class") or ""),
+            "clearing leaves the default")
+    slider.fill("0.3")
+    f.check(w, temp.input_value() == "0.3", "the slider sets the number")
 
     # A number field keeps what's typed.
-    temp = page.locator("label", has_text="Temperature").locator("input")
     temp.fill("0.")
     page.wait_for_timeout(50)
     f.check(w, temp.input_value() == "0.", "typing '0.' isn't rewritten")
     temp.fill("0.75")
+
+    # Reply options: showing reasoning only matters when there is some.
+    reasoning = field("Reasoning").locator("select")
+    show = page.locator("label", has_text="Show reasoning")
+    f.check(w, show.count() == 1, "showing reasoning is offered")
+    reasoning.select_option(label="Off")
+    f.check(w, show.count() == 0, "...but not with reasoning off")
+    reasoning.select_option(label="High")
+    page.locator("section", has=page.locator("h2", has_text="Replies")).scroll_into_view_if_needed()
+    s.shot("preset-replies", whole=False)
 
     # (i) explanations.
     page.locator("button.info").first.click()
@@ -1772,11 +1801,12 @@ def check_sidebar(s, ids):
     s.goto("/")
     side = page.locator("nav.sidebar")
     labels = [a.get_attribute("title") for a in side.locator("a[title]").all()]
-    f.check(w, labels == ["Chats", "Characters", "Personas", "Lorebooks", "Connections", "Presets", "Settings"],
+    f.check(w, labels == ["Chats", "Characters", "Personas", "Lorebooks", "Connections", "Presets", "Regexes", "Settings"],
             f"every section is listed, in order ({labels})")
     marked = lambda: side.locator("a[aria-current=page]").get_attribute("title")
     paths = {"Characters": "/characters", "Personas": "/personas", "Lorebooks": "/lorebooks",
-             "Connections": "/connections", "Presets": "/presets", "Settings": "/settings", "Chats": "/"}
+             "Connections": "/connections", "Presets": "/presets", "Regexes": "/regexes", "Settings": "/settings",
+             "Chats": "/"}
     for label, path in paths.items():
         pick_section(page, label)
         page.wait_for_url(f"**{path}", timeout=5000)
@@ -1828,6 +1858,84 @@ def check_sidebar(s, ids):
     f.check(w, page.evaluate("() => document.querySelector('.messages')?.dataset.mark === 'kept'") and marked() == "Presets",
             "with a chat open, a section opens beside it and is marked")
     s.shot("sidebar-chat-panel", whole=False)
+
+
+def check_regexes(s, ids):
+    print(f"- {s.name} regexes")
+    page, f, w = s.page, s.failures, s.where("regexes")
+    api = s.context.request
+    # A character of its own, so nothing else sees its regex.
+    rex = api.post("/api/characters", data={"name": "Rex", "first_mes": "*waves* Hello."}).json()["summary"]["id"]
+    chat = api.post("/api/chats", data={"character_id": rex}).json()["id"]
+
+    s.goto("/regexes")
+    page.locator("button", has_text="New regex").click()
+    page.wait_for_url("**/regexes/*", timeout=5000)
+    rid = page.url.rsplit("/", 1)[1]
+    page.locator("input[aria-label='Regex name']").fill("Actions")
+    field = lambda label: page.locator(".field", has=page.locator(".field-label", has_text=label))
+    pattern = field("Pattern").locator("input")
+    pattern.fill("/\\*(.+?)\\*/i")
+    f.check(w, pattern.input_value() == "\\*(.+?)\\*", f"a /pattern/flags paste is split ({pattern.input_value()})")
+    every = page.locator("label", has_text="Every match").locator("input")
+    f.check(w, page.locator("label", has_text="Ignore case").locator("input").is_checked() and not every.is_checked(),
+            "...and its flags ticked")
+    every.check()
+    field("Replacement").locator("textarea").fill("[$1]")
+    field("Text").locator("textarea").fill("*waves* and *smiles*")
+    f.check(w, appears(page.locator(".regex-result", has_text="[waves] and [smiles]")), "trying it shows the result")
+    pattern.fill("(")
+    f.check(w, appears(page.locator(".regex-error")), "a broken pattern says why")
+    pattern.fill("\\*(.+?)\\*")
+    f.check(w, page.locator(".regex-error").count() == 0, "...until it's fixed")
+    seen = page.locator("label", has_text="What you see in the chat").locator("input")
+    seen.uncheck()
+    f.check(w, appears(page.locator(".warn-text", has_text="changes nothing")), "a regex that changes nothing says so")
+    seen.check()
+    page.locator("label", has_text="Rewrite the message itself").locator("input").check()
+    f.check(w, appears(page.locator("label", has_text="Also when a message is edited")), "rewriting offers edits too")
+    page.locator("label", has_text="Change a copy").locator("input").check()
+    s.shot("regex-editor")
+    wait_saved(page)
+    saved = api.get(f"/api/regexes/{rid}").json()
+    f.check(w, saved["name"] == "Actions" and saved["replacement"] == "[$1]" and saved["flags"]["all"]
+            and saved["mode"] == {"kind": "ephemeral", "display": True, "prompt": False}, f"it's saved ({saved})")
+    exported = api.get(f"/api/regexes/{rid}/export").json()
+    f.check(w, exported["findRegex"] == "/\\*(.+?)\\*/gi" and exported["markdownOnly"], f"it exports as SillyTavern's ({exported})")
+
+    # Used with the character, its chats show it; switched off there, they don't.
+    s.goto(f"/characters/{rex}?tab=settings")
+    regexes = page.locator("section", has=page.locator("h2", has_text="Regexes"))
+    regexes.locator("button", has_text="Add regex").click()
+    regexes.locator(".combobox-list [role=option]", has_text="Actions").first.click()
+    f.check(w, appears(regexes.locator(".lore-pick", has_text="Actions")), "a regex is added to a character")
+    greeting = lambda: page.locator(".msg .text").first.inner_text()
+    go(page, f"/chat/{chat}")
+    page.locator(".msg .text").first.wait_for()
+    f.check(w, appears(page.locator(".msg .text", has_text="[waves] Hello.")), f"the chat shows it changed ({greeting()})")
+    s.shot("regex-chat", whole=False)
+    stored = api.get(f"/api/chats/{chat}/regexes").json()
+    f.check(w, len(stored["scripts"]) == 1, "the chat's regexes are listed")
+    go(page, f"/characters/{rex}?tab=settings")
+    regexes.locator(".lore-pick", has_text="Actions").locator("input[type=checkbox]").uncheck()
+    page.wait_for_function(f"fetch('/api/characters/{rex}').then(r => r.json()).then(c => c.regexes[0].enabled === false)", timeout=5000)
+    go(page, f"/chat/{chat}")
+    page.locator(".msg .text").first.wait_for()
+    page.wait_for_timeout(300)
+    f.check(w, "[waves]" not in greeting(), f"...and not when it's switched off ({greeting()})")
+
+    # SillyTavern's files import, a list at once.
+    st = [{"scriptName": "Tidy", "findRegex": "/ +/g", "replaceString": " ", "placement": [2], "markdownOnly": False,
+           "promptOnly": False, "runOnEdit": True},
+          {"scriptName": "Hide OOC", "findRegex": "/\\(OOC:.*?\\)/g", "replaceString": "", "placement": [1, 2],
+           "markdownOnly": True, "promptOnly": True}]
+    s.goto("/regexes")
+    page.locator("input[type=file]").set_input_files(files=[
+        {"name": "regexes.json", "mimeType": "application/json", "buffer": json.dumps(st).encode()}])
+    f.check(w, "Imported 2" in answer(page), "importing several says how many")
+    for name, what in [("Tidy", "Rewrites messages"), ("Hide OOC", "Shown and sent changed")]:
+        f.check(w, appears(page.locator(".list-item", has_text=name).locator(".muted", has_text=what)), f"{name} is imported: {what}")
+    s.shot("regexes")
 
 
 def check_recent(s, ids):
@@ -2202,9 +2310,10 @@ def check_library(s, ids):
         f.check(w, shapes and not bad, f"pictures on {where} are 2:3 with rounded corners ({len(shapes)} shown, {bad[:3]})")
 
     # Characters: most recently active first, the picture and name only.
+    # (Other checks chat at the same time, so which is first now isn't
+    # known: a chat started here is.)
     s.goto("/characters")
     page.wait_for_selector(".grid .tile")
-    f.check(w, names()[0] == "Aki", f"the character last chatted with is first ({names()[:2]})")
     f.check(w, page.locator(".tile .clamp3, .tile .muted").count() == 0 and page.get_by_text("Import Character Card").count() == 0,
             "tiles show no preview text, and there is no import blurb")
     shapes_ok("the characters page")
@@ -2512,7 +2621,7 @@ CHECKS = [
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
-    check_recent,
+    check_recent, check_regexes,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

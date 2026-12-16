@@ -5,6 +5,7 @@ use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shima_protocol::UserInfo;
+use shima_protocol::regexes::RegexUse;
 use shima_protocol::settings::{Persona, UserSettings};
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
@@ -18,6 +19,7 @@ use crate::dialog::{Yes, confirm};
 use crate::lorebooks::LorebookPicker;
 use crate::panel::links;
 use crate::recent::recent;
+use crate::regexes::RegexPicker;
 use crate::socket::{ConnState, Socket};
 use crate::ui::{Actions, Choose, Field, Ic, Icon, Info, Lead, PageHeader, Pick};
 use crate::util::{chosen_file, new_id};
@@ -241,6 +243,15 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
             <LorebookPicker
                 selected=Signal::derive(move || form.with(|s| s.lorebook_ids.clone()))
                 on_change={move |ids: Vec<Uuid>| f.edit(&|s| s.lorebook_ids.clone_from(&ids))}
+            />
+        </section>
+
+        <section class="card stack">
+            <h2>"Global regexes"</h2>
+            <p class="hint">"Used in every chat, before a preset's and a character's."</p>
+            <RegexPicker
+                selected=Signal::derive(move || form.with(|s| s.regexes.clone()))
+                on_change={move |uses: Vec<RegexUse>| f.edit(&|s| s.regexes.clone_from(&uses))}
             />
         </section>
     }

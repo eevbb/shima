@@ -26,6 +26,7 @@ fn request(model: &str) -> ChatRequest {
             top_k: Some(40),
             ..Sampling::default()
         },
+        options: ReplyOptions::default(),
     }
 }
 
@@ -396,6 +397,48 @@ async fn gemini_stream_and_request_shape() {
     assert_eq!(body["generationConfig"]["maxOutputTokens"], 300);
     assert_eq!(body["generationConfig"]["topK"], 40);
     assert_eq!(body["safetySettings"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn without_streaming_each_api_is_asked_for_one_piece() {
+    let server = MockServer::start().await;
+    let quiet = |model: &str| ChatRequest {
+        options: ReplyOptions { stream: false, reasoning: Reasoning::High, show_reasoning: true },
+        ..request(model)
+    };
+    let response = ResponseTemplate::new(200).set_body_json(json!({
+        "candidates": [{"content": {"parts": [{"text": "hm", "thought": true}, {"text": "Hi"}]}, "finishReason": "STOP"}]
+    }));
+    let run = run_mock(
+        endpoint(ProviderKind::Gemini, &server, "/v1beta"),
+        "/v1beta/models/gemini-2.5-flash:generateContent",
+        response,
+        &quiet("gemini-2.5-flash"),
+        &server,
+    )
+    .await;
+    let done = run.result.as_ref().unwrap();
+    assert_eq!((done.text.as_str(), done.reasoning.as_str()), ("Hi", "hm"));
+    assert_eq!(
+        run.body()["generationConfig"]["thinkingConfig"],
+        json!({"thinkingBudget": 150, "includeThoughts": true})
+    );
+
+    let server = MockServer::start().await;
+    let response = ResponseTemplate::new(200).set_body_json(json!({
+        "choices": [{"message": {"content": "Hi"}, "finish_reason": "stop"}]
+    }));
+    let run = run_mock(
+        endpoint(ProviderKind::OpenAi, &server, ""),
+        "/chat/completions",
+        response,
+        &quiet("gpt-5"),
+        &server,
+    )
+    .await;
+    let body = run.body();
+    assert_eq!((body["stream"].clone(), body.get("stream_options")), (json!(false), None));
+    assert_eq!(body["reasoning_effort"], "high");
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@ use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_location, use_params_map};
+use shima_core::rewrite::{Purpose, Rules};
 use shima_protocol::UserInfo;
 use std::collections::{HashMap, HashSet};
 
@@ -27,6 +28,7 @@ use crate::lorebooks::{Locked, LockedBook, LoreSwitch, LorebookPicker};
 use crate::markdown::to_html;
 use crate::panel::{Here, SidePanel, close_chat_href, links};
 use crate::recent::recent;
+use crate::regexes::sample_env;
 use crate::reply_with::{ReplyWith, next_reply};
 use crate::socket::{ChatView, Socket};
 use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, PageHeader, Pick};
@@ -64,6 +66,8 @@ struct Ctx {
     scroll: ChatScroll,
     /// What the next reply is written with.
     next: Memo<Option<NextReply>>,
+    /// The regex scripts that change how messages are shown.
+    rules: Memo<Rules>,
 }
 
 impl Ctx {
@@ -72,6 +76,32 @@ impl Ctx {
     fn persona(self) -> Option<Persona> {
         let chosen = self.view.chat.with(|c| c.as_ref().and_then(|c| c.header.persona_id));
         self.settings.with(|s| s.as_ref().and_then(|s| s.persona(chosen)).cloned())
+    }
+
+    /// A message's text as it's shown: after the regex scripts for that,
+    /// for a message by the character (or not) `depth` from the end. The
+    /// depth is only asked for when a script cares, so a message isn't
+    /// shown again whenever others are added.
+    fn shown(self, text: &str, character: bool, depth: impl FnOnce() -> usize) -> String {
+        self.rules.with(|rules| {
+            if rules.is_empty() {
+                return text.to_owned();
+            }
+            let depth = if rules.uses_depth() { depth() } else { 0 };
+            let user = self.persona().map(|p| p.name).filter(|n| !n.trim().is_empty());
+            let mut env = sample_env(&self.character_name(), user.as_deref().unwrap_or("You"));
+            rules.apply(text, Purpose::Display, character, depth, &mut env)
+        })
+    }
+
+    /// How far from the end a message is. (Read only through `shown`:
+    /// reading `rules` here too would make a diamond the message's view
+    /// can miss changes through.)
+    fn depth_of(self, id: Uuid) -> Memo<usize> {
+        let chat = self.view.chat;
+        Memo::new(move |_| {
+            chat.with(|c| c.as_ref().and_then(|c| Some(c.messages.len() - 1 - c.index_of(id)?))).unwrap_or(0)
+        })
     }
 
     fn character_name(self) -> String {
@@ -188,8 +218,31 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let swipe_list = RwSignal::new(None);
     let scroll = ChatScroll::new(view);
     let next = next_reply(id);
-    let ctx =
-        Ctx { socket, view, avatar, settings, character, error, drafts, inserted, swipe_list, scroll, next };
+    let scripts = LocalResource::new(move || {
+        for r in [Resource::Regexes, Resource::Settings, Resource::Presets, Resource::Characters] {
+            socket.version(r);
+        }
+        api::chat_regexes(id)
+    });
+    let rules = Memo::new(move |_| {
+        let scripts = scripts.get().and_then(Result::ok).map(|r| r.scripts).unwrap_or_default();
+        let name = character.with(|c| c.as_ref().map(|c| c.summary.name.clone())).unwrap_or_default();
+        Rules::new(scripts, &mut sample_env(&name, "You"))
+    });
+    let ctx = Ctx {
+        socket,
+        view,
+        avatar,
+        settings,
+        character,
+        error,
+        drafts,
+        inserted,
+        swipe_list,
+        scroll,
+        next,
+        rules,
+    };
     let chat_lorebooks = Signal::derive(move || {
         view.chat.with(|c| c.as_ref().map(|c| c.header.lorebooks.clone()).unwrap_or_default())
     });
@@ -391,7 +444,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                         view! { <MessageRow message is_last ctx /> }
                     }
                 />
-                {move || streaming_id.get().map(|_| view! { <StreamingMessage view avatar /> })}
+                {move || streaming_id.get().map(|_| view! { <StreamingMessage view avatar ctx /> })}
                 <div class="chat-spacer" node_ref=scroll.spacer></div>
                 </div>
             </div>
@@ -465,7 +518,7 @@ fn reasoning_block(reasoning: &str, open: bool) -> impl IntoView + use<> {
 }
 
 #[component]
-fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>) -> impl IntoView {
+fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) -> impl IntoView {
     let name = view
         .generation
         .with_untracked(|g| g.as_ref().map(|g| g.author.name().to_owned()).unwrap_or_default());
@@ -487,7 +540,7 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>) -> impl Into
                 {move || if writing.get() {
                     view! { <p class="muted typing">"…"</p> }.into_any()
                 } else {
-                    text.with(|t| markdown(t)).into_any()
+                    text.with(|t| markdown(&ctx.shown(t, true, || 0))).into_any()
                 }}
             </div>
         </article>
@@ -513,21 +566,24 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     // While a swipe or continue is being written into this message, show it.
     let live = move || ctx.view.generation.get().filter(|g| g.target == Some(id));
     let base_text = swipe.text.clone();
-    let body = move || {
-        match live() {
-        Some(g) if g.kind == GenerationKind::Swipe => view! {
-            {reasoning_block(&g.reasoning, g.text.is_empty())}
-            {if g.text.is_empty() { view! { <p class="muted typing">"…"</p> }.into_any() } else { markdown(&g.text).into_any() }}
+    let depth = ctx.depth_of(id);
+    // The shown text is worked out before `view!`: what's read inside its
+    // blocks isn't tracked by this closure.
+    let body = move || match live() {
+        Some(g) if g.kind == GenerationKind::Swipe => {
+            let text = if g.text.is_empty() {
+                view! { <p class="muted typing">"…"</p> }.into_any()
+            } else {
+                markdown(&ctx.shown(&g.text, true, || 0)).into_any()
+            };
+            view! { {reasoning_block(&g.reasoning, g.text.is_empty())} {text} }.into_any()
         }
-        .into_any(),
-        Some(g) => markdown(&format!("{}{}", base_text, g.text)).into_any(),
+        Some(g) => markdown(&ctx.shown(&format!("{}{}", base_text, g.text), true, || 0)).into_any(),
         None if editing.get() => view! { <Editor id swipe=active rev ctx /> }.into_any(),
-        None => view! {
-            {reasoning_block(&swipe.reasoning, false)}
-            {markdown(&swipe.text)}
+        None => {
+            let text = ctx.shown(&swipe.text, is_character, move || depth.get());
+            view! { {reasoning_block(&swipe.reasoning, false)} {markdown(&text)} }.into_any()
         }
-        .into_any(),
-    }
     };
 
     let text_for_edit = message.text().to_owned();
@@ -799,6 +855,7 @@ fn SwipeList(id: Uuid, ctx: Ctx) -> impl IntoView {
         }
     });
     let close = move || ctx.swipe_list.set(None);
+    let depth = ctx.depth_of(id);
     let rows = move || {
         let Some(m) = message.get() else { return ().into_any() };
         let count = m.swipes.len();
@@ -807,6 +864,8 @@ fn SwipeList(id: Uuid, ctx: Ctx) -> impl IntoView {
             .enumerate()
             .map(|(i, s)| {
                 let shown = i == m.active;
+                // Worked out here: reads inside `view!` blocks aren't tracked.
+                let text = ctx.shown(&s.text, m.author.is_character(), move || depth.get());
                 view! {
                     <li class="swipe-item" class:shown=shown>
                         <div class="swipe-head">
@@ -846,7 +905,7 @@ fn SwipeList(id: Uuid, ctx: Ctx) -> impl IntoView {
                             {if s.text.trim().is_empty() {
                                 view! { <p class="muted">"(empty)"</p> }.into_any()
                             } else {
-                                markdown(&s.text).into_any()
+                                markdown(&text).into_any()
                             }}
                         </div>
                     </li>

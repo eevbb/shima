@@ -7,6 +7,7 @@ mod api_chats;
 mod api_connections;
 mod api_lorebooks;
 mod api_presets;
+mod api_regexes;
 mod api_settings;
 mod api_tokens;
 mod assets;
@@ -20,6 +21,7 @@ mod host_guard;
 mod lorebooks;
 mod model_cache;
 mod presets;
+mod regexes;
 mod sessions;
 mod settings;
 mod state;
@@ -47,6 +49,7 @@ use crate::connections::ConnectionStore;
 use crate::error::ApiErr;
 use crate::lorebooks::LorebookStore;
 use crate::presets::PresetStore;
+use crate::regexes::RegexStore;
 use crate::sessions::SessionStore;
 use crate::settings::SettingsStore;
 use crate::state::{AppState, Inner};
@@ -127,6 +130,7 @@ async fn serve(
     let settings = SettingsStore::load(data.settings_file(), data.personas_dir())?;
     let presets = PresetStore::load(data.presets_dir())?;
     let lorebooks = LorebookStore::load(data.lorebooks_dir())?;
+    let regexes = RegexStore::load(data.regexes_dir())?;
     let usage = usage::UsageStore::load(data.usage_file())?;
     let chats = ChatHub::load(data.chats_dir())?;
     let http = shima_providers::http_client();
@@ -140,6 +144,7 @@ async fn serve(
         settings,
         presets,
         lorebooks,
+        regexes,
         usage,
         chats,
         edits: versions::EditLock::default(),
@@ -159,6 +164,7 @@ async fn serve(
         .nest("/personas", api_settings::persona_routes())
         .nest("/presets", api_presets::routes())
         .nest("/lorebooks", api_lorebooks::routes())
+        .nest("/regexes", api_regexes::routes())
         .route("/tokens", axum::routing::post(api_tokens::count))
         .route("/usage", get(api_settings::usage))
         .route("/ws", get(ws::upgrade))

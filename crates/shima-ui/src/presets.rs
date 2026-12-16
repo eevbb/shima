@@ -11,7 +11,7 @@ use leptos::task::spawn_local;
 use leptos_router::hooks::use_params_map;
 use shima_protocol::Role;
 use shima_protocol::connections::{ProviderKind, SamplingParam};
-use shima_protocol::presets::{BlockKind, Preset, PromptBlock, TokensRequest};
+use shima_protocol::presets::{BlockKind, Preset, PromptBlock, Reasoning, ReplySettings, TokensRequest};
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -25,11 +25,12 @@ use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
 use crate::panel::links;
 use crate::recent::recent;
+use crate::regexes::RegexPicker;
 use crate::socket::Socket;
 use crate::tokens::token_counts;
 use crate::ui::{
     Actions, Choose, Field, FieldLabel, Hint, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick,
-    Stepper, num, rich,
+    RangeField, Stepper, num, rich,
 };
 use crate::util::{chosen_file, new_id};
 
@@ -535,6 +536,17 @@ const INFO_BUDGET: &str = "The most lorebook text added to one prompt, in tokens
 those with the highest priority (insertion order) are kept.";
 const INFO_RECURSION: &str = "With recursive scanning, the text of activated entries is searched for keywords \
 too, so one entry can bring in another. This limits how many rounds of that there are.";
+const INFO_REASONING: &str = "How much the model thinks before it replies. More thinking can mean better replies, \
+but they take longer and cost more. Not every model can turn it off or tune it: those do what they can.";
+const INFO_SHOW_REASONING: &str = "Ask for the model's thoughts and keep them with each reply, folded above it. \
+Some models only give a summary, and some none at all.";
+const INFO_STREAM: &str = "Show the reply as it's written. Off, it appears all at once when it's done.";
+const INFO_NAMES: &str = "Each chat message is sent as \"Name: message\". This helps some models tell who said what, \
+especially in group chats, but makes others write names too.";
+const INFO_STRIP_NAME: &str = "Some models start their reply with the character's name, like \"Aki: Hello!\". \
+This removes it.";
+const INFO_SQUASH: &str = "Blocks sent one after another as system messages are joined into one. Some models \
+handle one system message better than several.";
 const INFO_PROVIDER: &str = "Providers accept different settings. This shows the ones the chosen provider uses; \
 settings marked \"shared\" are sent to every provider.";
 
@@ -757,6 +769,15 @@ fn PresetEditor(mut initial: Preset, version: Option<String>) -> impl IntoView {
                 </section>
 
                 <SamplingSection />
+
+                <section class="card stack">
+                    <h2>"Regexes"</h2>
+                    <p class="hint">"Used in chats with this preset, after the global ones."</p>
+                    <RegexPicker
+                        selected=Signal::derive(move || preset.with(|p| p.regexes.clone()))
+                        on_change=move |uses| ed.edit(|p| p.regexes = uses)
+                    />
+                </section>
 
                 <section class="card stack">
                     <h2>"Lorebooks"</h2>
@@ -1085,32 +1106,50 @@ fn SamplingSection() -> impl IntoView {
             }
         }
     };
-    let opt_f64 = move |get: fn(&Preset) -> Option<f64>, set: fn(&mut Preset, Option<f64>)| {
+    // The range the provider shown takes; the widest for one it doesn't use.
+    let range_of = move |param: SamplingParam| {
+        let p = provider.get();
+        let range = if p.supports(param) { param.range(p) } else { param.widest_range() };
+        range.unwrap_or((0.0, 1.0))
+    };
+    let ranged = move |param: SamplingParam,
+                       label: &'static str,
+                       neutral: f64,
+                       get: fn(&Preset) -> Option<f64>,
+                       set: fn(&mut Preset, Option<f64>)| {
         view! {
-            <NumberField
+            <RangeField
                 value=Signal::derive(move || preset.with(get))
-                format=num::show_opt
-                parse=num::opt
-                placeholder="default"
+                range=Signal::derive(move || range_of(param))
+                neutral
+                label=Some(label.to_owned())
                 on_change=move |v| ed.edit(|p| set(p, v))
             />
         }
+        .into_any()
     };
-    let param_field = move |param: SamplingParam,
-                            label: &'static str,
-                            hint: &'static str,
-                            info: &'static str| {
+    let param_field = move |param: SamplingParam, label: &'static str, info: &'static str| {
         let input = move || match param {
             SamplingParam::Temperature => {
-                opt_f64(|p| p.sampling.temperature, |p, v| p.sampling.temperature = v).into_any()
+                ranged(param, label, 1.0, |p| p.sampling.temperature, |p, v| p.sampling.temperature = v)
             }
-            SamplingParam::TopP => opt_f64(|p| p.sampling.top_p, |p, v| p.sampling.top_p = v).into_any(),
-            SamplingParam::FrequencyPenalty => {
-                opt_f64(|p| p.sampling.frequency_penalty, |p, v| p.sampling.frequency_penalty = v).into_any()
+            SamplingParam::TopP => {
+                ranged(param, label, 1.0, |p| p.sampling.top_p, |p, v| p.sampling.top_p = v)
             }
-            SamplingParam::PresencePenalty => {
-                opt_f64(|p| p.sampling.presence_penalty, |p, v| p.sampling.presence_penalty = v).into_any()
-            }
+            SamplingParam::FrequencyPenalty => ranged(
+                param,
+                label,
+                0.0,
+                |p| p.sampling.frequency_penalty,
+                |p, v| p.sampling.frequency_penalty = v,
+            ),
+            SamplingParam::PresencePenalty => ranged(
+                param,
+                label,
+                0.0,
+                |p| p.sampling.presence_penalty,
+                |p, v| p.sampling.presence_penalty = v,
+            ),
             SamplingParam::TopK => view! {
                 <NumberField
                     value=Signal::derive(move || preset.with(|p| p.sampling.top_k))
@@ -1123,9 +1162,16 @@ fn SamplingSection() -> impl IntoView {
             .into_any(),
             SamplingParam::Stop => ().into_any(),
         };
+        let hint = Signal::derive(move || {
+            param
+                .range(provider.get())
+                .map(|(lo, hi)| format!("{} to {}", num_text(lo), num_text(hi)))
+                .unwrap_or_default()
+        });
+        let class = if param == SamplingParam::TopK { "" } else { "wide" };
         view! {
             <Show when=visible(param)>
-                <Field label info hint badge=tag(param)>
+                <Field label info hint badge=tag(param) class group=true>
                     {input()}
                 </Field>
             </Show>
@@ -1175,11 +1221,11 @@ fn SamplingSection() -> impl IntoView {
                         on_change=move |v| ed.edit(|p| p.sampling.max_tokens = v)
                     />
                 </Field>
-                {param_field(SamplingParam::Temperature, "Temperature", "0–2", INFO_TEMPERATURE)}
-                {param_field(SamplingParam::TopP, "Top P", "0–1", INFO_TOP_P)}
-                {param_field(SamplingParam::TopK, "Top K", "", INFO_TOP_K)}
-                {param_field(SamplingParam::FrequencyPenalty, "Frequency penalty", "−2–2", INFO_FREQUENCY)}
-                {param_field(SamplingParam::PresencePenalty, "Presence penalty", "−2–2", INFO_PRESENCE)}
+                {param_field(SamplingParam::Temperature, "Temperature", INFO_TEMPERATURE)}
+                {param_field(SamplingParam::TopP, "Top P", INFO_TOP_P)}
+                {param_field(SamplingParam::TopK, "Top K", INFO_TOP_K)}
+                {param_field(SamplingParam::FrequencyPenalty, "Frequency penalty", INFO_FREQUENCY)}
+                {param_field(SamplingParam::PresencePenalty, "Presence penalty", INFO_PRESENCE)}
             </div>
             <Show when=visible(SamplingParam::Stop)>
                 <Field label="Stop sequences" info=INFO_STOP badge=tag(SamplingParam::Stop) group=true>
@@ -1192,7 +1238,68 @@ fn SamplingSection() -> impl IntoView {
                 </Field>
             </Show>
         </section>
+        <RepliesSection provider />
     }
+}
+
+/// How replies are asked for, and how the chat is sent.
+#[component]
+fn RepliesSection(provider: Memo<ProviderKind>) -> impl IntoView {
+    let ed = expect_context::<Editor>();
+    let preset = ed.preset;
+    let check = move |get: fn(&ReplySettings) -> bool,
+                      set: fn(&mut ReplySettings, bool),
+                      text: &'static str,
+                      info: &'static str| {
+        view! {
+            <label class="inline">
+                <input
+                    type="checkbox"
+                    prop:checked=move || preset.with(|p| get(&p.reply))
+                    on:change=move |ev| {
+                        let on = event_target_checked(&ev);
+                        ed.edit(|p| set(&mut p.reply, on));
+                    }
+                />
+                <FieldLabel text info />
+            </label>
+        }
+    };
+    let reasoning = move || preset.with(|p| p.reply.reasoning);
+    let not_sent = move || {
+        (!provider.get().supports_reasoning()).then(|| view! { <span class="tag warn">"not sent"</span> })
+    };
+    view! {
+        <section class="card stack">
+            <h2>"Replies"</h2>
+            <div class="fields">
+                <Field label="Reasoning" info=INFO_REASONING badge=not_sent>
+                    <select on:change=move |ev| {
+                        let i: usize = event_target_value(&ev).parse().unwrap_or(0);
+                        let r = Reasoning::ALL.get(i).copied().unwrap_or_default();
+                        ed.edit(|p| p.reply.reasoning = r);
+                    }>
+                        {Reasoning::ALL.iter().enumerate().map(|(i, r)| {
+                            let r = *r;
+                            view! { <option value=i.to_string() selected=move || reasoning() == r>{r.label()}</option> }
+                        }).collect_view()}
+                    </select>
+                </Field>
+            </div>
+            <Show when=move || reasoning() != Reasoning::Off>
+                {check(|r| r.show_reasoning, |r, on| r.show_reasoning = on, "Show reasoning", INFO_SHOW_REASONING)}
+            </Show>
+            {check(|r| r.stream, |r, on| r.stream = on, "Stream replies as they're written", INFO_STREAM)}
+            {check(|r| r.names_in_prompt, |r, on| r.names_in_prompt = on, "Start each message in the prompt with its author's name", INFO_NAMES)}
+            {check(|r| r.strip_char_name, |r, on| r.strip_char_name = on, "Remove the character's name from the start of replies", INFO_STRIP_NAME)}
+            {check(|r| r.squash_system, |r, on| r.squash_system = on, "Merge system messages that follow each other", INFO_SQUASH)}
+        </section>
+    }
+}
+
+/// A range end for people: `−2`, not `-2`.
+fn num_text(v: f64) -> String {
+    if v < 0.0 { format!("−{}", -v) } else { v.to_string() }
 }
 
 /// Stop sequences pasted at once: one per line.

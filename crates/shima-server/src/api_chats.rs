@@ -6,8 +6,10 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use shima_core::rewrite::Purpose;
 use shima_protocol::chat::{BranchChat, ChatSummary, NewChat, NextReply};
 use shima_protocol::presets::{AssembledPrompt, PromptPreview};
+use shima_protocol::regexes::ChatRegexes;
 use shima_protocol::ws::Resource;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -27,6 +29,21 @@ pub fn routes() -> Router<AppState> {
         .route("/{id}/branch", post(branch))
         .route("/{id}/prompt", post(preview))
         .route("/{id}/next-reply", get(next_reply))
+        .route("/{id}/regexes", get(regexes))
+}
+
+/// The regex scripts that change how the chat's messages are shown.
+async fn regexes(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<ChatRegexes>> {
+    let chat = state.chats.summary(id).filter(|c| c.owner == user.id).ok_or(ChatError::NotFound)?;
+    let settings = state.settings.get(user.id).await;
+    let preset = crate::chats::choice::preset(&state, &settings, chat.character_id).await.0;
+    let mut scripts = crate::chats::actor::regex_scripts(&state, &settings, &preset, chat.character_id).await;
+    scripts.retain(|s| Purpose::Display.wants(s.mode));
+    Ok(Json(ChatRegexes { scripts }))
 }
 
 impl From<ChatError> for ApiErr {

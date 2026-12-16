@@ -1,5 +1,5 @@
 //! Importers for SillyTavern's own formats: World Info files, Chat
-//! Completion presets and chats (JSONL).
+//! Completion presets, regex scripts and chats (JSONL).
 //!
 //! Each converts to shima's model as closely as it can. What has no
 //! equivalent is kept where it does no harm (lorebook entries keep
@@ -9,9 +9,11 @@
 use serde_json::{Map, Value};
 use shima_protocol::Role;
 use shima_protocol::chat::Swipe;
-use shima_protocol::presets::{BlockKind, Preset, PromptBlock};
+use shima_protocol::presets::{BlockKind, Preset, PromptBlock, Reasoning};
+use shima_protocol::regexes::{Affects, RegexFlags, RegexMode, RegexScript};
 
 use crate::lorebook::{Lorebook, LorebookEntry};
+use crate::rewrite::{split_slashed, to_slashed};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -246,6 +248,27 @@ pub fn preset(value: &Value, name: &str) -> Result<Preset, ImportError> {
     if let Some(n) = count_of(value, "openai_max_tokens") {
         s.max_tokens = n;
     }
+    let r = &mut preset.reply;
+    if let Some(on) = bool_of(value, "stream_openai") {
+        r.stream = on;
+    }
+    if let Some(on) = bool_of(value, "squash_system_messages") {
+        r.squash_system = on;
+    }
+    if let Some(on) = bool_of(value, "show_thoughts") {
+        r.show_reasoning = on;
+    }
+    // 2 is "message content": `Name: ` before each message.
+    if let Some(names) = int_of(value, "names_behavior") {
+        r.names_in_prompt = names == 2;
+    }
+    r.reasoning = match str_of(value, "reasoning_effort") {
+        Some("min" | "low") => Reasoning::Low,
+        Some("medium") => Reasoning::Medium,
+        Some("high") => Reasoning::High,
+        Some("max") => Reasoning::Max,
+        _ => Reasoning::Default,
+    };
     Ok(preset)
 }
 
@@ -289,6 +312,111 @@ fn preset_block(p: &Value, enabled: bool, so_far: &[PromptBlock]) -> Option<Prom
     }
     block.allow_card_override = !bool_of(p, "forbid_overrides").unwrap_or(false);
     Some(block)
+}
+
+// ------------------------------------------------------------ regex scripts
+
+/// Whether `value` is a SillyTavern regex script, or a list of them.
+pub fn is_regex(value: &Value) -> bool {
+    let one = |v: &Value| v.get("findRegex").is_some_and(Value::is_string);
+    match value {
+        Value::Array(items) => !items.is_empty() && items.iter().all(one),
+        other => one(other),
+    }
+}
+
+/// SillyTavern regex scripts (one, or a list), as shima's. Whether each is
+/// switched on belongs to where it's used, so `disabled` is not kept.
+pub fn regexes(value: &Value) -> Result<Vec<RegexScript>, ImportError> {
+    let items = match value {
+        Value::Array(items) => items.iter().collect(),
+        other => vec![other],
+    };
+    items.into_iter().map(regex_script).collect()
+}
+
+fn regex_script(v: &Value) -> Result<RegexScript, ImportError> {
+    let find = str_of(v, "findRegex").ok_or_else(|| format("not a SillyTavern regex: no `findRegex`"))?;
+    // A pattern without slashes is used as it is, with no flags.
+    let (pattern, flags) = split_slashed(find).unwrap_or_else(|| (find.to_owned(), String::new()));
+    let flag = |c| flags.contains(c);
+    let placement: Vec<i64> = v
+        .get("placement")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_i64)
+        .collect();
+    let affects = match (placement.contains(&1), placement.contains(&2)) {
+        (true, false) => Affects::User,
+        (false, true) => Affects::Character,
+        _ => Affects::Both,
+    };
+    let (display, prompt) =
+        (bool_of(v, "markdownOnly").unwrap_or(false), bool_of(v, "promptOnly").unwrap_or(false));
+    let mode = if display || prompt {
+        RegexMode::Ephemeral { display, prompt }
+    } else {
+        RegexMode::Overwrite { on_edit: bool_of(v, "runOnEdit").unwrap_or(false) }
+    };
+    let depth = |key| int_of(v, key).and_then(|n| u32::try_from(n).ok());
+    let trim = match v.get("trimStrings") {
+        Some(Value::Array(items)) => {
+            items.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned).collect()
+        }
+        _ => Vec::new(),
+    };
+    Ok(RegexScript {
+        name: str_of(v, "scriptName")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or("Imported")
+            .to_owned(),
+        pattern,
+        flags: RegexFlags {
+            all: flag('g'),
+            ignore_case: flag('i'),
+            multiline: flag('m'),
+            dot_all: flag('s'),
+        },
+        replacement: str_of(v, "replaceString").unwrap_or_default().to_owned(),
+        trim,
+        affects,
+        mode,
+        min_depth: depth("minDepth"),
+        max_depth: depth("maxDepth"),
+        macros_in_pattern: int_of(v, "substituteRegex").is_some_and(|n| n > 0),
+        ..RegexScript::new("")
+    })
+}
+
+/// A script as SillyTavern writes one.
+pub fn regex_export(script: &RegexScript) -> Value {
+    let placement: &[u8] = match script.affects {
+        Affects::Both => &[1, 2],
+        Affects::User => &[1],
+        Affects::Character => &[2],
+    };
+    let (markdown_only, prompt_only, run_on_edit) = match script.mode {
+        RegexMode::Ephemeral { display, prompt } => (display, prompt, false),
+        RegexMode::Overwrite { on_edit } => (false, false, on_edit),
+    };
+    serde_json::json!({
+        "id": script.id.to_string(),
+        "scriptName": script.name,
+        "findRegex": to_slashed(script),
+        "replaceString": script.replacement,
+        "trimStrings": script.trim,
+        "placement": placement,
+        "disabled": false,
+        "markdownOnly": markdown_only,
+        "promptOnly": prompt_only,
+        "runOnEdit": run_on_edit,
+        // 2: macros in the pattern match their values literally.
+        "substituteRegex": if script.macros_in_pattern { 2 } else { 0 },
+        "minDepth": script.min_depth,
+        "maxDepth": script.max_depth,
+    })
 }
 
 // ------------------------------------------------------------ chats
@@ -540,6 +668,7 @@ mod tests {
     fn presets_follow_prompt_order() {
         let file = json!({
             "temperature": 0.9, "top_p": 1, "top_k": 0, "openai_max_context": 16000, "openai_max_tokens": 300,
+            "stream_openai": false, "names_behavior": 2, "reasoning_effort": "high",
             "prompts": [
                 {"identifier": "main", "name": "Main Prompt", "role": "system", "content": "Be {{char}}.", "system_prompt": true},
                 {"identifier": "chatHistory", "name": "Chat History", "marker": true, "system_prompt": true},
@@ -581,6 +710,33 @@ mod tests {
         assert_eq!(p.sampling.temperature, Some(0.9));
         assert_eq!(p.sampling.top_k, None);
         assert_eq!((p.sampling.context_tokens, p.sampling.max_tokens), (16000, 300));
+        assert!(!p.reply.stream && p.reply.names_in_prompt && p.reply.strip_char_name);
+        assert_eq!(p.reply.reasoning, Reasoning::High);
+    }
+
+    #[test]
+    fn regex_scripts_both_ways() {
+        let file = json!([{
+            "scriptName": "Italics", "findRegex": "/\\*(.+?)\\*/gi", "replaceString": "<i>$1</i>",
+            "trimStrings": ["!"], "placement": [2], "disabled": true, "markdownOnly": true, "promptOnly": false,
+            "substituteRegex": 0, "minDepth": null, "maxDepth": 3
+        }, {"scriptName": "Fix", "findRegex": "teh", "replaceString": "the", "placement": [1, 2], "runOnEdit": true}]);
+        assert!(is_regex(&file) && is_regex(&file[0]) && !is_regex(&json!({"entries": {}})));
+        let [italics, fix] = &regexes(&file).unwrap()[..] else { panic!("two scripts") };
+        assert_eq!(
+            (italics.pattern.as_str(), italics.flags.all, italics.flags.ignore_case),
+            (r"\*(.+?)\*", true, true)
+        );
+        assert_eq!(italics.affects, Affects::Character);
+        assert_eq!(italics.mode, RegexMode::Ephemeral { display: true, prompt: false });
+        assert_eq!((italics.min_depth, italics.max_depth), (None, Some(3)));
+        assert_eq!(fix.mode, RegexMode::Overwrite { on_edit: true });
+        assert!(!fix.flags.all, "no slashes, no flags");
+
+        let back = regex_export(italics);
+        assert_eq!(back["findRegex"], r"/\*(.+?)\*/gi");
+        assert_eq!(back["placement"], json!([2]));
+        assert_eq!(regexes(&back).unwrap()[0], *italics);
     }
 
     #[test]

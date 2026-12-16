@@ -77,6 +77,7 @@ pub const SECTIONS: &[Section] = &[
         parent: Some("/connections"),
     },
     Section { path: "/presets", label: "Presets", icon: Ic::Presets, group: Group::Generation, parent: None },
+    Section { path: "/regexes", label: "Regexes", icon: Ic::Regex, group: Group::Generation, parent: None },
     Section { path: "/settings", label: "Settings", icon: Ic::Settings, group: Group::App, parent: None },
 ];
 

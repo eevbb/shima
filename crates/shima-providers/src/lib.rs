@@ -11,6 +11,7 @@ mod anthropic;
 mod gemini;
 mod normalize;
 mod openai;
+mod reasoning;
 mod sse;
 
 use std::time::Duration;
@@ -20,6 +21,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 use shima_core::Role;
 use shima_protocol::connections::{AuthHeader, ModelInfo, ProviderKind, Usage, WireApi};
+pub use shima_protocol::presets::Reasoning;
 
 pub use anthropic::DEFAULT_API_VERSION as ANTHROPIC_DEFAULT_VERSION;
 pub use reqwest;
@@ -49,15 +51,38 @@ impl Sampling {
     pub fn for_provider(&self, provider: ProviderKind) -> Sampling {
         use shima_protocol::connections::SamplingParam as P;
         let keep = |p: P| provider.supports(p);
+        // Within the range the provider accepts.
+        let float = |p: P, v: Option<f64>| {
+            v.filter(|_| keep(p)).map(|v| match p.range(provider) {
+                Some((lo, hi)) => v.clamp(lo, hi),
+                None => v,
+            })
+        };
         Sampling {
             max_tokens: self.max_tokens,
-            temperature: self.temperature.filter(|_| keep(P::Temperature)),
-            top_p: self.top_p.filter(|_| keep(P::TopP)),
+            temperature: float(P::Temperature, self.temperature),
+            top_p: float(P::TopP, self.top_p),
             top_k: self.top_k.filter(|_| keep(P::TopK)),
-            frequency_penalty: self.frequency_penalty.filter(|_| keep(P::FrequencyPenalty)),
-            presence_penalty: self.presence_penalty.filter(|_| keep(P::PresencePenalty)),
+            frequency_penalty: float(P::FrequencyPenalty, self.frequency_penalty),
+            presence_penalty: float(P::PresencePenalty, self.presence_penalty),
             stop: if keep(P::Stop) { self.stop.clone() } else { Vec::new() },
         }
+    }
+}
+
+/// How the reply is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplyOptions {
+    /// Ask for the reply in pieces as it's written.
+    pub stream: bool,
+    pub reasoning: Reasoning,
+    /// Ask for the model's thoughts, where the provider hides them otherwise.
+    pub show_reasoning: bool,
+}
+
+impl Default for ReplyOptions {
+    fn default() -> Self {
+        Self { stream: true, reasoning: Reasoning::Default, show_reasoning: true }
     }
 }
 
@@ -66,6 +91,7 @@ pub struct ChatRequest {
     pub model: String,
     pub messages: Vec<ChatMessage>,
     pub sampling: Sampling,
+    pub options: ReplyOptions,
 }
 
 /// Pieces of the reply as they arrive.

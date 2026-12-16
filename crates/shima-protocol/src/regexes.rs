@@ -1,0 +1,159 @@
+//! Regex scripts: find-and-replace rules for chat messages, applied to
+//! what's shown, what's sent, or the messages themselves.
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Whose messages a script changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Affects {
+    #[default]
+    Both,
+    /// The user's messages (written as a persona).
+    User,
+    Character,
+}
+
+impl Affects {
+    pub const ALL: [Affects; 3] = [Self::Both, Self::User, Self::Character];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Both => "Everyone's messages",
+            Self::User => "Your messages",
+            Self::Character => "The character's messages",
+        }
+    }
+
+    pub fn includes(self, character: bool) -> bool {
+        match self {
+            Self::Both => true,
+            Self::User => !character,
+            Self::Character => character,
+        }
+    }
+}
+
+/// What a script changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RegexMode {
+    /// The message stays as written; only how it's shown and/or sent changes.
+    Ephemeral { display: bool, prompt: bool },
+    /// The message itself is rewritten when it's added to the chat (and,
+    /// with `on_edit`, whenever it's edited).
+    Overwrite { on_edit: bool },
+}
+
+impl Default for RegexMode {
+    fn default() -> Self {
+        Self::Ephemeral { display: true, prompt: false }
+    }
+}
+
+impl RegexMode {
+    /// A script that changes nothing: ephemeral, but neither shown nor sent.
+    pub fn is_idle(self) -> bool {
+        self == Self::Ephemeral { display: false, prompt: false }
+    }
+}
+
+/// A regex's flags, as JavaScript has them (`g`, `i`, `m`, `s`).
+#[allow(clippy::struct_excessive_bools)] // independent flags
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RegexFlags {
+    /// Replace every match, not just the first.
+    pub all: bool,
+    pub ignore_case: bool,
+    /// `^` and `$` match at each line, not just the ends of the text.
+    pub multiline: bool,
+    /// `.` matches line breaks too.
+    pub dot_all: bool,
+}
+
+impl Default for RegexFlags {
+    fn default() -> Self {
+        Self { all: true, ignore_case: false, multiline: false, dot_all: false }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegexScript {
+    pub id: Uuid,
+    pub name: String,
+    /// The pattern, without slashes or flags.
+    pub pattern: String,
+    #[serde(default)]
+    pub flags: RegexFlags,
+    /// `$1`, `$<name>` and `{{match}}` insert what matched; macros such as
+    /// `{{char}}` are filled in.
+    #[serde(default)]
+    pub replacement: String,
+    /// Removed from what matched before it's inserted.
+    #[serde(default)]
+    pub trim: Vec<String>,
+    #[serde(default)]
+    pub affects: Affects,
+    #[serde(default)]
+    pub mode: RegexMode,
+    /// Only messages this many from the end or more (0 is the latest).
+    #[serde(default)]
+    pub min_depth: Option<u32>,
+    /// Only messages this many from the end or fewer.
+    #[serde(default)]
+    pub max_depth: Option<u32>,
+    /// Fill in macros (`{{char}}`, `{{user}}`) in the pattern, matching
+    /// their values as plain text.
+    #[serde(default)]
+    pub macros_in_pattern: bool,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+impl RegexScript {
+    pub fn new(name: &str) -> Self {
+        Self {
+            id: Uuid::nil(),
+            name: name.to_owned(),
+            pattern: String::new(),
+            flags: RegexFlags::default(),
+            replacement: String::new(),
+            trim: Vec::new(),
+            affects: Affects::Both,
+            mode: RegexMode::default(),
+            min_depth: None,
+            max_depth: None,
+            macros_in_pattern: false,
+            updated_at: 0,
+        }
+    }
+
+    /// Whether it applies to a message `depth` from the end.
+    pub fn at_depth(&self, depth: usize) -> bool {
+        let depth = u32::try_from(depth).unwrap_or(u32::MAX);
+        self.min_depth.is_none_or(|min| depth >= min) && self.max_depth.is_none_or(|max| depth <= max)
+    }
+}
+
+/// A script used somewhere (everywhere, a preset, a character), and
+/// whether it's switched on there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegexUse {
+    pub id: Uuid,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// `GET /api/chats/{id}/regexes`: the scripts a chat's messages go through,
+/// in order (global, then the preset's, then the character's), switched on
+/// only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatRegexes {
+    pub scripts: Vec<RegexScript>,
+}

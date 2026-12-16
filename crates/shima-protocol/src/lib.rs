@@ -7,6 +7,7 @@
 
 pub mod chat;
 pub mod presets;
+pub mod regexes;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -180,6 +181,12 @@ pub mod connections {
                 FrequencyPenalty | PresencePenalty => self != Self::Anthropic,
             }
         }
+
+        /// Whether requests to this provider carry the preset's reasoning
+        /// choice (models that can't take it ignore or reject it).
+        pub fn supports_reasoning(self) -> bool {
+            self != Self::Mistral
+        }
     }
 
     /// The optional sampling settings of a preset.
@@ -206,6 +213,30 @@ pub mod connections {
         /// Sent to every provider.
         pub fn shared(self) -> bool {
             ProviderKind::ALL.iter().all(|p| p.supports(self))
+        }
+
+        /// The values `provider` accepts, for settings that have a range.
+        /// Values outside it are brought within before sending.
+        pub fn range(self, provider: ProviderKind) -> Option<(f64, f64)> {
+            match self {
+                Self::Temperature => Some(match provider {
+                    ProviderKind::Anthropic => (0.0, 1.0),
+                    ProviderKind::Mistral => (0.0, 1.5),
+                    _ => (0.0, 2.0),
+                }),
+                Self::TopP => Some((0.0, 1.0)),
+                Self::FrequencyPenalty | Self::PresencePenalty => Some((-2.0, 2.0)),
+                Self::TopK | Self::Stop => None,
+            }
+        }
+
+        /// The widest range across providers, for showing settings
+        /// regardless of the provider.
+        pub fn widest_range(self) -> Option<(f64, f64)> {
+            ProviderKind::ALL
+                .iter()
+                .filter_map(|p| self.range(*p))
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
         }
     }
 
@@ -387,6 +418,9 @@ pub mod characters {
         /// Standalone lorebooks linked to this character.
         #[serde(default)]
         pub lorebooks: Vec<Uuid>,
+        /// Regex scripts used in this character's chats.
+        #[serde(default)]
+        pub regexes: Vec<crate::regexes::RegexUse>,
         #[serde(flatten)]
         pub defaults: CharacterDefaults,
     }
@@ -459,6 +493,8 @@ pub mod settings {
         pub preset_id: Option<Uuid>,
         /// Standalone lorebooks used in all of this user's chats.
         pub lorebook_ids: Vec<Uuid>,
+        /// Regex scripts used in all of this user's chats.
+        pub regexes: Vec<crate::regexes::RegexUse>,
     }
 
     impl UserSettings {
@@ -479,6 +515,7 @@ pub mod settings {
         connection_id: Option<Uuid>,
         preset_id: Option<Uuid>,
         lorebook_ids: Vec<Uuid>,
+        regexes: Vec<crate::regexes::RegexUse>,
         /// Before personas: one name and description.
         display_name: String,
         persona: String,
@@ -504,6 +541,7 @@ pub mod settings {
                 connection_id: s.connection_id,
                 preset_id: s.preset_id,
                 lorebook_ids: s.lorebook_ids,
+                regexes: s.regexes,
             }
         }
     }
@@ -557,6 +595,12 @@ pub mod usage {
         Connection,
         Lorebook,
         Key,
+        Regex,
+    }
+
+    impl Used {
+        pub const ALL: [Used; 6] =
+            [Used::Persona, Used::Preset, Used::Connection, Used::Lorebook, Used::Key, Used::Regex];
     }
 
     /// Milliseconds since the epoch, by kind and id; what was never used
@@ -569,6 +613,7 @@ pub mod usage {
         pub connections: HashMap<Uuid, u64>,
         pub lorebooks: HashMap<Uuid, u64>,
         pub keys: HashMap<Uuid, u64>,
+        pub regexes: HashMap<Uuid, u64>,
     }
 
     impl LastUsed {
@@ -579,6 +624,7 @@ pub mod usage {
                 Used::Connection => &self.connections,
                 Used::Lorebook => &self.lorebooks,
                 Used::Key => &self.keys,
+                Used::Regex => &self.regexes,
             }
         }
 
@@ -589,6 +635,7 @@ pub mod usage {
                 Used::Connection => &mut self.connections,
                 Used::Lorebook => &mut self.lorebooks,
                 Used::Key => &mut self.keys,
+                Used::Regex => &mut self.regexes,
             }
         }
 
@@ -666,6 +713,7 @@ pub mod ws {
         Settings,
         Presets,
         Lorebooks,
+        Regexes,
         /// When things were last used (`usage::LastUsed`).
         Usage,
     }

@@ -93,7 +93,7 @@ async fn import(
 }
 
 async fn update(
-    AuthUser(_): AuthUser,
+    AuthUser(user): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     if_match: IfMatch,
@@ -106,6 +106,7 @@ async fn update(
     }
     let preset = state.presets.update(id, preset).await?;
     state.notify(Resource::Presets);
+    state.used(user.id, crate::usage::regexes_added(&current.regexes, &preset.regexes)).await;
     Ok(versioned(&preset))
 }
 

@@ -17,6 +17,7 @@ use shima_protocol::characters::{
     card_lorebook_name,
 };
 use shima_protocol::chat::CharacterId;
+use shima_protocol::regexes::RegexUse;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -33,6 +34,9 @@ struct Meta {
     /// Standalone lorebooks linked to the character.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lorebooks: Vec<Uuid>,
+    /// Regex scripts used in the character's chats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    regexes: Vec<RegexUse>,
     #[serde(default, flatten)]
     defaults: CharacterDefaults,
 }
@@ -212,6 +216,7 @@ impl CharacterStore {
             }),
             asset_count: d.assets.as_ref().map_or(0, Vec::len),
             lorebooks: entry.meta.lorebooks.clone(),
+            regexes: entry.meta.regexes.clone(),
             defaults: entry.meta.defaults,
         })
     }
@@ -252,6 +257,19 @@ impl CharacterStore {
                 b.give_entries_ids();
                 b
             });
+            Ok(())
+        })
+        .await
+    }
+
+    /// The regex scripts used in a character's chats.
+    pub async fn regexes(&self, id: CharacterId) -> Vec<RegexUse> {
+        self.entries.read().await.get(&id).map(|e| e.meta.regexes.clone()).unwrap_or_default()
+    }
+
+    pub async fn set_regexes(&self, id: CharacterId, uses: Vec<RegexUse>) -> Result<(), CharacterError> {
+        self.modify(id, |_, meta| {
+            meta.regexes = uses;
             Ok(())
         })
         .await
@@ -313,6 +331,7 @@ impl CharacterStore {
             updated_at: now,
             source_file: original.as_ref().map(|o| o.1.clone()),
             lorebooks: Vec::new(),
+            regexes: Vec::new(),
             defaults: CharacterDefaults::default(),
         };
         storage::write_atomic(&dir.join("card.json"), card::to_json_v3(&card)).await?;

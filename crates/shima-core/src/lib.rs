@@ -11,6 +11,7 @@ pub mod lorebook;
 pub mod macros;
 pub mod merge;
 pub mod prompt;
+pub mod rewrite;
 pub mod sillytavern;
 pub mod tokens;
 

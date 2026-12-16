@@ -12,6 +12,7 @@ use crate::config::Config;
 use crate::connections::ConnectionStore;
 use crate::lorebooks::LorebookStore;
 use crate::presets::PresetStore;
+use crate::regexes::RegexStore;
 use crate::sessions::SessionStore;
 use crate::settings::SettingsStore;
 use crate::users::UserStore;
@@ -28,6 +29,7 @@ pub struct Inner {
     pub settings: SettingsStore,
     pub presets: PresetStore,
     pub lorebooks: LorebookStore,
+    pub regexes: RegexStore,
     pub usage: crate::usage::UsageStore,
     pub chats: ChatHub,
     /// Checks and applies saves of versioned things one at a time.

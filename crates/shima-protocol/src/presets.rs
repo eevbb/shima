@@ -158,6 +158,67 @@ impl Default for SamplingSettings {
     }
 }
 
+/// How much a model thinks before it replies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reasoning {
+    /// Send nothing: the model does what it does by default.
+    #[default]
+    Default,
+    Off,
+    Low,
+    Medium,
+    High,
+    Max,
+}
+
+impl Reasoning {
+    pub const ALL: [Reasoning; 6] =
+        [Self::Default, Self::Off, Self::Low, Self::Medium, Self::High, Self::Max];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Model's default",
+            Self::Off => "Off",
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Max => "Max",
+        }
+    }
+}
+
+/// How replies are requested and how the chat is sent.
+#[allow(clippy::struct_excessive_bools)] // independent switches, each its own setting
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReplySettings {
+    /// Show the reply as it's written, rather than all at once.
+    pub stream: bool,
+    /// Start each chat message in the prompt with `Name: `.
+    pub names_in_prompt: bool,
+    /// Remove `{{char}}:` from the start of replies.
+    pub strip_char_name: bool,
+    /// Send consecutive system messages as one.
+    pub squash_system: bool,
+    pub reasoning: Reasoning,
+    /// Ask for the model's thoughts, and keep them with the reply.
+    pub show_reasoning: bool,
+}
+
+impl Default for ReplySettings {
+    fn default() -> Self {
+        Self {
+            stream: true,
+            names_in_prompt: false,
+            strip_char_name: true,
+            squash_system: false,
+            reasoning: Reasoning::Default,
+            show_reasoning: true,
+        }
+    }
+}
+
 /// Defaults for lorebook scanning (a lorebook's own settings win).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -189,6 +250,11 @@ pub struct Preset {
     #[serde(default)]
     pub lore: LoreSettings,
     #[serde(default)]
+    pub reply: ReplySettings,
+    /// Regex scripts used with this preset.
+    #[serde(default)]
+    pub regexes: Vec<crate::regexes::RegexUse>,
+    #[serde(default)]
     pub updated_at: u64,
 }
 
@@ -202,6 +268,10 @@ struct StoredPreset {
     sampling: SamplingSettings,
     #[serde(default)]
     lore: LoreSettings,
+    #[serde(default)]
+    reply: ReplySettings,
+    #[serde(default)]
+    regexes: Vec<crate::regexes::RegexUse>,
     #[serde(default)]
     updated_at: u64,
     /// Before card overrides were per block: one switch for both.
@@ -217,7 +287,16 @@ impl From<StoredPreset> for Preset {
                 b.allow_card_override = false;
             }
         }
-        Self { id: p.id, name: p.name, blocks, sampling: p.sampling, lore: p.lore, updated_at: p.updated_at }
+        Self {
+            id: p.id,
+            name: p.name,
+            blocks,
+            sampling: p.sampling,
+            lore: p.lore,
+            reply: p.reply,
+            regexes: p.regexes,
+            updated_at: p.updated_at,
+        }
     }
 }
 
@@ -236,6 +315,8 @@ impl Preset {
             blocks,
             sampling: SamplingSettings::default(),
             lore: LoreSettings::default(),
+            reply: ReplySettings::default(),
+            regexes: Vec::new(),
             updated_at: 0,
         }
     }

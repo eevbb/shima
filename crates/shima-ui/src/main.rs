@@ -18,6 +18,7 @@ mod nav;
 mod panel;
 mod presets;
 mod recent;
+mod regexes;
 mod reply_with;
 mod settings;
 mod socket;
@@ -219,6 +220,8 @@ fn PageRoutes() -> impl MatchNestedRoutes + Clone {
         <Route path=path!("/presets/:id") view=presets::PresetPage />
         <Route path=path!("/lorebooks") view=lorebooks::LorebooksPage />
         <Route path=path!("/lorebooks/:id") view=lorebooks::LorebookPage />
+        <Route path=path!("/regexes") view=regexes::RegexesPage />
+        <Route path=path!("/regexes/:id") view=regexes::RegexPage />
         <Route path=path!("/settings") view=settings::SettingsPage />
         <Route path=path!("/personas") view=settings::PersonasPage />
         <Route path=path!("/connections") view=connections::ConnectionsPage />

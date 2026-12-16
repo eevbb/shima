@@ -15,6 +15,8 @@ use crate::tokens::{self, Tokenizer};
 #[derive(Debug, Clone, Copy)]
 pub struct HistoryEntry<'a> {
     pub role: Role,
+    /// Who wrote it, for presets that put names in the prompt.
+    pub name: &'a str,
     pub text: &'a str,
 }
 
@@ -276,7 +278,10 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
     let mut history = Vec::new();
     if has_history {
         for (index, entry) in input.history.iter().enumerate().rev() {
-            let content = render(entry.text, &mut env, RenderMode::Prompt);
+            let mut content = render(entry.text, &mut env, RenderMode::Prompt);
+            if preset.reply.names_in_prompt && entry.role != Role::System && !entry.name.trim().is_empty() {
+                content = format!("{}: {content}", entry.name.trim());
+            }
             let tokens = message_tokens(tokenizer, &content);
             if tokens > budget && !history.is_empty() {
                 break;
@@ -366,7 +371,8 @@ mod tests {
     }
 
     fn h(role: Role, text: &str) -> HistoryEntry<'_> {
-        HistoryEntry { role, text }
+        let name = if role == Role::User { "Ann" } else { "Bob" };
+        HistoryEntry { role, name, text }
     }
 
     fn input<'a>(
@@ -413,6 +419,21 @@ mod tests {
         assert_eq!(out.parts[4].source, PartSource::History { index: 0 });
         assert_eq!((out.history_used, out.history_total), (2, 2));
         assert_eq!(out.tokens, out.parts.iter().map(|p| p.tokens).sum::<usize>());
+    }
+
+    #[test]
+    fn names_start_messages_when_asked() {
+        let (card, mut preset) = (card(), Preset::default_named("Default"));
+        preset.reply.names_in_prompt = true;
+        let history = [h(Role::Assistant, "Hi"), h(Role::User, "Hello"), h(Role::System, "Night falls.")];
+        let out = assemble(&input(&preset, &card, &history));
+        let chat: Vec<&str> = out
+            .parts
+            .iter()
+            .filter(|p| matches!(p.source, PartSource::History { .. }))
+            .map(|p| p.content.as_str())
+            .collect();
+        assert_eq!(chat, ["Bob: Hi", "Ann: Hello", "Night falls."]);
     }
 
     #[test]

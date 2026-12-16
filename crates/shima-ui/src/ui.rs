@@ -61,6 +61,8 @@ pub enum Ic {
     /// A new swipe.
     Regenerate,
     Swipes,
+    /// A regex script: `.*`.
+    Regex,
 }
 
 impl Ic {
@@ -111,6 +113,7 @@ impl Ic {
             Ic::Regenerate => {
                 "M3 12a9 9 0 0 1 15.36-6.36L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16M3 21v-5h5"
             }
+            Ic::Regex => "M17 3v10M12.67 5.5l8.66 5M12.67 10.5l8.66-5M4 16h4v4H4z",
             Ic::Document => {
                 "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8"
             }
@@ -320,7 +323,7 @@ pub fn Field(
     let head = view! {
         <span class="field-head">
             <span class="field-label">{label}{explain}</span>
-            {badge.map(|b| b.run())}
+            {badge.map(|b| move || b.run())}
         </span>
     };
     if group {
@@ -1207,6 +1210,62 @@ where
     T: PartialEq + Clone + Send + Sync + 'static,
 {
     view! { <ParsedInput value format parse on_change placeholder disabled class inputmode="decimal" /> }
+}
+
+/// An optional number with a known range: a slider, the number to type in,
+/// and a button to clear it. Empty means "the provider's default"; the
+/// slider then rests at `neutral`, greyed out.
+#[component]
+pub fn RangeField(
+    #[prop(into)] value: Signal<Option<f64>>,
+    /// The values the slider covers.
+    #[prop(into)]
+    range: Signal<(f64, f64)>,
+    neutral: f64,
+    on_change: impl Fn(Option<f64>) + Copy + Send + Sync + 'static,
+    #[prop(default = None)] label: Option<String>,
+) -> impl IntoView {
+    let at = move || {
+        let (lo, hi) = range.get();
+        value.get().unwrap_or(neutral).clamp(lo, hi).to_string()
+    };
+    // What's sent when the value is outside the range.
+    let sent_as = move || {
+        let (lo, hi) = range.get();
+        value.get().filter(|v| !(lo..=hi).contains(v)).map(|v| format!("Sent as {}", v.clamp(lo, hi)))
+    };
+    let slider_label = label.clone();
+    view! {
+        <span class="range-field" class:unset=move || value.get().is_none()>
+            <input
+                type="range"
+                min=move || range.get().0
+                max=move || range.get().1
+                step="0.01"
+                prop:value=at
+                aria-label=slider_label
+                on:input=move |ev| {
+                    if let Ok(v) = event_target_value(&ev).parse::<f64>() {
+                        on_change(Some((v * 100.0).round() / 100.0));
+                    }
+                }
+            />
+            <span class="range-number">
+                <ParsedInput
+                    value
+                    format=num::show_opt
+                    parse=num::opt
+                    on_change
+                    placeholder="default"
+                    inputmode="decimal"
+                    aria_label=label
+                />
+                <button type="button" class="icon" title="Clear (use the default)" disabled=move || value.get().is_none()
+                    on:click=move |_| on_change(None)><Icon icon=Ic::Close /></button>
+            </span>
+            {move || sent_as().map(|text| view! { <span class="hint warn-text">{text}</span> })}
+        </span>
+    }
 }
 
 /// A whole number with up/down arrows (and the arrow keys) beside it.

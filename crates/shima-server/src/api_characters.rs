@@ -12,6 +12,7 @@ use shima_protocol::characters::{
     CharacterDefaults, CharacterDetail, CharacterFields, CharacterRenamed, CharacterSummary, ExportFormat,
     RenameCharacter, card_lorebook_name,
 };
+use shima_protocol::regexes::RegexUse;
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -44,6 +45,7 @@ pub fn routes() -> Router<AppState> {
             post(import_lorebook).layer(DefaultBodyLimit::max(crate::api_lorebooks::MAX_BOOK_BYTES)),
         )
         .route("/{id}/lorebooks", put(set_linked_lorebooks))
+        .route("/{id}/regexes", put(set_regexes))
         .route("/{id}/defaults", put(set_defaults))
         .route("/{id}/rename", post(rename))
 }
@@ -128,6 +130,23 @@ async fn set_linked_lorebooks(
     let old = state.characters.linked_lorebooks(id).await;
     let added: Vec<_> = ids.iter().filter(|b| !old.contains(b)).map(|b| (Used::Lorebook, *b)).collect();
     state.characters.set_linked_lorebooks(id, ids).await?;
+    state.notify(Resource::Characters);
+    state.used(user.id, added).await;
+    Ok(Json(state.characters.detail(id).await?))
+}
+
+/// Set the regex scripts the character's chats use (replacing the list).
+async fn set_regexes(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(mut scripts): Json<Vec<RegexUse>>,
+) -> ApiResult<Json<CharacterDetail>> {
+    let known: Vec<Uuid> = state.regexes.list().await.iter().map(|s| s.id).collect();
+    crate::regexes::tidy_uses(&mut scripts, |id| known.contains(&id));
+    let old = state.characters.regexes(id).await;
+    let added = crate::usage::regexes_added(&old, &scripts);
+    state.characters.set_regexes(id, scripts).await?;
     state.notify(Resource::Characters);
     state.used(user.id, added).await;
     Ok(Json(state.characters.detail(id).await?))

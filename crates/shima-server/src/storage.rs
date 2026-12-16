@@ -62,6 +62,10 @@ impl DataDir {
         self.root.join("lorebooks")
     }
 
+    pub fn regexes_dir(&self) -> PathBuf {
+        self.root.join("regexes")
+    }
+
     pub fn chats_dir(&self) -> PathBuf {
         self.root.join("chats")
     }

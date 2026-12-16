@@ -35,7 +35,7 @@ pub(crate) fn build(endpoint: &Endpoint, request: &ChatRequest) -> Result<(Strin
     let mut body = Map::new();
     body.insert("model".into(), request.model.clone().into());
     body.insert("max_tokens".into(), s.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS).into());
-    body.insert("stream".into(), true.into());
+    body.insert("stream".into(), request.options.stream.into());
     if let Some(system) = shaped.system {
         body.insert("system".into(), system.into());
     }
@@ -55,6 +55,8 @@ pub(crate) fn build(endpoint: &Endpoint, request: &ChatRequest) -> Result<(Strin
             body.insert("top_k".into(), k.into());
         }
     }
+    let o = request.options;
+    crate::reasoning::anthropic(&mut body, &request.model, o.reasoning, o.show_reasoning);
     Ok((endpoint.url("/messages")?, Value::Object(body)))
 }
 

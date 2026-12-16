@@ -8,6 +8,7 @@
 pub mod actor;
 pub mod choice;
 pub mod log;
+mod name_strip;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

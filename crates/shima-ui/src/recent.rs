@@ -58,7 +58,7 @@ impl Recent {
 
 /// `server`'s times into `mine`, the later of each.
 fn merge(mine: &mut LastUsed, server: &LastUsed) {
-    for kind in [Used::Persona, Used::Preset, Used::Connection, Used::Lorebook, Used::Key] {
+    for kind in Used::ALL {
         for (id, at) in server.of(kind) {
             let t = mine.of_mut(kind).entry(*id).or_insert(0);
             *t = (*t).max(*at);

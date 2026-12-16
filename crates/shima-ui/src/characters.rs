@@ -7,6 +7,7 @@ use leptos::task::spawn_local;
 use leptos_router::hooks::{use_params_map, use_query_map};
 use shima_protocol::characters::{CharacterDefaults, CharacterDetail, CharacterFields, RenameCharacter};
 use shima_protocol::presets::TokensRequest;
+use shima_protocol::regexes::RegexUse;
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -19,6 +20,7 @@ use crate::dialog::{Yes, confirm};
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker, LorebookRow};
 use crate::panel::{Here, links, with_param};
 use crate::recent::recent;
+use crate::regexes::RegexPicker;
 use crate::socket::Socket;
 use crate::tokens::token_counts;
 use crate::ui::{Actions, Choose, Field, Ic, Icon, Lead, ListInput, Modal, PageHeader, Pick};
@@ -366,6 +368,7 @@ fn CharacterDetailView(
     let first = StoredValue::new(detail);
     let current = Memo::new(move |_| live.get().unwrap_or_else(|| first.get_value()));
     let linked = Signal::derive(move || current.with(|d| d.lorebooks.clone()));
+    let regexes = Signal::derive(move || current.with(|d| d.regexes.clone()));
     let defaults = Signal::derive(move || current.with(|d| d.defaults));
     let error = RwSignal::new(None::<String>);
     let links = links();
@@ -392,6 +395,13 @@ fn CharacterDetailView(
                 });
             },
         );
+    };
+    let set_regexes = move |uses: Vec<RegexUse>| {
+        spawn_local(async move {
+            if let Err(e) = api::set_character_regexes(id, &uses).await {
+                error.set(Some(e));
+            }
+        });
     };
     let set_linked = move |ids: Vec<Uuid>| {
         spawn_local(async move {
@@ -584,6 +594,11 @@ fn CharacterDetailView(
                 <h2>"Lorebooks"</h2>
                 <p class="hint">"Used in every chat with this character."</p>
                 <LorebookPicker selected=linked locked=card_book on_change=set_linked />
+            </section>
+            <section class="card stack">
+                <h2>"Regexes"</h2>
+                <p class="hint">"Used in every chat with this character, after the global and preset ones."</p>
+                <RegexPicker selected=regexes on_change=set_regexes />
             </section>
             <ChatDefaults id defaults error />
         }

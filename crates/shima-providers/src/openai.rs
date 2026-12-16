@@ -23,16 +23,18 @@ pub(crate) fn build(endpoint: &Endpoint, request: &ChatRequest) -> Result<(Strin
     let mut body = Map::new();
     body.insert("model".into(), request.model.clone().into());
     body.insert("messages".into(), messages.into());
-    body.insert("stream".into(), true.into());
+    body.insert("stream".into(), request.options.stream.into());
     // Usage in the stream; not every compatible server accepts the option.
-    if matches!(
-        provider,
-        ProviderKind::OpenAi
-            | ProviderKind::OpenRouter
-            | ProviderKind::DeepSeek
-            | ProviderKind::Groq
-            | ProviderKind::XAi
-    ) {
+    if request.options.stream
+        && matches!(
+            provider,
+            ProviderKind::OpenAi
+                | ProviderKind::OpenRouter
+                | ProviderKind::DeepSeek
+                | ProviderKind::Groq
+                | ProviderKind::XAi
+        )
+    {
         body.insert("stream_options".into(), json!({"include_usage": true}));
     }
     let s = &request.sampling;
@@ -56,6 +58,10 @@ pub(crate) fn build(endpoint: &Endpoint, request: &ChatRequest) -> Result<(Strin
     }
     if !s.stop.is_empty() {
         body.insert("stop".into(), s.stop.clone().into());
+    }
+    let o = request.options;
+    for (key, value) in crate::reasoning::openai(provider, o.reasoning, o.show_reasoning) {
+        body.insert(key.into(), value);
     }
     Ok((endpoint.url("/chat/completions")?, Value::Object(body)))
 }

@@ -26,14 +26,19 @@ use shima_protocol::settings::UserSettings;
 use shima_protocol::usage::Used;
 use shima_protocol::ws::{ChatSync, Resource, ServerMsg};
 use shima_protocol::{UserId, UserInfo};
-use shima_providers::{ChatMessage, ChatRequest, Completion, Endpoint, Sampling, StreamEvent};
+use shima_providers::{ChatMessage, ChatRequest, Completion, Endpoint, ReplyOptions, Sampling, StreamEvent};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::log;
+use super::name_strip::NameStrip;
 use crate::state::AppState;
 use crate::users::now_ms;
+use shima_core::macros::MapEnv;
+use shima_core::prompt::macro_env;
+use shima_core::rewrite::{Purpose, Rules};
+use shima_protocol::regexes::RegexScript;
 
 /// Where a connection's messages go.
 pub type Outbox = mpsc::UnboundedSender<ServerMsg>;
@@ -128,6 +133,23 @@ pub fn playing(user: &UserInfo, settings: &UserSettings, chosen: Option<Uuid>) -
     }
 }
 
+/// A chat's regex scripts that are switched on, in the order they run:
+/// the user's global ones, the preset's, then the character's.
+pub async fn regex_scripts(
+    state: &AppState,
+    settings: &UserSettings,
+    preset: &Preset,
+    character_id: Option<Uuid>,
+) -> Vec<RegexScript> {
+    let regexes = &state.regexes;
+    let mut scripts = regexes.enabled(&settings.regexes).await;
+    scripts.extend(regexes.enabled(&preset.regexes).await);
+    if let Some(id) = character_id {
+        scripts.extend(regexes.enabled(&state.characters.regexes(id).await).await);
+    }
+    scripts
+}
+
 enum GenMsg {
     Delta(StreamEvent),
     Done(Result<Completion, String>),
@@ -145,6 +167,12 @@ struct Running {
     swipe: usize,
     base_text: String,
     base_reasoning: String,
+    /// Removes the character's name from the start of the reply.
+    strip: NameStrip,
+    /// Keep the model's thoughts.
+    keep_reasoning: bool,
+    /// The regex scripts that rewrite the finished reply.
+    rewrite: (Rules, MapEnv),
 }
 
 /// Everything needed to generate, gathered before anything changes.
@@ -164,6 +192,17 @@ struct PromptContext {
     /// Lorebooks to scan, with their names: the chat's, the character's
     /// (embedded, then linked) and the user's global ones.
     books: Vec<(String, Arc<Lorebook>)>,
+    /// Regex scripts, in the order they run.
+    scripts: Vec<RegexScript>,
+}
+
+impl PromptContext {
+    /// The regex scripts, ready to run, and the macro values they use.
+    fn rules(&self) -> (Rules, MapEnv) {
+        let p = &self.playing;
+        let mut env = macro_env(&self.card, &p.name, &p.description, Uuid::new_v4().as_u64_pair().0);
+        (Rules::new(self.scripts.clone(), &mut env), env)
+    }
 }
 
 struct Actor {
@@ -400,6 +439,7 @@ impl Actor {
                 self.check_idle()?;
                 let prepared = self.prepare(user).await?;
                 if !text.trim().is_empty() {
+                    let text = self.rewrite(user, text, Purpose::Added, as_character, 0).await;
                     let op = if as_character {
                         Self::message_by(self.character_author().await?, text)
                     } else {
@@ -412,6 +452,7 @@ impl Actor {
             }
             ChatCommand::Post { text, as_character } => {
                 self.check_idle()?;
+                let text = self.rewrite(user, text, Purpose::Added, as_character, 0).await;
                 let op = if as_character {
                     Self::message_by(self.character_author().await?, text)
                 } else {
@@ -461,6 +502,10 @@ impl Actor {
                 if message.rev != expected_rev {
                     return Err("This message was changed elsewhere; look again before editing.".into());
                 }
+                let character = message.author.is_character();
+                let index = self.chat.messages.iter().position(|m| m.id == message_id).unwrap_or(0);
+                let depth = self.chat.messages.len().saturating_sub(index + 1);
+                let text = self.rewrite(user, text, Purpose::Edited, character, depth).await;
                 let op = ChatOp::SwipeEdited { message_id, swipe, text, reasoning: None, gen_info: None };
                 self.commit(vec![op], by).await
             }
@@ -637,7 +682,40 @@ impl Actor {
         add_books(&settings.lorebook_ids, &mut books).await;
         let playing = playing(user, &settings, header.persona_id);
         let tokenizer = super::choice::tokenizer(state, &settings).await;
-        Ok(PromptContext { card, tokenizer, playing, preset, books })
+        let scripts = self.regex_scripts(&settings, &preset).await;
+        Ok(PromptContext { card, tokenizer, playing, preset, books, scripts })
+    }
+
+    async fn regex_scripts(&self, settings: &UserSettings, preset: &Preset) -> Vec<RegexScript> {
+        regex_scripts(&self.state, settings, preset, self.chat.header.character_id).await
+    }
+
+    /// `text` as the regex scripts that rewrite messages leave it, for a
+    /// message `depth` from the end.
+    async fn rewrite(
+        &self,
+        user: &UserInfo,
+        text: String,
+        purpose: Purpose,
+        character: bool,
+        depth: usize,
+    ) -> String {
+        let state = &self.state;
+        let settings = state.settings.get(user.id).await;
+        let character_id = self.chat.header.character_id;
+        let preset = super::choice::preset(state, &settings, character_id).await.0;
+        let scripts = self.regex_scripts(&settings, &preset).await;
+        if !scripts.iter().any(|s| purpose.wants(s.mode)) {
+            return text;
+        }
+        let card = match character_id {
+            Some(id) => state.characters.card(id).await,
+            None => None,
+        };
+        let card = card.unwrap_or_default();
+        let p = playing(user, &settings, self.chat.header.persona_id);
+        let mut env = macro_env(&card, &p.name, &p.description, Uuid::new_v4().as_u64_pair().0);
+        Rules::new(scripts, &mut env).apply(&text, purpose, character, depth, &mut env)
     }
 
     async fn prepare(&self, user: &UserInfo) -> Result<Prepared, String> {
@@ -666,9 +744,20 @@ impl Actor {
             GenerationKind::Swipe => messages.len().saturating_sub(1),
             GenerationKind::New | GenerationKind::Continue => messages.len(),
         };
+        // As the regex scripts for the prompt leave them.
+        let (rules, mut env) = ctx.rules();
+        let texts: Vec<String> = messages[..history_len]
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let depth = history_len - 1 - i;
+                rules.apply(m.text(), Purpose::Prompt, m.author.is_character(), depth, &mut env)
+            })
+            .collect();
         let history: Vec<HistoryEntry<'_>> = messages[..history_len]
             .iter()
-            .map(|m| HistoryEntry { role: role_of(&m.author), text: m.text() })
+            .zip(&texts)
+            .map(|(m, text)| HistoryEntry { role: role_of(&m.author), name: m.author.name(), text })
             .collect();
         let lore: Vec<LoreSource<'_>> =
             ctx.books.iter().map(|(name, book)| LoreSource { name, book }).collect();
@@ -693,13 +782,28 @@ impl Actor {
     fn start(&mut self, p: Prepared, user: &UserInfo, kind: GenerationKind) {
         let prompt = self.assemble(&p.prompt, kind);
         let s = &p.prompt.preset.sampling;
+        let reply = &p.prompt.preset.reply;
+        let mut messages: Vec<ChatMessage> = Vec::with_capacity(prompt.parts.len());
+        for part in prompt.parts {
+            match messages.last_mut() {
+                // Consecutive system messages go as one.
+                Some(last)
+                    if reply.squash_system && last.role == Role::System && part.role == Role::System =>
+                {
+                    last.content.push('\n');
+                    last.content.push_str(&part.content);
+                }
+                _ => messages.push(ChatMessage { role: part.role, content: part.content }),
+            }
+        }
         let request = ChatRequest {
             model: p.model.clone(),
-            messages: prompt
-                .parts
-                .into_iter()
-                .map(|m| ChatMessage { role: m.role, content: m.content })
-                .collect(),
+            messages,
+            options: ReplyOptions {
+                stream: reply.stream,
+                reasoning: reply.reasoning,
+                show_reasoning: reply.show_reasoning,
+            },
             sampling: Sampling {
                 max_tokens: Some(s.max_tokens),
                 temperature: s.temperature,
@@ -760,6 +864,13 @@ impl Actor {
             swipe,
             base_text,
             base_reasoning,
+            // A continued reply already has its start.
+            strip: NameStrip::new(
+                &p.prompt.card.data.name,
+                reply.strip_char_name && kind != GenerationKind::Continue,
+            ),
+            keep_reasoning: reply.show_reasoning,
+            rewrite: p.prompt.rules(),
         });
     }
 
@@ -771,9 +882,14 @@ impl Actor {
         let mut next = Some(msg);
         while let Some(msg) = next.take() {
             match msg {
-                GenMsg::Delta(StreamEvent::Text(t)) => text.push_str(&t),
-                GenMsg::Delta(StreamEvent::Reasoning(r)) => reasoning.push_str(&r),
+                GenMsg::Delta(StreamEvent::Text(t)) => text.push_str(&running.strip.push(&t)),
+                GenMsg::Delta(StreamEvent::Reasoning(r)) => {
+                    if running.keep_reasoning {
+                        reasoning.push_str(&r);
+                    }
+                }
                 GenMsg::Done(result) => {
+                    text.push_str(&running.strip.finish());
                     done = Some(result);
                     break;
                 }
@@ -793,8 +909,13 @@ impl Actor {
 
     /// End the running generation: `None` means aborted by a user.
     async fn finish(&mut self, result: Option<Result<Completion, String>>) {
-        let Some(running) = self.running.take() else { return };
+        let Some(mut running) = self.running.take() else { return };
         running.task.abort();
+        // The reply as the regex scripts that rewrite messages leave it.
+        let (rules, env) = &mut running.rewrite;
+        let mut rewritten = |text: &str| rules.apply(text, Purpose::Added, true, 0, env);
+        let reply_text = rewritten(running.generation.text.trim());
+        let continued = rewritten(&format!("{}{}", running.base_text, running.generation.text.trim_end()));
         let g = &running.generation;
         let (finish_reason, usage) = match &result {
             Some(Ok(c)) => (c.finish_reason.clone(), c.usage),
@@ -820,7 +941,7 @@ impl Actor {
             _ => {
                 let now = now_ms();
                 let reply = || Swipe {
-                    text: g.text.trim().to_owned(),
+                    text: reply_text.clone(),
                     reasoning: g.reasoning.trim().to_owned(),
                     created_at: now,
                     gen_info: Some(gen_info.clone()),
@@ -832,7 +953,7 @@ impl Actor {
                     (GenerationKind::Continue, Some(message_id)) => ChatOp::SwipeEdited {
                         message_id,
                         swipe: running.swipe,
-                        text: format!("{}{}", running.base_text, g.text.trim_end()),
+                        text: continued,
                         reasoning: Some(format!("{}{}", running.base_reasoning, g.reasoning)),
                         gen_info: Some(gen_info.clone()),
                     },

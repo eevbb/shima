@@ -1,12 +1,12 @@
 //! When each user last used their personas, presets, connections,
-//! lorebooks and keys (`data/usage.json`), so lists show the latest first.
+//! lorebooks, keys and regexes (`data/usage.json`), so lists show the latest first.
 //!
 //! Kept apart from the things themselves: using a preset isn't a change
 //! to it, so it mustn't bump its version under an open editor.
 //!
 //! What counts as using something: creating it, choosing it (as a default,
 //! for a character or a chat, as a message's author, adding a lorebook
-//! somewhere), and writing a reply with it (connection, its key, preset,
+//! somewhere, adding a regex somewhere), and writing a reply with it (connection, its key, preset,
 //! persona).
 
 use std::collections::HashMap;
@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use shima_protocol::UserId;
+use shima_protocol::regexes::RegexUse;
 use shima_protocol::settings::UserSettings;
 use shima_protocol::usage::{LastUsed, Used};
 use tokio::sync::RwLock;
@@ -74,7 +75,13 @@ pub fn chosen_in_settings(old: &UserSettings, new: &UserSettings) -> Vec<(Used, 
     used.extend(
         new.lorebook_ids.iter().filter(|id| !old.lorebook_ids.contains(id)).map(|id| (Used::Lorebook, *id)),
     );
+    used.extend(regexes_added(&old.regexes, &new.regexes));
     used
+}
+
+/// Scripts newly added to a list of them.
+pub fn regexes_added(old: &[RegexUse], new: &[RegexUse]) -> Vec<(Used, Uuid)> {
+    new.iter().filter(|n| !old.iter().any(|o| o.id == n.id)).map(|n| (Used::Regex, n.id)).collect()
 }
 
 #[cfg(test)]

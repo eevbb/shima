@@ -45,6 +45,8 @@ pub(crate) fn build(endpoint: &Endpoint, request: &ChatRequest) -> Result<(Strin
     set("presencePenalty", s.presence_penalty.map(Value::from));
     set("frequencyPenalty", s.frequency_penalty.map(Value::from));
     set("stopSequences", (!s.stop.is_empty()).then(|| s.stop.clone().into()));
+    let o = request.options;
+    set("thinkingConfig", crate::reasoning::gemini(model, o.reasoning, o.show_reasoning, s.max_tokens));
 
     let mut body = Map::new();
     body.insert("contents".into(), contents.into());
@@ -57,7 +59,8 @@ pub(crate) fn build(endpoint: &Endpoint, request: &ChatRequest) -> Result<(Strin
     let safety: Vec<Value> =
         SAFETY_CATEGORIES.iter().map(|c| json!({"category": c, "threshold": "BLOCK_NONE"})).collect();
     body.insert("safetySettings".into(), safety.into());
-    Ok((endpoint.url(&format!("/models/{model}:streamGenerateContent?alt=sse"))?, Value::Object(body)))
+    let method = if request.options.stream { "streamGenerateContent?alt=sse" } else { "generateContent" };
+    Ok((endpoint.url(&format!("/models/{model}:{method}"))?, Value::Object(body)))
 }
 
 /// One streamed chunk, or a whole (possibly array-wrapped) non-streamed response.

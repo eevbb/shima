@@ -17,6 +17,7 @@ use shima_protocol::connections::{
 };
 use shima_protocol::lorebooks::LorebookSummary;
 use shima_protocol::presets::{AssembledPrompt, Preset, PromptPreview, TokenCounts, TokensRequest};
+use shima_protocol::regexes::{ChatRegexes, RegexScript, RegexUse};
 use shima_protocol::settings::{Persona, UserSettings};
 use uuid::Uuid;
 
@@ -382,6 +383,50 @@ pub async fn delete_preset(id: Uuid) -> Result<(), String> {
 
 pub fn preset_export_url(id: Uuid) -> String {
     format!("/api/presets/{id}/export")
+}
+
+pub async fn list_regexes() -> Result<Vec<RegexScript>, String> {
+    get_json("/api/regexes").await
+}
+
+pub async fn regex(id: Uuid) -> Result<Versioned<RegexScript>, String> {
+    get_versioned(&format!("/api/regexes/{id}")).await
+}
+
+pub async fn create_regex(script: &RegexScript) -> Result<RegexScript, String> {
+    post_json("/api/regexes", script).await
+}
+
+/// Import regex scripts: SillyTavern's (one, or a list) or shima's own.
+pub async fn import_regexes(file: &web_sys::File) -> Result<Vec<RegexScript>, String> {
+    post_blob("/api/regexes/import", file, "application/json").await
+}
+
+pub async fn update_regex(
+    id: Uuid,
+    script: &RegexScript,
+    version: Option<&str>,
+) -> Result<Versioned<RegexScript>, SaveError<RegexScript>> {
+    put_versioned(&format!("/api/regexes/{id}"), script, version).await
+}
+
+pub async fn delete_regex(id: Uuid) -> Result<(), String> {
+    delete(&format!("/api/regexes/{id}")).await
+}
+
+pub fn regex_export_url(id: Uuid) -> String {
+    format!("/api/regexes/{id}/export")
+}
+
+pub const REGEXES_EXPORT_URL: &str = "/api/regexes/export";
+
+pub async fn set_character_regexes(id: Uuid, uses: &[RegexUse]) -> Result<CharacterDetail, String> {
+    put_json(&format!("/api/characters/{id}/regexes"), &uses).await
+}
+
+/// The scripts that change how a chat's messages are shown.
+pub async fn chat_regexes(id: Uuid) -> Result<ChatRegexes, String> {
+    get_json(&format!("/api/chats/{id}/regexes")).await
 }
 
 pub async fn list_lorebooks() -> Result<Vec<LorebookSummary>, String> {

@@ -14,7 +14,7 @@ use shima_protocol::connections::{
 };
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
-use shima_providers::{ChatMessage, ChatRequest, Endpoint, ProviderError, Sampling};
+use shima_providers::{ChatMessage, ChatRequest, Endpoint, ProviderError, ReplyOptions, Sampling};
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
@@ -221,6 +221,7 @@ async fn try_endpoint(state: &AppState, endpoint: &Endpoint, model: String) -> A
             ChatMessage { role: Role::User, content: "Reply with one short, friendly sentence.".into() },
         ],
         sampling: Sampling { max_tokens: Some(1024), ..Sampling::default() },
+        options: ReplyOptions::default(),
     };
     let started = Instant::now();
     let mut ignore = |_| {};

@@ -726,6 +726,23 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none;
 .block-head { user-select: none; }
 .field-foot { display: flex; align-items: baseline; gap: var(--sp-2); }
 
+/* Regex editor */
+.regex-sub { margin-left: 28px; }
+.regex-result {
+  margin: 0; padding: var(--sp-2) 10px; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); font: inherit;
+}
+.regex-error { margin-top: calc(-1 * var(--sp-1)); }
+
+/* An optional number with a range: slider, number, clear. */
+.range-field { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); }
+.range-field input[type=range] { flex: 1; min-width: 96px; accent-color: var(--accent); }
+.range-field.unset input[type=range] { opacity: 0.4; }
+.range-number { display: inline-flex; align-items: center; gap: 2px; }
+.range-number input { width: 88px; }
+.range-field .hint { flex-basis: 100%; }
+.warn-text { color: var(--warn); }
+
 /* A whole number with arrows. */
 .stepper { display: inline-flex; align-items: stretch; width: 104px; }
 .stepper input { width: 0; flex: 1; border-top-right-radius: 0; border-bottom-right-radius: 0; }

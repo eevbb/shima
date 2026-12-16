@@ -66,6 +66,7 @@ async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
         settings: SettingsStore::load(dir.join("settings.json"), dir.join("personas")).unwrap(),
         presets: PresetStore::load(dir.join("presets")).unwrap(),
         lorebooks: LorebookStore::load(dir.join("lorebooks")).unwrap(),
+        regexes: crate::regexes::RegexStore::load(dir.join("regexes")).unwrap(),
         usage: crate::usage::UsageStore::load(dir.join("usage.json")).unwrap(),
         edits: crate::versions::EditLock::default(),
         models: crate::model_cache::ModelCache::default(),
@@ -118,7 +119,9 @@ async fn two_watchers_see_the_same_live_chat() {
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_raw(sse(&["Hello, ", "{{user}}!"]), "text/event-stream"),
+            // The model starts with the character's name, which is removed.
+            ResponseTemplate::new(200)
+                .set_body_raw(sse(&["Ak", "i: Hello, ", "{{user}}!"]), "text/event-stream"),
         )
         .mount(&mock)
         .await;
@@ -334,5 +337,90 @@ async fn posting_as_the_character() {
     let authors: Vec<_> = messages.iter().map(|m| (m.text().to_owned(), m.author.is_character())).collect();
     assert_eq!(authors, [("Line 1".into(), true), ("Line 2".into(), false)]);
     assert_eq!(messages[0].author.name(), "Aki");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn regex_scripts_rewrite_prompts_and_messages() {
+    use shima_protocol::regexes::{Affects, RegexMode, RegexScript, RegexUse};
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse(&["The cat sat."]), "text/event-stream"))
+        .mount(&mock)
+        .await;
+    let (state, user, dir) = setup(&mock.uri()).await;
+    let script = |name: &str, pattern: &str, replacement: &str, affects, mode| RegexScript {
+        pattern: pattern.into(),
+        replacement: replacement.into(),
+        affects,
+        mode,
+        ..RegexScript::new(name)
+    };
+    let regexes = &state.regexes;
+    let dog = regexes
+        .create(script("dog", "cat", "dog", Affects::Character, RegexMode::Overwrite { on_edit: false }))
+        .await
+        .unwrap();
+    let hide = RegexMode::Ephemeral { display: false, prompt: true };
+    let secret = regexes.create(script("secret", "secret", "[hidden]", Affects::User, hide)).await.unwrap();
+    let shown = RegexMode::Ephemeral { display: true, prompt: false };
+    let loud = regexes.create(script("loud", "sat", "SAT", Affects::Both, shown)).await.unwrap();
+    let spelling = regexes
+        .create(script("spelling", "teh", "the", Affects::User, RegexMode::Overwrite { on_edit: true }))
+        .await
+        .unwrap();
+    let off = regexes
+        .create(script("off", "The", "XX", Affects::Both, RegexMode::Overwrite { on_edit: true }))
+        .await
+        .unwrap();
+
+    let on = |id| RegexUse { id, enabled: true };
+    let mut settings = state.settings.get(user.id).await;
+    settings.regexes = vec![on(secret.id), on(loud.id), RegexUse { id: off.id, enabled: false }];
+    state.settings.set(user.id, settings).await.unwrap();
+    let mut preset = (*state.presets.resolve(None).await).clone();
+    preset.regexes = vec![on(dog.id)];
+    state.presets.update(preset.id, preset).await.unwrap();
+    let fields = CharacterFields { name: "Aki".into(), ..Default::default() };
+    let character = state.characters.create(fields).await.unwrap();
+    state.characters.set_regexes(character, vec![on(spelling.id)]).await.unwrap();
+    let chat = state.chats.create(&state, &user, character, None).await.unwrap();
+
+    let mut c = Client::new();
+    let subscribe = ActorMsg::Subscribe { conn: c.id, user: user.clone(), since: None, outbox: c.tx.clone() };
+    state.chats.send(&state, chat.id, subscribe).ok().unwrap();
+    let outbox = c.tx.clone();
+    let command = |request_id, command| ActorMsg::Command {
+        user: user.clone(),
+        request_id,
+        command,
+        outbox: outbox.clone(),
+    };
+    let send = ChatCommand::Send { text: "teh secret".into(), as_character: false };
+    state.chats.send(&state, chat.id, command(1, send)).ok().unwrap();
+    let outcome =
+        c.until(|m| if let ServerMsg::GenerationEnded { outcome, .. } = m { Some(outcome) } else { None });
+    assert_eq!(outcome.await, GenerationOutcome::Done);
+
+    let messages = state.chats.snapshot(&state, chat.id).await.unwrap().messages;
+    let texts: Vec<_> = messages.iter().map(|m| m.text().to_owned()).collect();
+    // Rewritten as added; what's only shown or sent stays as written.
+    assert_eq!(texts, ["the secret", "The dog sat."]);
+    let request = &mock.received_requests().await.unwrap()[0];
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(body["messages"].as_array().unwrap().last().unwrap()["content"], "the [hidden]");
+
+    // Edits of the user's messages are rewritten too.
+    let (id, rev) = (messages[0].id, messages[0].rev);
+    let edit = ChatCommand::Edit { message_id: id, swipe: 0, text: "teh end".into(), expected_rev: rev };
+    state.chats.send(&state, chat.id, command(2, edit)).ok().unwrap();
+    let error = c.until(|m| match m {
+        ServerMsg::CommandResult { request_id: 2, error } => Some(error),
+        _ => None,
+    });
+    assert_eq!(error.await, None);
+    let messages = state.chats.snapshot(&state, chat.id).await.unwrap().messages;
+    assert_eq!(messages[0].text(), "the end");
     std::fs::remove_dir_all(dir).unwrap();
 }
