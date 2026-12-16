@@ -988,9 +988,9 @@ def check_personas(s, ids):
     tools = page.locator(".composer-wrap .tools")
     order = tools.evaluate("t => [...t.children].map(c => c.className || c.tagName)")
     f.check(w, "choose" in order[0] and "reply-with" in order[-1], f"who you write as on the left, what replies use on the right ({order})")
-    ring, preset = tools.locator(".context-ring").bounding_box(), tools.locator(".choose", has_text="Default").bounding_box()
-    f.check(w, ring and preset and abs((ring["y"] + ring["height"] / 2) - (preset["y"] + preset["height"] / 2)) < 4 and ring["x"] > preset["x"],
-            f"how full the prompt is, after the preset on its line ({ring}, {preset})")
+    ring, connection = tools.locator(".context-ring").bounding_box(), tools.locator(".choose", has_text="Mock").first.bounding_box()
+    f.check(w, ring and connection and abs((ring["y"] + ring["height"] / 2) - (connection["y"] + connection["height"] / 2)) < 4
+            and ring["x"] < connection["x"], f"how full the prompt is, before the connection on its line ({ring}, {connection})")
     picker = page.locator("button.choose-button[aria-label='Write as']")
     f.check(w, picker.count() == 1, "the chat has a picker for who you write as")
     def choose(name):
@@ -1971,8 +1971,11 @@ def check_regexes(s, ids):
     for name in ["Actions", "Never"]:
         regexes.locator("button", has_text="Add regex").click()
         option = regexes.locator(".combobox-list [role=option]", has_text=name).first
-        title = option.locator(".grow").bounding_box()
-        f.check(w, title and title["width"] > 30, f"each regex on offer shows its name ({name}: {title and title['width']:.0f}px)")
+        title = option.locator(".option-text .clamp").first
+        f.check(w, title.inner_text() == name and title.evaluate("e => e.scrollWidth <= e.clientWidth"),
+                f"each regex on offer shows its whole name ({name})")
+        if name == "Actions":
+            s.shot("regex-picker", whole=False)
         option.click()
         f.check(w, appears(regexes.locator(".lore-pick", has_text=name)), f"a regex is added to a character ({name})")
     # Dragged by its grip, the second goes first.
@@ -2772,8 +2775,9 @@ def check_chat_info(s, ids):
     ring = page.locator(".composer-wrap .context-ring")
     ring_says = lambda text: page.wait_for_function(
         "t => document.querySelector('.composer-wrap .context-ring')?.getAttribute('title')?.includes(t)", arg=text, timeout=5000)
-    ring_says("Its one message is sent.")
-    f.check(w, "tokens of" in ring.get_attribute("title"), f"the ring says how full the prompt is ({ring.get_attribute('title')!r})")
+    ring_says("1 out of 1 messages will be sent")
+    f.check(w, re.match(r"^≈?[\d,]+ out of [\d,]+ tokens used\n", ring.get_attribute("title") or ""),
+            f"the ring says how full the prompt is ({ring.get_attribute('title')!r})")
     page.locator(".composer textarea").fill("Which road?")
     page.locator(".composer button[type=submit]").click()
     live = page.locator(".msg.streaming .msg-stats")
@@ -2784,13 +2788,19 @@ def check_chat_info(s, ids):
     page.wait_for_timeout(400)
     after = timer.inner_text() if timer.count() else ""
     f.check(w, before != after or page.locator(".msg.streaming").count() == 0, f"that counts up ({before} → {after})")
+    size = live.locator("span[title$=tokens]")
+    f.check(w, appears(size), "and its size so far")
+    first_size = size.inner_text() if size.count() else ""
+    page.wait_for_timeout(1200)
+    later_size = size.inner_text() if size.count() else ""
+    f.check(w, first_size != later_size or page.locator(".msg.streaming").count() == 0, f"which grows as it's written ({first_size} → {later_size})")
     page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
     reply = page.locator("article.msg").last
     f.check(w, appears(reply.locator(".reply-icon[title='Mock · mock-large']")), "a reply shows what wrote it")
     f.check(w, reply.locator(".reply-icon[title='Finished (stop)']").count() == 1, "and why it ended")
     f.check(w, appears(reply.locator(".msg-stats span[title='How long it took to write']", has_text="s")), "and how long it took")
     f.check(w, appears(reply.locator(".msg-stats span[title$=tokens]")), "and its size")
-    ring_says("All 3 messages are sent.")
+    ring_says("3 out of 3 messages will be sent")
     f.check(w, True, "the ring follows the chat")
     s.shot("chat-info", whole=False)
     s.no_errors("chat info")

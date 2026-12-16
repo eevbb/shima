@@ -913,6 +913,23 @@ pub fn Choose(
     }
 }
 
+/// Gives the hovered element `full` as its tooltip if any of its text is
+/// cut off (`.clamp`), and none otherwise.
+fn title_if_cut(ev: &leptos::ev::MouseEvent, full: &str) {
+    let Some(el) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
+    let clamps = el.query_selector_all(".clamp").ok();
+    let cut = clamps.is_some_and(|list| {
+        (0..list.length())
+            .filter_map(|i| list.item(i)?.dyn_into::<web_sys::Element>().ok())
+            .any(|c| c.scroll_width() > c.client_width())
+    });
+    if cut {
+        let _ = el.set_attribute("title", full);
+    } else {
+        let _ = el.remove_attribute("title");
+    }
+}
+
 /// One item in a [`SearchList`] or [`Choose`].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Pick {
@@ -1260,7 +1277,7 @@ pub fn SearchList(
             .map(|v| v.height())
             .or_else(|| win.inner_height().ok().and_then(|h| h.as_f64()))
             .unwrap_or(600.0);
-        let width = a.width().max(280.0).min(vw - 2.0 * MARGIN);
+        let width = a.width().max(340.0).min(vw - 2.0 * MARGIN);
         let left = a.left().min(vw - width - MARGIN).max(MARGIN);
         let below = vh - a.bottom() - MARGIN;
         let above = a.top() - MARGIN;
@@ -1388,19 +1405,29 @@ pub fn SearchList(
                     list.into_iter().enumerate().map(|(i, o)| {
                         let checked = now.as_deref() == Some(o.key.as_str());
                         let key = o.key.clone();
+                        let detail = o.detail.clone().filter(|d| *d != o.title);
+                        let full = match &detail {
+                            Some(d) => format!("{}\n{d}", o.title),
+                            None => o.title.clone(),
+                        };
                         view! {
                             <li
                                 role="option"
                                 aria-selected=checked.to_string()
                                 class:highlight=move || highlight.get() == Some(i)
                                 on:click=move |_| on_pick(key.clone())
+                                on:mouseenter=move |ev| title_if_cut(&ev, &full)
                             >
                                 {current.is_some().then(|| view! {
                                     <span class="check" class:on=checked>{checked.then(|| view! { <Icon icon=Ic::Check /> })}</span>
                                 })}
                                 {lead_view(o.lead.clone())}
-                                <span class="grow clamp" class:mono=mono>{o.title.clone()}</span>
-                                {o.detail.filter(|d| *d != o.title).map(|d| view! { <span class="muted small clamp">{d}</span> })}
+                                // The name, and under it what it is: each with the
+                                // whole width.
+                                <span class="grow option-text">
+                                    <span class="clamp" class:mono=mono>{o.title.clone()}</span>
+                                    {detail.map(|d| view! { <span class="muted small clamp">{d}</span> })}
+                                </span>
                             </li>
                         }
                     }).collect_view().into_any()

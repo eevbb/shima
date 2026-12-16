@@ -24,7 +24,7 @@ use wasm_bindgen::closure::Closure;
 
 use crate::OpenChatCharacter;
 use crate::api;
-use crate::chat_info::{ContextRing, MessageStats, reply_icons};
+use crate::chat_info::{ContextRing, MessageStats, live_tokens, reply_icons};
 use crate::chats::{Avatar, character_avatar};
 use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
@@ -621,6 +621,7 @@ pub fn DetailsPanel() -> impl IntoView {
     view! {
         <div class="stack">
             <PageHeader><h1>"Chat details"</h1></PageHeader>
+            <section class="card stack">
             <h2>"Lorebooks"</h2>
             <LorebookPicker
                 selected=t.chat_lorebooks
@@ -631,9 +632,12 @@ pub fn DetailsPanel() -> impl IntoView {
                     set: Callback::new(move |(card, ids)| t.ctx.run(ChatCommand::SetLoreOff { card, ids })),
                 }
             />
+            </section>
+            <section class="card stack">
             <h2>"Regexes"</h2>
             <p class="muted small">"In the order they run. Change them in Settings, the preset or the character."</p>
             {regexes}
+            </section>
         </div>
     }
     .into_any()
@@ -688,7 +692,7 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) ->
             }
             <MessageStats
                 place=Signal::derive(move || view.chat.with(|c| c.as_ref().map(|c| c.messages.len())))
-                tokens=Signal::derive(|| None)
+                tokens=live_tokens(Signal::derive(move || text.with(|t| (!t.is_empty()).then(|| t.clone()))))
                 took=Signal::derive(move || {
                     let started = view.generation.with(|g| g.as_ref().map(|g| g.started_at))?;
                     Some(((ctx.now.get() - crate::util::ms_to_js(started)) / 1000.0).max(0.0))
@@ -727,6 +731,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     // While a swipe or continue is being written into this message, show it.
     let live = move || ctx.view.generation.get().filter(|g| g.target == Some(id));
     let base_text = swipe.text.clone();
+    let live_base = swipe.text.clone();
     let depth = ctx.depth_of(id);
     // The shown text is worked out before `view!`: what's read inside its
     // blocks isn't tracked by this closure.
@@ -834,6 +839,15 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         })
     };
     let created = swipe.created_at;
+    // Its size, or while a swipe or continue is written into it, that text's.
+    let live_text = Signal::derive(move || {
+        live()
+            .map(|g| if g.kind == GenerationKind::Swipe { g.text } else { format!("{live_base}{}", g.text) })
+    });
+    let live_count = live_tokens(live_text);
+    let stored = ctx.tokens_of(id);
+    let tokens =
+        Signal::derive(move || if live_text.with(Option::is_some) { live_count.get() } else { stored.get() });
     let gen_info = swipe.gen_info.clone();
     // Seconds it took, or (while a swipe or continue is written into it) so far.
     let took = Signal::derive(move || match live() {
@@ -947,7 +961,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             }
             <MessageStats
                 place=Signal::derive(move || ctx.view.chat.with(|c| c.as_ref().and_then(|c| c.index_of(id))))
-                tokens=ctx.tokens_of(id)
+                tokens
                 took
             />
             </div>

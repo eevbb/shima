@@ -2,9 +2,13 @@
 //! time, how replies were written and why they ended, and how full the
 //! next prompt is.
 
+use gloo_timers::callback::Interval;
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 use shima_protocol::chat::{GenInfo, StopReason};
-use shima_protocol::presets::AssembledPrompt;
+use shima_protocol::presets::{AssembledPrompt, TokensRequest};
+
+use crate::api;
 
 use crate::logos::ProviderLogo;
 use crate::tokens::{format_count, tokens_label};
@@ -32,6 +36,44 @@ pub fn MessageStats(
             {move || took.get().map(|s| view! { <span title="How long it took to write">{format!("{s:.1}s")}</span> })}
         </div>
     }
+}
+
+/// The tokens of `text` while it's written (`None` when it isn't): counted
+/// again twice a second while it changes, one count at a time.
+pub fn live_tokens(text: Signal<Option<String>>) -> Signal<Option<(usize, bool)>> {
+    let out = RwSignal::new(None);
+    let counted = StoredValue::new(None::<String>);
+    let busy = StoredValue::new(false);
+    let ticker = StoredValue::new_local(None::<Interval>);
+    let send = move || {
+        if busy.try_get_value() != Some(false) {
+            return;
+        }
+        let Some(text) = text.try_get_untracked().flatten() else { return };
+        if counted.with_value(|c| c.as_ref() == Some(&text)) {
+            return;
+        }
+        busy.set_value(true);
+        counted.set_value(Some(text.clone()));
+        spawn_local(async move {
+            let request = TokensRequest { texts: vec![text], character: None };
+            if let Ok(c) = api::count_tokens(&request).await {
+                let _ = out.try_set(c.counts.first().map(|n| (*n, c.tokenizer.is_exact())));
+            }
+            busy.try_update_value(|b| *b = false);
+        });
+    };
+    Effect::new(move |_| {
+        if text.with(Option::is_some) {
+            if ticker.with_value(Option::is_none) {
+                send();
+                ticker.set_value(Some(Interval::new(500, send)));
+            }
+        } else {
+            ticker.set_value(None);
+        }
+    });
+    out.into()
 }
 
 /// After a reply's time: what wrote it, and why it ended.
@@ -78,20 +120,14 @@ pub fn ContextRing(#[prop(into)] prompt: Signal<Option<AssembledPrompt>>) -> imp
         prompt.with(|p| {
             let Some(p) = p else { return "Working out the prompt's size…".to_owned() };
             let room = p.context_tokens.saturating_sub(p.max_tokens) as usize;
-            let used = tokens_label(p.tokens, p.tokenizer.is_exact());
-            let messages = if p.history_used == p.history_total {
-                match p.history_total {
-                    0 => "No messages yet.".to_owned(),
-                    1 => "Its one message is sent.".to_owned(),
-                    n => format!("All {n} messages are sent."),
-                }
-            } else {
-                format!(
-                    "The last {} of {} messages are sent; earlier ones don't fit.",
-                    p.history_used, p.history_total
-                )
-            };
-            format!("The next prompt: {used} of {} that fit.\n{messages}", format_count(room))
+            let about = if p.tokenizer.is_exact() { "" } else { "≈" };
+            format!(
+                "{about}{} out of {} tokens used\n{} out of {} messages will be sent",
+                format_count(p.tokens),
+                format_count(room),
+                format_count(p.history_used),
+                format_count(p.history_total),
+            )
         })
     };
     view! {

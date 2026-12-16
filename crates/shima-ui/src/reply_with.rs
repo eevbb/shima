@@ -36,7 +36,7 @@ pub fn ReplyWith(
     next: Memo<Option<NextReply>>,
     #[prop(into)] character_id: Signal<Option<Uuid>>,
     error: RwSignal<Option<String>>,
-    /// After the preset, on its line.
+    /// Before the connection, on its line.
     #[prop(optional)]
     children: Option<Children>,
 ) -> impl IntoView {
@@ -173,6 +173,7 @@ pub fn ReplyWith(
 
     view! {
         <div class="reply-with" aria-label="The next reply is written with">
+            {children.map(|c| c())}
             <Choose
                 class="chip"
                 label="Connection"
@@ -236,7 +237,6 @@ pub fn ReplyWith(
                         </div>
                     </Modal>
                 })}
-                {children.map(|c| c())}
             </span>
         </div>
     }
