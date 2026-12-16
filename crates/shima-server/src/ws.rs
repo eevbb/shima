@@ -64,7 +64,7 @@ impl Conn {
         let state = &self.state;
         match msg {
             ClientMsg::Ping { nonce } => {
-                let _ = self.outbox.send(ServerMsg::Pong { nonce });
+                let _ = self.outbox.send(ServerMsg::Pong { nonce, server_time: crate::users::now_ms() });
             }
             ClientMsg::Subscribe { chat_id, since } => {
                 self.watching.insert(chat_id);
@@ -115,6 +115,7 @@ async fn run(mut socket: WebSocket, user: UserInfo, state: AppState) {
         server_version: env!("CARGO_PKG_VERSION").to_owned(),
         user: user.clone(),
         connection_id,
+        server_time: crate::users::now_ms(),
     };
     if !send(&mut socket, &hello).await {
         return;

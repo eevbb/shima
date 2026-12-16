@@ -527,7 +527,7 @@ const INFO_TOP_K: &str = "Only the K likeliest words are considered at each step
 const INFO_FREQUENCY: &str = "Positive values make the model less likely to repeat words in proportion to how \
 often they already appeared. Helps with loops; too high makes the wording odd. −2 to 2, usually 0–0.5.";
 const INFO_PRESENCE: &str = "Positive values make the model less likely to reuse any word that already appeared, \
-nudging it towards new topics. −2 to 2, usually 0–0.5.";
+nudging it toward new topics. −2 to 2, usually 0–0.5.";
 const INFO_STOP: &str = "The reply ends as soon as the model writes one of these. Useful to stop a model from \
 writing the user's lines, e.g. `{{user}}:`.";
 const INFO_SCAN_DEPTH: &str = "How many of the latest messages are searched for lorebook keywords. Higher finds \

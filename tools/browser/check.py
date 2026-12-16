@@ -207,7 +207,7 @@ def seed(api):
     api.call("PUT", "/api/settings", {
         "connection_id": conn["id"],
         "personas": [
-            {"id": "00000000-0000-0000-0000-0000000000b1", "name": "Mo", "description": "A traveller with a map."},
+            {"id": "00000000-0000-0000-0000-0000000000b1", "name": "Mo", "description": "A traveler with a map."},
             {"id": "00000000-0000-0000-0000-0000000000b2", "name": "Sir Reginald", "description": "A knight."},
         ],
         "persona_id": "00000000-0000-0000-0000-0000000000b1",
@@ -269,7 +269,7 @@ LAYOUT_JS = r"""
     if (r.width <= 0 || r.height === 0) continue;
     if (r.right > vw + 1 || r.left < -1) issues.add(`${desc(el)} sticks out of the screen by ${Math.round(Math.max(r.right - vw, -r.left))}px`);
   }
-  // Content wider than its box (and not scrolled or clipped) spills over neighbours.
+  // Content wider than its box (and not scrolled or clipped) spills over neighbors.
   for (const el of document.querySelectorAll('.app *')) {
     if (hidden(el) || el.clientWidth === 0) continue;
     const cs = getComputedStyle(el);
@@ -428,7 +428,7 @@ def check_markdown(s, ids):
     }""")
     f.check(w, look["quoteBg"] not in ("rgba(0, 0, 0, 0)", "transparent") and look["innerBg"] == look["quoteBg"],
             f"quotes are tinted, translucent so nesting deepens ({look['quoteBg']})")
-    f.check(w, look["quoteColor"] == look["textColor"], "quotes keep the text colour")
+    f.check(w, look["quoteColor"] == look["textColor"], "quotes keep the text color")
     f.check(w, look["codeBorder"] == "solid", "inline code has an outline")
     f.check(w, look["nextTag"] == "TABLE" and look["gap"] >= 6, f"space between a code block and a table ({look['gap']}px)")
     f.check(w, msg.locator(".codeblock .hl-kw").count() > 0, "code block highlighted")
@@ -539,7 +539,7 @@ def check_message_editor(s, ids):
     page.locator("button", has_text="Cancel").click()
     page.wait_for_timeout(300)
 
-    # Cancelling an edit of the last message, scrolled to the bottom, leaves
+    # Canceling an edit of the last message, scrolled to the bottom, leaves
     # the message where it was: nothing jumps under the pointer.
     scroller = page.locator(".messages")
     scroller.evaluate("e => e.scrollTo(0, e.scrollHeight)")
@@ -556,7 +556,7 @@ def check_message_editor(s, ids):
     cancel.click()
     page.wait_for_timeout(400)
     after = last.bounding_box()["y"]
-    f.check(w, abs(after - before) <= 1, f"cancelling leaves the last message in place ({before:.0f} -> {after:.0f})")
+    f.check(w, abs(after - before) <= 1, f"canceling leaves the last message in place ({before:.0f} -> {after:.0f})")
 
     # The same with a last message that renders taller than its editor (rich
     # markdown), its top in view, at the bottom of the chat: closing the
@@ -588,7 +588,7 @@ def check_message_editor(s, ids):
     after = last.bounding_box()["y"]
     taller = last.bounding_box()["height"] - editing_height
     f.check(w, shown and taller > 20, f"(the message is in view and renders taller than its editor: {shown}, +{taller:.0f}px)")
-    f.check(w, abs(after - before) <= 1, f"...cancelling leaves it in place too ({before:.0f} -> {after:.0f})")
+    f.check(w, abs(after - before) <= 1, f"...canceling leaves it in place too ({before:.0f} -> {after:.0f})")
     # Tidy up for the checks after this one.
     last.locator("header").hover()
     last.locator("button[aria-haspopup=menu]").click()
@@ -772,7 +772,7 @@ def check_preset_editor(s, ids):
     page.wait_for_timeout(100)
     f.check(w, block_names(page, nested=True).index("Last reminder") < 2, "move up crosses into the group above")
 
-    # Dragging the chat history closes the blocks inside it; cancelling (Escape) opens them again.
+    # Dragging the chat history closes the blocks inside it; canceling (Escape) opens them again.
     inner = page.locator(".blocks.nested > li.block", has_text="Last reminder").first
     inner.locator(".block-name").first.click()
     hist_handle = page.locator("li.block", has=page.locator(".blocks.nested")).first.locator(":scope > .block-head .handle")
@@ -1208,7 +1208,7 @@ def check_chat_actions(s, ids):
     page.locator("article.msg.editing").locator("button", has_text="Cancel").click()
     page.wait_for_timeout(500)
     f.check(w, msgs.count() == count, f"Cancel takes the new message away again ({msgs.count()} messages, {count} before)")
-    # Written and saved, it stays; cancelling a later edit of it doesn't delete it.
+    # Written and saved, it stays; canceling a later edit of it doesn't delete it.
     target.hover()
     target.locator("button[aria-haspopup=menu]").click()
     page.locator(".action-menu [role=menuitem]", has_text="Add a message above").click()
@@ -1221,7 +1221,7 @@ def check_chat_actions(s, ids):
     added.locator("button[title=Edit]").click()
     page.locator("article.msg.editing").locator("button", has_text="Cancel").click()
     page.wait_for_timeout(400)
-    f.check(w, msgs.count() == count + 1 and added.count() == 1, "a saved one stays, also after cancelling an edit")
+    f.check(w, msgs.count() == count + 1 and added.count() == 1, "a saved one stays, also after canceling an edit")
 
     # Swipes: a button for a new one, arrows only move between them.
     page.locator(".composer textarea").fill("Tell me about the tea.")
@@ -2847,21 +2847,19 @@ def check_themes(s, ids):
     print(f"- {s.name} themes")
     page, f, w = s.page, s.failures, s.where("themes")
     api = s.context.request
+    built_in = {"Dark": "00000000-0000-0000-0000-000000000000", "Light": "00000000-0000-0000-0000-000000000001"}
     try:
         s.goto("/themes")
-        rows = page.locator(".themes li")
         row = lambda name: page.locator(f".themes .list-item[data-theme='{name}']")
-        f.check(w, rows.count() >= 2 and row("Dark").count() == 1 and row("Light").count() == 1, "Dark and Light come with shima")
+        f.check(w, row("Dark").count() == 1 and row("Light").count() == 1, "Dark and Light come with shima")
         f.check(w, row("Dark").locator(".tag", has_text="in use").count() == 1, "Dark is in use to begin with")
-        f.check(w, row("Dark").locator("button[title=Delete]").count() == 0 and row("Dark").locator("a").count() == 0,
-                "a built-in theme can't be changed or deleted")
         row("Light").locator("button", has_text="Use").click()
         f.check(w, wait_var(page, "--bg", "#f4f4f6"), "Use applies a theme")
-        f.check(w, appears(page.locator("body"), 10) and page.wait_for_function(
+        f.check(w, page.wait_for_function(
             "getComputedStyle(document.documentElement).backgroundColor === 'rgb(244, 244, 246)'", timeout=3000) is not None,
-            "to the whole page")  # the colours change over a moment
+            "to the whole page")  # the colors change over a moment
         f.check(w, "#f4f4f6" in (page.evaluate("localStorage.getItem('shima.theme')") or ""), "and keeps it for the next load")
-        f.check(w, api.get("/api/settings").json().get("theme_id") is not None, "it's saved in the settings")
+        f.check(w, api.get("/api/settings").json().get("theme_id") == built_in["Light"], "it's saved in the settings")
         s.goto("/themes")
         f.check(w, root_var(page, "--bg") == "#f4f4f6" and row("Light").locator(".tag", has_text="in use").count() == 1,
                 "after a reload it's still in use")
@@ -2869,26 +2867,83 @@ def check_themes(s, ids):
         s.goto(f"/chat/{ids['chat']}")
         s.shot("chat-light", whole=False)
 
-        # A new theme starts from the colours in use, and is shown while it's edited.
+        # Built-in ones can be changed, and put back as they came.
         s.goto("/themes")
+        row("Light").locator("a.theme-name").click()
+        page.wait_for_url(f"**/themes/{built_in['Light']}", timeout=5000)
+        hex_of = lambda label: page.locator(f".theme-hex[aria-label='{label} as hex']")
+        hex_of("Accent").fill("#00aa00")
+        hex_of("Accent").press("Enter")
+        f.check(w, wait_var(page, "--accent", "#00aa00"), "a built-in theme can be changed")
+        wait_saved(page)
+        page.locator(".page-head a[title=Back]").click()
+        page.locator(".page-head button[aria-haspopup=menu]").click()
+        item = page.locator(".action-menu [role=menuitem]", has_text="Restore Light")
+        f.check(w, "changed" in item.inner_text(), f"the menu says it was changed ({item.inner_text()!r})")
+        item.click()
+        answer(page)
+        f.check(w, wait_var(page, "--accent", "#3d5bd1"), "restoring puts it back as it came")
+        row("Dark").locator("button[title=Delete]").click()
+        answer(page)
+        page.wait_for_selector(".themes .list-item[data-theme='Dark']", state="detached", timeout=5000)
+        page.locator(".page-head button[aria-haspopup=menu]").click()
+        item = page.locator(".action-menu [role=menuitem]", has_text="Restore Dark")
+        f.check(w, "deleted" in item.inner_text(), "a deleted built-in theme can be restored")
+        item.click()
+        f.check(w, appears(row("Dark")), "and comes back")
+
+        # A new theme starts from the colors in use, and is shown while it's edited.
         page.locator(".page-head button", has_text="New theme").click()
         page.wait_for_url("**/themes/*", timeout=5000)
         page.locator(".theme-color").first.wait_for()
-        hex_of = lambda label: page.locator(f".theme-hex[aria-label='{label} as hex']")
+        f.check(w, page.locator("h2", has_text="Colors").count() == 1, "it says Colors")
         f.check(w, hex_of("Accent").input_value() == "#3d5bd1", f"a new theme starts from the one in use ({hex_of('Accent').input_value()})")
-        f.check(w, page.locator(".theme-color").count() == 12, "every colour can be changed")
+        f.check(w, page.locator(".theme-color").count() == 12, "every color can be changed")
         hex_of("Accent").fill("#F00")
         hex_of("Accent").press("Enter")
-        f.check(w, wait_var(page, "--accent", "#ff0000"), "a typed colour is shown at once, everywhere")
+        f.check(w, wait_var(page, "--accent", "#ff0000"), "a typed color is shown at once, everywhere")
         hex_of("Accent").fill("nope")
         hex_of("Accent").press("Enter")
         page.wait_for_timeout(200)
-        f.check(w, hex_of("Accent").input_value() == "#ff0000", "a colour that isn't one is put back")
+        f.check(w, hex_of("Accent").input_value() == "#ff0000", "a color that isn't one is put back")
+
+        # The picker: a square, a hue bar and the theme's other colors.
+        swatch = page.locator(".color-swatch[aria-label='Accent']")
+        swatch.click()
+        pop = page.locator(".color-pop")
+        f.check(w, appears(pop), "the swatch opens a picker")
+        square = pop.locator(".color-square").bounding_box()
+        page.mouse.click(square["x"] + square["width"] * 0.5, square["y"] + square["height"] * 0.25)
+        page.wait_for_timeout(200)
+        r, g, b = rgb(hex_of("Accent").input_value())
+        f.check(w, abs(r - 191) <= 3 and abs(g - 96) <= 3 and abs(b - 96) <= 3,
+                f"the square sets saturation and brightness ({hex_of('Accent').input_value()})")
+        hue = pop.locator(".color-hue")
+        box = hue.bounding_box()
+        page.mouse.move(box["x"] + 2, box["y"] + box["height"] / 2)
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] / 3, box["y"] + box["height"] / 2, steps=5)
+        page.mouse.up()
+        r, g, b = rgb(hex_of("Accent").input_value())
+        f.check(w, g > max(r, b) + 60, f"dragging the hue bar changes the hue, keeping the rest ({hex_of('Accent').input_value()})")
+        before = hex_of("Accent").input_value()
+        hue.focus()
+        page.keyboard.press("Shift+ArrowRight")
+        f.check(w, hex_of("Accent").input_value() != before, "and so do the arrow keys")
+        s.shot("color-picker", whole=False)
+        pop.locator(".color-chip[title='#1c1d22']").click()
+        f.check(w, wait_var(page, "--accent", "#1c1d22"), "another of the theme's colors can be picked")
+        page.keyboard.press("Escape")
+        f.check(w, pop.count() == 0, "Esc closes it")
+        swatch.click()
+        page.mouse.click(5, 5)
+        f.check(w, pop.count() == 0, "and so does a click elsewhere")
+
         page.locator(".title-input").fill("Mine")
         wait_saved(page)
         mine = page.url.rsplit("/", 1)[1]
         saved = api.get(f"/api/themes/{mine}").json()
-        f.check(w, saved["name"] == "Mine" and saved["colors"]["accent"] == "#ff0000", "the theme is saved as it's edited")
+        f.check(w, saved["name"] == "Mine" and saved["colors"]["accent"] == "#1c1d22", "the theme is saved as it's edited")
         f.check(w, page.locator(".theme-use").count() == 1, "it says it's only shown while edited")
         s.shot("theme-editor")
         page.locator(".theme-use button", has_text="Use this theme").click()
@@ -2903,7 +2958,7 @@ def check_themes(s, ids):
         f.check(w, wait_var(page, "--bg", "#15161a") and page.locator(".title-input").input_value() == "Dark (copy)",
                 "a copy opens to be edited, shown while it is")
         page.locator(".page-head a[title=Back]").click()
-        f.check(w, wait_var(page, "--accent", "#ff0000"), "leaving it goes back to the theme in use")
+        f.check(w, wait_var(page, "--accent", "#1c1d22"), "leaving it goes back to the theme in use")
         row("Dark (copy)").locator("button[title=Delete]").click()
         answer(page)
         row("Mine").locator("button[title=Delete]").click()
@@ -2914,7 +2969,30 @@ def check_themes(s, ids):
         settings = api.get("/api/settings").json()
         api.put("/api/settings", data={**settings, "theme_id": None})
         for t in api.get("/api/themes").json():
-            api.delete(f"/api/themes/{t['id']}")
+            if t["id"] not in built_in.values():
+                api.delete(f"/api/themes/{t['id']}")
+        for id in built_in.values():
+            api.post(f"/api/themes/built-in/{id}")
+
+
+def rgb(hex):
+    return tuple(int(hex[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def check_clock_skew(s, ids):
+    print(f"- {s.name} timers with the browser's clock off")
+    page, f, w = s.page, s.failures, s.where("clock skew")
+    # This browser's clock is 40 seconds ahead of the server's.
+    page.add_init_script("(() => { const real = Date.now; Date.now = () => real() + 40000; })()")
+    chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()["id"]
+    s.goto(f"/chat/{chat}")
+    page.locator(".composer textarea").fill("Which road?")
+    page.locator(".composer button[type=submit]").click()
+    timer = page.locator(".msg.streaming .msg-stats span[title='How long it took to write']")
+    timer.wait_for(timeout=5000)
+    seconds = float(timer.inner_text().rstrip("s"))
+    f.check(w, seconds < 5, f"a reply's timer starts from 0, by the server's clock ({seconds}s)")
+    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
 
 
 def swipe_count(page):
@@ -2980,14 +3058,18 @@ def check_swipe_keys(s, ids):
     s.no_errors("swipe keys")
 
 
-TOUCH_JS = """([dx, dy]) => {
+TOUCH_JS = """([dx, dy, end]) => {
   const el = [...document.querySelectorAll('article.msg')].pop().querySelector('.msg-content');
   const r = el.getBoundingClientRect();
   const x = r.left + r.width / 2, y = r.top + Math.min(r.height / 2, 20);
   const touch = (cx, cy) => new Touch({identifier: 1, target: el, clientX: cx, clientY: cy});
-  const start = touch(x, y), end = touch(x + dx, y + dy);
+  const start = touch(x, y), half = touch(x + dx / 2, y + dy / 2), last = touch(x + dx, y + dy);
   el.dispatchEvent(new TouchEvent('touchstart', {bubbles: true, cancelable: true, touches: [start], changedTouches: [start]}));
-  el.dispatchEvent(new TouchEvent('touchend', {bubbles: true, cancelable: true, touches: [], changedTouches: [end]}));
+  el.dispatchEvent(new TouchEvent('touchmove', {bubbles: true, cancelable: true, touches: [half], changedTouches: [half]}));
+  el.dispatchEvent(new TouchEvent('touchmove', {bubbles: true, cancelable: true, touches: [last], changedTouches: [last]}));
+  const moved = el.style.transform;
+  if (end) el.dispatchEvent(new TouchEvent('touchend', {bubbles: true, cancelable: true, touches: [], changedTouches: [last]}));
+  return moved;
 }"""
 
 
@@ -2997,7 +3079,18 @@ def check_touch_swipe(s, ids):
     print(f"- {s.name} swiping with a finger")
     page, f, w = s.page, s.failures, s.where("touch swipe")
     new_reply(s, ids)
-    swipe = lambda dx, dy=0: page.evaluate(TOUCH_JS, [dx, dy])
+    swipe = lambda dx, dy=0, end=True: page.evaluate(TOUCH_JS, [dx, dy, end])
+    moved = swipe(-50, 0, False)
+    f.check(w, moved == "translateX(-50px)", f"the text follows the finger ({moved!r})")
+    page.evaluate("""() => { const el = [...document.querySelectorAll('article.msg')].pop().querySelector('.msg-content');
+        el.dispatchEvent(new TouchEvent('touchcancel', {bubbles: true})); }""")
+    page.wait_for_timeout(300)
+    f.check(w, page.evaluate("() => [...document.querySelectorAll('article.msg')].pop().querySelector('.msg-content').style.transform")
+            == "translateX(0px)", "and goes back if the swipe doesn't happen")
+    moved = swipe(60, 0, False)
+    f.check(w, moved == "translateX(15px)", f"with nothing that way it gives only a little ({moved!r})")
+    page.evaluate("""() => { const el = [...document.querySelectorAll('article.msg')].pop().querySelector('.msg-content');
+        el.dispatchEvent(new TouchEvent('touchcancel', {bubbles: true})); }""")
     swipe(-120)
     f.check(w, wait_count(page, "2/2"), "swiping left past the last swipe writes a new one")
     swipe(120)
@@ -3008,6 +3101,8 @@ def check_touch_swipe(s, ids):
     page.wait_for_timeout(500)
     f.check(w, swipe_count(page) == "2/2" and page.locator(".composer button.danger").count() == 0,
             "scrolling up and down isn't swiping")
+    f.check(w, page.evaluate("() => { const m = document.querySelector('.messages'); return m.scrollWidth <= m.clientWidth; }"),
+            "nothing sticks out sideways")
     s.shot("touch-swipe", whole=False)
     s.no_errors("touch swipe")
 
@@ -3018,7 +3113,7 @@ CHECKS = [
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info,
-    check_themes, check_swipe_keys, check_touch_swipe,
+    check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

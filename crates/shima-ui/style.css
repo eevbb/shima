@@ -4,7 +4,7 @@
  * The rules that keep layouts consistent:
  *  1. Spacing comes from the --sp-* scale only.
  *  2. Elements have no outer margins. Containers space their children with
- *     `gap` (.stack, .row, .card), so nothing depends on a neighbour's margin.
+ *     `gap` (.stack, .row, .card), so nothing depends on a neighbor's margin.
  *  3. Every control (input, select, button) is --control-h tall; small
  *     ones are --control-sm. Icon buttons are square at those sizes and
  *     center an SVG icon, so they line up with text and with each other.
@@ -539,7 +539,7 @@ button.icon:disabled { opacity: 0.3; }
 .text .quote em { color: inherit; }
 .text mark { background: color-mix(in srgb, var(--warn) 30%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
 .text kbd { font-family: var(--mono, monospace); font-size: 0.85em; padding: 1px 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--panel-2); }
-/* Translucent, so nested quotes get darker; the text keeps its colour. */
+/* Translucent, so nested quotes get darker; the text keeps its color. */
 .text blockquote { padding: 6px 10px; border-left: 3px solid var(--border); border-radius: 0 var(--radius) var(--radius) 0; background: color-mix(in srgb, var(--text) 6%, transparent); }
 .text ul, .text ol { padding-left: 1.4em; }
 /* Task lists: the checkbox is the bullet, centered on the first line. */
@@ -560,7 +560,7 @@ button.icon:disabled { opacity: 0.3; }
 .codeblock-head button { min-height: 26px; padding: 0 var(--sp-2); font-size: 0.8rem; border: none; }
 .codeblock pre { padding: var(--sp-3); overflow-x: auto; }
 .text .codeblock code { background: none; border: none; padding: 0; font-size: 0.85rem; line-height: 1.5; white-space: pre; overflow-wrap: normal; }
-/* Mixed with the text colour, so they stay readable on light themes too. */
+/* Mixed with the text color, so they stay readable on light themes too. */
 .hl-kw { color: color-mix(in oklab, #c792ea 75%, var(--text)); }
 .hl-str { color: color-mix(in oklab, #a5d46a 75%, var(--text)); }
 .hl-num { color: color-mix(in oklab, #f78c6c 75%, var(--text)); }
@@ -617,7 +617,7 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 .chat-head .rename { min-width: 0; }
 .chat-head .rename input { min-width: 0; height: var(--control-sm); }
 .messages {
-  flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-2) var(--sp-3) var(--sp-4);
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--sp-2) var(--sp-3) var(--sp-4);
   overscroll-behavior: contain; overflow-anchor: none; position: relative;
 }
 .creator-notes { margin: var(--sp-2) 0; }
@@ -851,15 +851,36 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
 .theme-swatches > span { width: 12px; height: 12px; border-radius: 50%; }
 .theme-colors { display: flex; flex-direction: column; gap: var(--sp-2); }
 .theme-color { display: flex; align-items: center; gap: var(--sp-3); }
-.theme-color input[type=color] {
-  width: var(--control-h); height: var(--control-h); padding: 3px; flex-shrink: 0; cursor: pointer;
-  border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2);
+
+/* The color picker (color_picker.rs). */
+.color-picker { position: relative; flex-shrink: 0; }
+.color-swatch {
+  width: var(--control-h); height: var(--control-h); min-height: 0; padding: 0;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: inset 0 0 0 3px var(--panel-2);
 }
-.theme-color input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
-.theme-color input[type=color]::-webkit-color-swatch { border: none; border-radius: 5px; }
-.theme-color input[type=color]::-moz-color-swatch { border: none; border-radius: 5px; }
+.color-swatch[aria-expanded="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.color-pop {
+  position: absolute; z-index: 20; top: calc(100% + var(--sp-1)); left: 0; width: 248px;
+  display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3);
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+.color-square, .color-hue { position: relative; border-radius: 6px; touch-action: none; cursor: crosshair; }
+.color-square { height: 150px; background-image: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent); }
+.color-hue { height: 14px; cursor: ew-resize; background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+.color-square:focus-visible, .color-hue:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.color-handle {
+  position: absolute; width: 16px; height: 16px; border-radius: 50%; transform: translate(-50%, -50%);
+  border: 2px solid #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5); pointer-events: none;
+}
+.color-hue .color-handle { top: 50%; }
+.color-swatches { display: flex; flex-wrap: wrap; gap: 6px; }
+.color-chip { width: 22px; height: 22px; min-height: 0; padding: 0; border-radius: 50%; border: 1px solid var(--border); }
+
 .theme-hex { width: 11ch; flex-shrink: 0; }
-.theme-color .option-text, .theme-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.theme-color .option-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.list-item .theme-text { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: var(--sp-2); min-width: 0; }
 
 /* Motion. Only for those who haven't asked their system for less. */
 @media (prefers-reduced-motion: no-preference) {
@@ -884,6 +905,6 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
   @media (min-width: 601px) {
     .sidebar { transition: width 0.18s ease; overflow-x: hidden; }
   }
-  /* Colours change smoothly when the theme does. */
+  /* Colors change smoothly when the theme does. */
   :root, .card, .phone-bar { transition: background-color 0.2s, color 0.2s, border-color 0.2s; }
 }

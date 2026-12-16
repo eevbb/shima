@@ -69,6 +69,8 @@ type ResultCallback = Box<dyn FnOnce(Result<(), String>)>;
 pub struct Socket {
     pub state: RwSignal<ConnState>,
     pub rtt_ms: RwSignal<Option<f64>>,
+    /// How far the server's clock is ahead of this browser's (ms).
+    clock_offset: StoredValue<f64>,
     /// Bumped when a list changes on the server; resources track these.
     versions: RwSignal<HashMap<Resource, u32>>,
     conn: StoredValue<Option<Conn>, LocalStorage>,
@@ -94,6 +96,7 @@ impl Socket {
         let socket = Self {
             state: RwSignal::new(ConnState::Connecting),
             rtt_ms: RwSignal::new(None),
+            clock_offset: StoredValue::new(0.0),
             versions: RwSignal::new(HashMap::new()),
             conn: StoredValue::new_local(None),
             stopped: StoredValue::new(false),
@@ -105,6 +108,12 @@ impl Socket {
         };
         socket.open();
         socket
+    }
+
+    /// The time now by the server's clock (ms since the epoch), to compare
+    /// with times the server sent.
+    pub fn server_now(self) -> f64 {
+        js_sys::Date::now() + self.clock_offset.try_get_value().unwrap_or(0.0)
     }
 
     fn is_stopped(self) -> bool {
@@ -144,7 +153,10 @@ impl Socket {
 
     fn handle(self, msg: ServerMsg) {
         match msg {
-            ServerMsg::Hello { connection_id, .. } => {
+            ServerMsg::Hello { connection_id, server_time, .. } => {
+                if server_time > 0 {
+                    self.clock_offset.set_value(crate::util::ms_to_js(server_time) - js_sys::Date::now());
+                }
                 let reconnected = self.failures.get_value() > 0;
                 self.failures.set_value(0);
                 self.state.set(ConnState::Connected(connection_id.to_string()));
@@ -156,8 +168,14 @@ impl Socket {
                     self.versions.update(|v| v.values_mut().for_each(|n| *n += 1));
                 }
             }
-            ServerMsg::Pong { nonce } => {
-                self.rtt_ms.set(Some(js_sys::Date::now() - crate::util::ms_to_js(nonce)));
+            ServerMsg::Pong { nonce, server_time } => {
+                let now = js_sys::Date::now();
+                let rtt = now - crate::util::ms_to_js(nonce);
+                self.rtt_ms.set(Some(rtt));
+                if server_time > 0 {
+                    // It answered about halfway through the round trip.
+                    self.clock_offset.set_value(crate::util::ms_to_js(server_time) - (now - rtt / 2.0));
+                }
             }
             ServerMsg::Error { message } => leptos::logging::warn!("server: {message}"),
             ServerMsg::Subscribed { chat_id, sync, generation } => {

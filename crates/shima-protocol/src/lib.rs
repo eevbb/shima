@@ -496,7 +496,7 @@ pub mod settings {
         pub lorebook_ids: Vec<Uuid>,
         /// Regex scripts used in all of this user's chats.
         pub regexes: Vec<crate::regexes::RegexUse>,
-        /// The theme the app is shown in (shima's own colours if unset).
+        /// The theme the app is shown in (shima's own colors if unset).
         pub theme_id: Option<Uuid>,
     }
 
@@ -558,11 +558,11 @@ pub mod settings {
         #[test]
         fn old_name_and_persona_become_a_persona() {
             let s: UserSettings =
-                serde_json::from_str(r#"{"display_name": "Mo", "persona": "A traveller."}"#).unwrap();
+                serde_json::from_str(r#"{"display_name": "Mo", "persona": "A traveler."}"#).unwrap();
             assert_eq!(s.personas.len(), 1);
             assert_eq!(
                 (s.personas[0].name.as_str(), s.personas[0].description.as_str()),
-                ("Mo", "A traveller.")
+                ("Mo", "A traveler.")
             );
             assert_eq!(s.persona(None).map(|p| p.id), Some(MIGRATED_PERSONA));
             let s: UserSettings = serde_json::from_str("{}").unwrap();
@@ -735,9 +735,16 @@ pub mod ws {
             user: UserInfo,
             /// Unique per WebSocket connection; lets clients tell their own echoes apart.
             connection_id: Uuid,
+            /// The server's clock (ms since the epoch), which the times it
+            /// sends are by: the browser's may be off.
+            #[serde(default)]
+            server_time: u64,
         },
         Pong {
             nonce: u64,
+            /// The server's clock when it answered (ms since the epoch).
+            #[serde(default)]
+            server_time: u64,
         },
         Error {
             message: String,

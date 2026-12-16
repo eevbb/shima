@@ -63,7 +63,7 @@ struct Ctx {
     /// and the text must survive that.
     drafts: RwSignal<HashMap<Uuid, String>>,
     /// Messages added empty to be written ("Add a message above") and not
-    /// saved yet: cancelling takes them away again.
+    /// saved yet: canceling takes them away again.
     inserted: StoredValue<HashSet<Uuid>>,
     /// The message whose swipes are listed.
     swipe_list: RwSignal<Option<Uuid>>,
@@ -74,7 +74,7 @@ struct Ctx {
     rules: Memo<Rules>,
     /// Each message's tokens, and whether they're exact.
     tokens: Memo<Option<MessageTokens>>,
-    /// The time (ms), ticking while a reply is written.
+    /// The time by the server's clock (ms), ticking while a reply is written.
     now: RwSignal<f64>,
     /// Every regex the chat uses, with where from.
     regexes: Memo<Vec<UsedRegex>>,
@@ -596,19 +596,112 @@ fn keys_taken() -> bool {
     field || document.query_selector(".modal-backdrop, .search-pop").ok().flatten().is_some()
 }
 
-/// Where a touch on a message started: x, y, and when.
-type TouchStart = StoredValue<Option<(i32, i32, f64)>>;
+/// A finger dragging the last message sideways: its text follows the
+/// finger, and let go far enough (or flicked) it shows the next swipe
+/// (right to left; past the last, it writes a new one) or the one before.
+#[derive(Clone, Copy)]
+struct SwipeDrag {
+    article: NodeRef<html::Article>,
+    start: StoredValue<Option<Touchdown>>,
+}
 
-/// A finger swiped sideways across the last message: right to left shows
-/// the next swipe (or past the last, writes a new one), left to right the
-/// one before.
-fn touch_swipe(ctx: &Ctx, start: TouchStart, ev: &web_sys::TouchEvent) {
-    let Some((x, y, at)) = start.get_value() else { return };
-    start.set_value(None);
-    let Some(touch) = ev.changed_touches().get(0) else { return };
-    let (dx, dy) = (touch.client_x() - x, touch.client_y() - y);
-    if dx.abs() >= 60 && dx.abs() > 2 * dy.abs() && js_sys::Date::now() - at < 800.0 {
-        ctx.step_swipe(dx < 0, true);
+/// Where a finger went down (x, y), when, and once it has moved enough,
+/// whether it's going sideways.
+type Touchdown = (i32, i32, f64, Option<bool>);
+
+/// How far (px) a finger moves before it's known which way it's going, and
+/// how far sideways it takes to swipe.
+const DRAG_SLOP: i32 = 10;
+const DRAG_SWIPE: i32 = 80;
+
+impl SwipeDrag {
+    fn new() -> Self {
+        Self { article: NodeRef::new(), start: StoredValue::new(None) }
+    }
+
+    /// The text that moves.
+    fn content(self) -> Option<web_sys::HtmlElement> {
+        self.article.get_untracked()?.query_selector(".msg-content").ok()??.dyn_into().ok()
+    }
+
+    fn place(el: &web_sys::HtmlElement, dx: f64, eased: bool) {
+        let style = el.style();
+        let _ = style.set_property(
+            "transition",
+            if eased { "transform 0.18s ease-out, opacity 0.18s ease-out" } else { "none" },
+        );
+        let _ = style.set_property("transform", &format!("translateX({dx}px)"));
+        let _ = style.set_property("opacity", &format!("{}", 1.0 - (dx.abs() / 400.0).min(0.6)));
+    }
+
+    /// Back to where it was.
+    fn settle(self) {
+        if let Some(el) = self.content() {
+            Self::place(&el, 0.0, true);
+        }
+    }
+
+    fn down(self, ev: &web_sys::TouchEvent, swipeable: bool) {
+        let touches = ev.touches();
+        // Not where a finger scrolls or presses something else.
+        let on_text = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|el| el.closest("pre, table, input, textarea, button, a").ok().flatten().is_none());
+        let start = touches.get(0).filter(|_| touches.length() == 1 && on_text && swipeable);
+        self.start.set_value(start.map(|t| (t.client_x(), t.client_y(), js_sys::Date::now(), None)));
+    }
+
+    fn moved(self, ctx: &Ctx, ev: &web_sys::TouchEvent) {
+        let Some((x, y, at, sideways)) = self.start.get_value() else { return };
+        let Some(touch) = ev.touches().get(0) else { return };
+        let (dx, dy) = (touch.client_x() - x, touch.client_y() - y);
+        let sideways = sideways.or_else(|| {
+            if dx.abs() > DRAG_SLOP && dx.abs() > dy.abs() {
+                Some(true)
+            } else {
+                (dy.abs() > DRAG_SLOP).then_some(false)
+            }
+        });
+        self.start.set_value(Some((x, y, at, sideways)));
+        if sideways != Some(true) {
+            return;
+        }
+        // Where there's nothing to go to, it gives way only a little.
+        let open =
+            ctx.swipeable().is_some_and(
+                |(_, active, count, character)| {
+                    if dx < 0 { active + 1 < count || character } else { active > 0 }
+                },
+            );
+        let dx = f64::from(dx);
+        if let Some(el) = self.content() {
+            Self::place(&el, if open { dx } else { dx / 4.0 }, false);
+        }
+    }
+
+    fn up(self, ctx: &Ctx, ev: &web_sys::TouchEvent) {
+        let Some((x, y, at, sideways)) = self.start.get_value() else { return };
+        self.start.set_value(None);
+        let Some(touch) = ev.changed_touches().get(0) else { return self.settle() };
+        let (dx, dy) = (touch.client_x() - x, touch.client_y() - y);
+        let sideways = sideways.unwrap_or(dx.abs() > DRAG_SLOP && dx.abs() > dy.abs());
+        let speed = f64::from(dx.abs()) / (js_sys::Date::now() - at).max(1.0);
+        let far = dx.abs() >= DRAG_SWIPE || (dx.abs() >= 30 && speed > 0.5);
+        if !(sideways && far && ctx.step_swipe(dx < 0, true)) {
+            return self.settle();
+        }
+        // On its way out; what's shown next slides in from the other side.
+        let Some(el) = self.content() else { return };
+        let width = f64::from(el.offset_width());
+        Self::place(&el, if dx < 0 { -width } else { width }, true);
+        // If nothing replaces it (the change failed), it comes back.
+        gloo_timers::callback::Timeout::new(3000, move || {
+            if el.is_connected() {
+                Self::place(&el, 0.0, true);
+            }
+        })
+        .forget();
     }
 }
 
@@ -652,14 +745,15 @@ fn next_prompt(view: ChatView) -> Memo<Option<AssembledPrompt>> {
 
 /// The time (ms), ticking a few times a second while a reply is written.
 fn generation_clock(view: ChatView) -> RwSignal<f64> {
-    let now = RwSignal::new(js_sys::Date::now());
+    let socket = expect_context::<Socket>();
+    let now = RwSignal::new(socket.server_now());
     let ticker = StoredValue::new_local(None::<gloo_timers::callback::Interval>);
     Effect::new(move |_| {
         if view.generation.with(Option::is_some) {
             if ticker.with_value(Option::is_none) {
-                now.set(js_sys::Date::now());
+                now.set(socket.server_now());
                 ticker.set_value(Some(gloo_timers::callback::Interval::new(100, move || {
-                    now.set(js_sys::Date::now());
+                    now.set(socket.server_now());
                 })));
             }
         } else {
@@ -914,7 +1008,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             .into_any()
         }
     };
-    let touch_start: TouchStart = StoredValue::new(None);
+    let drag = SwipeDrag::new();
 
     let text_for_edit = message.text().to_owned();
     let start_edit = move |_| {
@@ -1108,17 +1202,14 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
 
     view! {
         <article class="msg" class:char=is_character class:user=!is_character class:editing=editing data-msg=id.to_string()
-            on:touchstart=move |ev| {
-                let touch = ev.touches();
-                let from_text = ev
-                    .target()
-                    .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-                    .is_some_and(|el| el.closest("pre, table, input, textarea, button, a").ok().flatten().is_none());
-                let start = touch.get(0).filter(|_| touch.length() == 1 && from_text && is_last.get_untracked());
-                touch_start.set_value(start.map(|t| (t.client_x(), t.client_y(), js_sys::Date::now())));
+            node_ref=drag.article
+            on:touchstart=move |ev| drag.down(&ev, is_last.get_untracked() && ctx.swipeable().is_some())
+            on:touchmove=move |ev| drag.moved(&ctx, &ev)
+            on:touchend=move |ev| drag.up(&ctx, &ev)
+            on:touchcancel=move |_| {
+                drag.start.set_value(None);
+                drag.settle();
             }
-            on:touchend=move |ev| touch_swipe(&ctx, touch_start, &ev)
-            on:touchcancel=move |_| touch_start.set_value(None)
         >
             <div class="msg-side">
             {

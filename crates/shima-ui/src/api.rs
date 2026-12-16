@@ -441,6 +441,11 @@ pub async fn update_theme(
     put_versioned(&format!("/api/themes/{id}"), theme, version).await
 }
 
+/// Put a built-in theme back as it came.
+pub async fn restore_theme(id: Uuid) -> Result<Theme, String> {
+    post_json(&format!("/api/themes/built-in/{id}"), &()).await
+}
+
 pub async fn delete_theme(id: Uuid) -> Result<(), String> {
     delete(&format!("/api/themes/{id}")).await
 }

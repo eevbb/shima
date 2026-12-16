@@ -1,11 +1,12 @@
 //! Themes: `data/themes/<id>.json`.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
-use shima_protocol::themes::Theme;
+use shima_protocol::themes::{self, Theme};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -37,7 +38,7 @@ fn validate(mut t: Theme) -> Result<Theme, ThemeError> {
         *v = v.to_ascii_lowercase();
     }
     if let Some(label) = t.colors.invalid() {
-        return Err(ThemeError::Invalid(format!("{label} isn't a colour like #1a2b3c")));
+        return Err(ThemeError::Invalid(format!("{label} isn't a color like #1a2b3c")));
     }
     Ok(t)
 }
@@ -61,7 +62,29 @@ impl ThemeStore {
                 Err(e) => tracing::warn!("skipping theme {}: {e:#}", path.display()),
             }
         }
+        // The built-in themes are added once; after that they're like any
+        // other, and deleting one deletes it (it can be restored).
+        let added = dir.join(".built-in-added");
+        if !added.exists() {
+            for theme in themes::built_in() {
+                if let Entry::Vacant(slot) = themes.entry(theme.id) {
+                    let path = dir.join(format!("{}.json", theme.id));
+                    std::fs::write(&path, serde_json::to_vec_pretty(&theme)?)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    slot.insert(Arc::new(theme));
+                }
+            }
+            std::fs::write(&added, b"").with_context(|| format!("writing {}", added.display()))?;
+        }
         Ok(Self { dir, themes: RwLock::new(themes) })
+    }
+
+    /// Put a built-in theme back as it came, whether it was changed or
+    /// deleted.
+    pub async fn restore(&self, id: Uuid) -> Result<Theme, ThemeError> {
+        let mut theme = themes::built_in().into_iter().find(|t| t.id == id).ok_or(ThemeError::NotFound)?;
+        theme.updated_at = now_ms();
+        self.save(theme).await
     }
 
     pub async fn list(&self) -> Vec<Theme> {
@@ -117,6 +140,18 @@ mod tests {
     async fn saves_reloads_and_deletes() {
         let dir = std::env::temp_dir().join(format!("shima-test-{}", Uuid::new_v4()));
         let store = ThemeStore::load(dir.clone()).unwrap();
+        // It starts with the built-in ones; deleted, they stay deleted.
+        let built_in: Vec<Uuid> = themes::built_in().iter().map(|t| t.id).collect();
+        assert_eq!(store.list().await.len(), built_in.len());
+        for id in &built_in {
+            store.delete(*id).await.unwrap();
+        }
+        assert!(ThemeStore::load(dir.clone()).unwrap().list().await.is_empty());
+        let mut dark = store.restore(built_in[0]).await.unwrap();
+        dark.colors.text = "#000000".into();
+        store.update(dark.id, dark).await.unwrap();
+        assert_eq!(store.restore(built_in[0]).await.unwrap().colors, themes::built_in()[0].colors);
+        store.delete(built_in[0]).await.unwrap();
         assert!(matches!(store.create(Theme::new(" ")).await, Err(ThemeError::Invalid(_))));
         let mut bad = Theme::new("Bad");
         bad.colors.text = "red".into();

@@ -38,7 +38,7 @@ pub async fn check_host(State(state): State<AppState>, req: Request, next: Next)
     } else {
         tracing::warn!("rejected request for unknown host {host:?}");
         let msg = format!(
-            "shima does not recognise the host name {host:?}. \
+            "shima does not recognize the host name {host:?}. \
              If you meant to use it, add it to server.allowed_hosts in config.toml."
         );
         (StatusCode::MISDIRECTED_REQUEST, msg).into_response()

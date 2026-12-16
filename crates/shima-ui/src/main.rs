@@ -9,6 +9,7 @@ mod characters;
 mod chat;
 mod chat_info;
 mod chats;
+mod color_picker;
 mod connections;
 mod dialog;
 mod highlight;

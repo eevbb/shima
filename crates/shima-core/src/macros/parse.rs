@@ -15,7 +15,7 @@ pub(super) enum Node<'a> {
     },
 }
 
-/// Find the `}}` closing a macro whose body starts at `body_start`, honouring nesting.
+/// Find the `}}` closing a macro whose body starts at `body_start`, honoring nesting.
 fn find_close(s: &str, body_start: usize) -> Option<usize> {
     let bytes = s.as_bytes();
     let mut depth = 0usize;

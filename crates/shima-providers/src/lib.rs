@@ -224,7 +224,7 @@ pub type Sink<'a> = dyn FnMut(StreamEvent) + Send + 'a;
 pub(crate) struct Acc<'s, 'a> {
     sink: &'s mut Sink<'a>,
     completion: Completion,
-    /// The provider signalled a proper end of the reply.
+    /// The provider signaled a proper end of the reply.
     finished: bool,
 }
 
@@ -278,7 +278,7 @@ pub async fn stream_chat(
 
     let mut acc = Acc { sink, completion: Completion::default(), finished: false };
     // Only an explicit JSON content type means "not a stream": some servers
-    // send SSE labelled text/plain or with no content type at all.
+    // send SSE labeled text/plain or with no content type at all.
     let is_json = response
         .headers()
         .get(CONTENT_TYPE)

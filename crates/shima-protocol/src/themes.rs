@@ -1,9 +1,9 @@
-//! Themes: the app's colours.
+//! Themes: the app's colors.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// A named set of colours.
+/// A named set of colors.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Theme {
     #[serde(default)]
@@ -16,13 +16,13 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// A new theme, with the default colours.
+    /// A new theme, with the default colors.
     pub fn new(name: impl Into<String>) -> Self {
         Self { id: Uuid::nil(), name: name.into(), colors: Palette::default(), updated_at: 0 }
     }
 }
 
-/// Every colour of a theme, as `#rrggbb`.
+/// Every color of a theme, as `#rrggbb`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Palette {
@@ -41,7 +41,7 @@ pub struct Palette {
 }
 
 impl Default for Palette {
-    /// shima's own colours (as in its stylesheet).
+    /// shima's own colors (as in its stylesheet).
     fn default() -> Self {
         let c = |s: &str| s.to_owned();
         Self {
@@ -62,7 +62,7 @@ impl Default for Palette {
 }
 
 impl Palette {
-    /// The colours of the built-in light theme.
+    /// The colors of the built-in light theme.
     pub fn light() -> Self {
         let c = |s: &str| s.to_owned();
         Self {
@@ -82,13 +82,13 @@ impl Palette {
     }
 }
 
-/// The id of shima's own theme, used when none is chosen.
+/// The id of the built-in dark theme, used when none is chosen.
 pub const DEFAULT_THEME: Uuid = Uuid::nil();
 /// The id of the built-in light theme.
 pub const LIGHT_THEME: Uuid = Uuid::from_u128(1);
 
-/// The themes that come with shima. They can't be changed or deleted, but
-/// they can be copied.
+/// The themes that come with shima. They're added once, then changed and
+/// deleted like any other; each can be restored as it came.
 pub fn built_in() -> [Theme; 2] {
     [
         Theme { id: DEFAULT_THEME, name: "Dark".into(), colors: Palette::default(), updated_at: 0 },
@@ -96,7 +96,7 @@ pub fn built_in() -> [Theme; 2] {
     ]
 }
 
-/// One colour of a palette: what it's for, and the stylesheet's variable.
+/// One color of a palette: what it's for, and the stylesheet's variable.
 pub struct Color {
     pub label: &'static str,
     pub hint: &'static str,
@@ -105,7 +105,7 @@ pub struct Color {
     pub get_mut: fn(&mut Palette) -> &mut String,
 }
 
-/// Every colour, in the order they're edited.
+/// Every color, in the order they're edited.
 pub const COLORS: [Color; 12] = [
     Color {
         label: "Background",
@@ -152,7 +152,7 @@ pub const COLORS: [Color; 12] = [
     },
     Color {
         label: "Text on accent",
-        hint: "On accent-coloured buttons",
+        hint: "On accent-colored buttons",
         var: "--on-accent",
         get: |p| &p.on_accent,
         get_mut: |p| &mut p.on_accent,
@@ -169,13 +169,13 @@ pub const COLORS: [Color; 12] = [
     Color { label: "Errors", hint: "", var: "--error", get: |p| &p.error, get_mut: |p| &mut p.error },
 ];
 
-/// Whether `s` is a colour as themes keep them: `#rrggbb`.
+/// Whether `s` is a color as themes keep them: `#rrggbb`.
 pub fn is_color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
 impl Palette {
-    /// The first colour that isn't `#rrggbb`, by its label.
+    /// The first color that isn't `#rrggbb`, by its label.
     pub fn invalid(&self) -> Option<&'static str> {
         COLORS.iter().find(|c| !is_color((c.get)(self))).map(|c| c.label)
     }
@@ -188,7 +188,7 @@ impl Palette {
         0.299 * r + 0.587 * g + 0.114 * b > 140.0
     }
 
-    /// The stylesheet's variables set to these colours.
+    /// The stylesheet's variables set to these colors.
     pub fn css(&self) -> String {
         let mut out: String =
             COLORS.iter().map(|c| format!("{}: {};", c.var, (c.get)(self))).collect::<Vec<_>>().join(" ");

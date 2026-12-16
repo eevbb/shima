@@ -9,7 +9,7 @@ use crate::{Acc, ChatRequest, Endpoint, Flow, ProviderError, error_message, str_
 
 /// Current API version. It rejects `temperature`, `top_p` and `top_k` on
 /// every model, so those are only sent when a connection pins an older
-/// version (e.g. `2023-06-01` for models that still honour them).
+/// version (e.g. `2023-06-01` for models that still honor them).
 pub const DEFAULT_API_VERSION: &str = "2026-10-21";
 
 /// `max_tokens` is required by this API. Current models think by default and
