@@ -421,6 +421,13 @@ pub struct TokenCounts {
     pub counts: Vec<usize>,
 }
 
+/// `GET /api/chats/{id}/tokens`: each message's size, as shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageTokens {
+    pub tokenizer: Tokenizer,
+    pub counts: std::collections::HashMap<uuid::Uuid, usize>,
+}
+
 /// One activated lorebook entry, for the inspector.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoreHit {

@@ -429,6 +429,10 @@ pub async fn chat_regexes(id: Uuid) -> Result<ChatRegexes, String> {
     get_json(&format!("/api/chats/{id}/regexes")).await
 }
 
+pub async fn chat_tokens(id: Uuid) -> Result<shima_protocol::presets::MessageTokens, String> {
+    get_json(&format!("/api/chats/{id}/tokens")).await
+}
+
 pub async fn list_lorebooks() -> Result<Vec<LorebookSummary>, String> {
     get_json("/api/lorebooks").await
 }

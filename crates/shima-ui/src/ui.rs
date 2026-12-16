@@ -64,6 +64,14 @@ pub enum Ic {
     Swipes,
     /// A regex script: `.*`.
     Regex,
+    /// Stopped by you.
+    Stop,
+    /// Stopped by a safety filter.
+    Shield,
+    /// Cut at a stop sequence.
+    Scissors,
+    /// Cut off at the reply length.
+    Ruler,
 }
 
 impl Ic {
@@ -113,6 +121,14 @@ impl Ic {
             }
             Ic::Regenerate => {
                 "M3 12a9 9 0 0 1 15.36-6.36L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16M3 21v-5h5"
+            }
+            Ic::Stop => "M7 7h10v10H7z",
+            Ic::Shield => "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z",
+            Ic::Scissors => {
+                "M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM20 4L8.12 15.88M14.47 14.48L20 20M8.12 8.12L12 12"
+            }
+            Ic::Ruler => {
+                "M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0zM14.5 12.5l2-2M11.5 9.5l2-2M8.5 6.5l2-2M17.5 15.5l2-2"
             }
             Ic::Regex => "M17 3v10M12.67 5.5l8.66 5M12.67 10.5l8.66-5M4 16h4v4H4z",
             Ic::Document => {

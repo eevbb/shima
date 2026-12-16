@@ -36,6 +36,9 @@ pub fn ReplyWith(
     next: Memo<Option<NextReply>>,
     #[prop(into)] character_id: Signal<Option<Uuid>>,
     error: RwSignal<Option<String>>,
+    /// After the preset, on its line.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let user = expect_context::<UserInfo>();
@@ -233,6 +236,7 @@ pub fn ReplyWith(
                         </div>
                     </Modal>
                 })}
+                {children.map(|c| c())}
             </span>
         </div>
     }

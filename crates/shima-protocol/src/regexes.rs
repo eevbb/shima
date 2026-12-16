@@ -174,12 +174,43 @@ fn yes() -> bool {
     true
 }
 
-/// `GET /api/chats/{id}/regexes`: the scripts a chat's messages go through,
-/// in order (global, then the preset's, then the character's), switched on
-/// only.
+/// `GET /api/chats/{id}/regexes`: the scripts a chat uses.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatRegexes {
+    /// The ones that change how its messages are shown, switched on, in the
+    /// order they run.
     pub scripts: Vec<RegexScript>,
+    /// Every one it uses, switched off too, in the order they run: global,
+    /// then the preset's, then the character's.
+    #[serde(default)]
+    pub used: Vec<UsedRegex>,
+}
+
+/// A script a chat uses, and where from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsedRegex {
+    pub script: RegexScript,
+    pub from: RegexFrom,
+    pub enabled: bool,
+}
+
+/// Where a chat's script comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegexFrom {
+    Global,
+    Preset,
+    Character,
+}
+
+impl RegexFrom {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Preset => "preset",
+            Self::Character => "character",
+        }
+    }
 }
 
 #[cfg(test)]

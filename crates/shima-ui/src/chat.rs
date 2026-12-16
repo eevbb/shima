@@ -13,6 +13,8 @@ use shima_protocol::characters::CharacterDetail;
 use shima_protocol::chat::{
     Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply,
 };
+use shima_protocol::presets::{AssembledPrompt, MessageTokens};
+use shima_protocol::regexes::UsedRegex;
 use shima_protocol::settings::{Persona, UserSettings};
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
@@ -22,6 +24,7 @@ use wasm_bindgen::closure::Closure;
 
 use crate::OpenChatCharacter;
 use crate::api;
+use crate::chat_info::{ContextRing, MessageStats, reply_icons};
 use crate::chats::{Avatar, character_avatar};
 use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
@@ -29,7 +32,7 @@ use crate::lorebooks::{Locked, LockedBook, LoreSwitch, LorebookPicker};
 use crate::markdown::to_html;
 use crate::panel::{Here, SidePanel, close_chat_href, links};
 use crate::recent::recent;
-use crate::regexes::sample_env;
+use crate::regexes::{sample_env, summary as regex_summary};
 use crate::reply_with::{ReplyWith, next_reply};
 use crate::socket::{ChatView, Socket};
 use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, PageHeader, Pick};
@@ -69,9 +72,22 @@ struct Ctx {
     next: Memo<Option<NextReply>>,
     /// The regex scripts that change how messages are shown.
     rules: Memo<Rules>,
+    /// Each message's tokens, and whether they're exact.
+    tokens: Memo<Option<MessageTokens>>,
+    /// The time (ms), ticking while a reply is written.
+    now: RwSignal<f64>,
+    /// Every regex the chat uses, with where from.
+    regexes: Memo<Vec<UsedRegex>>,
 }
 
 impl Ctx {
+    /// A message's tokens, and whether they're exact.
+    fn tokens_of(self, id: Uuid) -> Signal<Option<(usize, bool)>> {
+        Signal::derive(move || {
+            self.tokens.with(|t| t.as_ref().and_then(|t| Some((*t.counts.get(&id)?, t.tokenizer.is_exact()))))
+        })
+    }
+
     /// The persona you write as here: the chat's, else your default. (A
     /// character's persona is set on its chats when they start.)
     fn persona(self) -> Option<Persona> {
@@ -235,6 +251,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         }
         api::chat_regexes(id)
     });
+    let regexes = Memo::new(move |_| scripts.get().and_then(Result::ok).map(|r| r.used).unwrap_or_default());
     let rules = Memo::new(move |_| {
         let scripts = scripts.get().and_then(Result::ok).map(|r| r.scripts).unwrap_or_default();
         let name = character.with(|c| c.as_ref().map(|c| c.summary.name.clone())).unwrap_or_default();
@@ -253,6 +270,9 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         scroll,
         next,
         rules,
+        tokens: chat_tokens(id, view),
+        now: generation_clock(view),
+        regexes,
     };
     let chat_lorebooks = Signal::derive(move || {
         view.chat.with(|c| c.as_ref().map(|c| c.header.lorebooks.clone()).unwrap_or_default())
@@ -293,26 +313,6 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 .unwrap_or_default()
         })
     });
-    // The books the chat uses.
-    let lore_count = move || {
-        let (card_off, off) = lore_off.get();
-        let mut n = other_lorebooks.with(|o| {
-            o.iter()
-                .filter(|b| match b.book {
-                    LockedBook::Card { .. } => !card_off,
-                    LockedBook::Library(id) => !off.contains(&id),
-                })
-                .count()
-        });
-        for id in chat_lorebooks.get() {
-            if !off.contains(&id)
-                && !other_lorebooks.with(|o| o.iter().any(|b| b.book == LockedBook::Library(id)))
-            {
-                n += 1;
-            }
-        }
-        n
-    };
     // Rebuild the preview when the chat changes.
     let refresh = Signal::derive(move || view.chat.with(|c| c.as_ref().map_or(0, |c| c.seq)));
 
@@ -386,6 +386,8 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     };
 
     provide_context(ChatTools { id, ctx, chat_lorebooks, other_lorebooks, lore_off, refresh });
+    let character_tab = ChatCharacterTab::load();
+    provide_context(character_tab);
     let base = format!("/chat/{id}");
     let panel_base = StoredValue::new(base.clone());
     // A tool opens its page in the panel, or closes the panel if the page is
@@ -440,7 +442,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 <div class="chat-head-end">
                 <nav class="chat-tools" aria-label="Open beside the chat">
                     {move || tool(
-                        character_id.get().map(|c| format!("/characters/{c}?tab=card")),
+                        character_id.get().map(|c| format!("/characters/{c}?tab={}", character_tab.0.get())),
                         Some("/characters"),
                         "Character".into(),
                         "This chat's character",
@@ -453,15 +455,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                         "Preset".into(),
                         "The preset the next reply is written with",
                     )}
-                    {move || tool(
-                        Some("/lore".into()),
-                        None,
-                        match lore_count() {
-                            0 => "Lore".to_owned(),
-                            n => format!("Lore · {n}"),
-                        },
-                        "Lorebooks this chat uses",
-                    )}
+                    {move || tool(Some("/details".into()), None, "Details".into(), "The lorebooks and regexes this chat uses")}
                     {move || tool(Some("/prompt".into()), None, "Prompt".into(), "See the prompt the next reply will be written from")}
                 </nav>
                 <a
@@ -499,7 +493,90 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     }
 }
 
-/// What the chat's own panel pages (Lore, Prompt) need from it.
+/// Each message's size, counted again when the chat (or the tokenizer)
+/// changes; the last counts stay until the next arrive.
+fn chat_tokens(id: Uuid, view: ChatView) -> Memo<Option<MessageTokens>> {
+    let socket = expect_context::<Socket>();
+    let counted = LocalResource::new(move || {
+        view.chat.with(|c| c.as_ref().map(|c| c.seq));
+        socket.version(Resource::Settings);
+        socket.version(Resource::Connections);
+        api::chat_tokens(id)
+    });
+    Memo::new(move |last: Option<&Option<MessageTokens>>| {
+        counted.get().and_then(Result::ok).or_else(|| last.cloned().flatten())
+    })
+}
+
+/// The next reply's prompt, for its size: worked out again when the chat,
+/// or anything it's made from, changes. The last one stays until then.
+fn next_prompt(view: ChatView) -> Memo<Option<AssembledPrompt>> {
+    let socket = expect_context::<Socket>();
+    let prompt = LocalResource::new(move || {
+        view.chat.with(|c| c.as_ref().map(|c| c.seq));
+        for r in [
+            Resource::Settings,
+            Resource::Presets,
+            Resource::Connections,
+            Resource::Characters,
+            Resource::Lorebooks,
+            Resource::Regexes,
+        ] {
+            socket.version(r);
+        }
+        api::preview_prompt(view.id, None)
+    });
+    Memo::new(move |last: Option<&Option<AssembledPrompt>>| {
+        prompt.get().and_then(Result::ok).or_else(|| last.cloned().flatten())
+    })
+}
+
+/// The time (ms), ticking a few times a second while a reply is written.
+fn generation_clock(view: ChatView) -> RwSignal<f64> {
+    let now = RwSignal::new(js_sys::Date::now());
+    let ticker = StoredValue::new_local(None::<gloo_timers::callback::Interval>);
+    Effect::new(move |_| {
+        if view.generation.with(Option::is_some) {
+            if ticker.with_value(Option::is_none) {
+                now.set(js_sys::Date::now());
+                ticker.set_value(Some(gloo_timers::callback::Interval::new(100, move || {
+                    now.set(js_sys::Date::now());
+                })));
+            }
+        } else {
+            ticker.set_value(None);
+        }
+    });
+    now
+}
+
+/// The character page's tab last opened beside a chat: Character opens on
+/// it next time.
+#[derive(Clone, Copy)]
+pub struct ChatCharacterTab(RwSignal<String>);
+
+const CHARACTER_TAB_KEY: &str = "shima.chat-character-tab";
+
+impl ChatCharacterTab {
+    fn load() -> Self {
+        let tab = window()
+            .local_storage()
+            .ok()
+            .flatten()
+            .and_then(|s| s.get_item(CHARACTER_TAB_KEY).ok().flatten())
+            .unwrap_or_else(|| "card".to_owned());
+        Self(RwSignal::new(tab))
+    }
+
+    pub fn set(self, tab: &str) {
+        self.0.set(tab.to_owned());
+        if let Ok(Some(s)) = window().local_storage() {
+            let _ = s.set_item(CHARACTER_TAB_KEY, tab);
+        }
+    }
+}
+
+/// What the chat's own panel pages (Details, Prompt) need from it.
 #[derive(Clone, Copy)]
 struct ChatTools {
     id: Uuid,
@@ -510,13 +587,41 @@ struct ChatTools {
     refresh: Signal<u64>,
 }
 
-/// The lorebooks a chat uses, in its panel.
+/// What a chat uses, in its panel: its lorebooks (to change), and the
+/// regexes it goes through (set elsewhere).
 #[component]
-pub fn LorePanel() -> impl IntoView {
+pub fn DetailsPanel() -> impl IntoView {
     let Some(t) = use_context::<ChatTools>() else { return ().into_any() };
+    let links = links();
+    let regexes = move || {
+        let list = t.ctx.regexes.get();
+        if list.is_empty() {
+            return view! { <p class="muted small">"None."</p> }.into_any();
+        }
+        view! {
+            <ul class="lore-picked chat-regexes">
+                {list.into_iter().map(|u| {
+                    let id = u.script.id;
+                    view! {
+                        <li class="lore-pick" class:off=!u.enabled>
+                            <Icon icon=Ic::Regex />
+                            <a class="grow clamp" href=links.to(&format!("/regexes/{id}"))>
+                                {u.script.name.clone()}
+                                <span class="muted small">{format!(" · {}", regex_summary(&u.script))}</span>
+                            </a>
+                            {(!u.enabled).then(|| view! { <span class="tag">"off"</span> })}
+                            <span class="tag">{u.from.label()}</span>
+                        </li>
+                    }
+                }).collect_view()}
+            </ul>
+        }
+        .into_any()
+    };
     view! {
         <div class="stack">
-            <PageHeader><h1>"Lorebooks in this chat"</h1></PageHeader>
+            <PageHeader><h1>"Chat details"</h1></PageHeader>
+            <h2>"Lorebooks"</h2>
             <LorebookPicker
                 selected=t.chat_lorebooks
                 locked=t.other_lorebooks
@@ -526,6 +631,9 @@ pub fn LorePanel() -> impl IntoView {
                     set: Callback::new(move |(card, ids)| t.ctx.run(ChatCommand::SetLoreOff { card, ids })),
                 }
             />
+            <h2>"Regexes"</h2>
+            <p class="muted small">"In the order they run. Change them in Settings, the preset or the character."</p>
+            {regexes}
         </div>
     }
     .into_any()
@@ -573,10 +681,20 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) ->
     let writing = Memo::new(move |_| text.with(String::is_empty));
     view! {
         <article class="msg char streaming">
+            <div class="msg-side">
             {
                 let name = name.clone();
                 move || view! { <Avatar name=name.clone() url=avatar.get() /> }
             }
+            <MessageStats
+                place=Signal::derive(move || view.chat.with(|c| c.as_ref().map(|c| c.messages.len())))
+                tokens=Signal::derive(|| None)
+                took=Signal::derive(move || {
+                    let started = view.generation.with(|g| g.as_ref().map(|g| g.started_at))?;
+                    Some(((ctx.now.get() - crate::util::ms_to_js(started)) / 1000.0).max(0.0))
+                })
+            />
+            </div>
             <div class="body">
                 <header><span class="name">{name}</span></header>
                 {move || reasoning_block(&reasoning.get(), writing.get())}
@@ -716,6 +834,13 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         })
     };
     let created = swipe.created_at;
+    let gen_info = swipe.gen_info.clone();
+    // Seconds it took, or (while a swipe or continue is written into it) so far.
+    let took = Signal::derive(move || match live() {
+        Some(g) => Some(((ctx.now.get() - crate::util::ms_to_js(g.started_at)) / 1000.0).max(0.0)),
+        None => gen_info.as_ref().map(|g| crate::util::ms_to_js(g.elapsed_ms) / 1000.0),
+    });
+    let gen_info = swipe.gen_info.clone();
     let time_title = match &swipe.gen_info {
         Some(g) => format!("{} · {} · {}", when(created), g.connection, g.model),
         None => when(created),
@@ -792,6 +917,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                 view! {
                     <span class="name">{name.clone()}</span>
                     <span class="muted small nowrap" title=time_title.clone()>{move || ago(created)}</span>
+                    {gen_info.as_ref().map(reply_icons)}
                     <span class="actions">
                         <button class="icon" title="Edit" on:click=start_edit.clone()><Icon icon=Ic::Edit /></button>
                         <Menu items=menu title="More for this message" />
@@ -804,6 +930,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
 
     view! {
         <article class="msg" class:char=is_character class:user=!is_character class:editing=editing data-msg=id.to_string()>
+            <div class="msg-side">
             {
                 let name = name.clone();
                 move || {
@@ -818,6 +945,12 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                     view! { <Avatar name=name.clone() url /> }
                 }
             }
+            <MessageStats
+                place=Signal::derive(move || ctx.view.chat.with(|c| c.as_ref().and_then(|c| c.index_of(id))))
+                tokens=ctx.tokens_of(id)
+                took
+            />
+            </div>
             <div class="body">
                 <header>{header}</header>
                 {body}
@@ -1140,7 +1273,9 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                     next=ctx.next
                     character_id=Signal::derive(move || view.chat.with(|c| c.as_ref().and_then(|c| c.header.character_id)))
                     error=ctx.error
-                />
+                >
+                    <ContextRing prompt=next_prompt(view) />
+                </ReplyWith>
             </div>
             <form class="composer" on:submit=on_submit>
                 <textarea

@@ -8,8 +8,8 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use shima_core::rewrite::Purpose;
 use shima_protocol::chat::{BranchChat, ChatSummary, NewChat, NextReply};
-use shima_protocol::presets::{AssembledPrompt, PromptPreview};
-use shima_protocol::regexes::ChatRegexes;
+use shima_protocol::presets::{AssembledPrompt, MessageTokens, PromptPreview};
+use shima_protocol::regexes::{ChatRegexes, RegexFrom, UsedRegex};
 use shima_protocol::ws::Resource;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -30,9 +30,28 @@ pub fn routes() -> Router<AppState> {
         .route("/{id}/prompt", post(preview))
         .route("/{id}/next-reply", get(next_reply))
         .route("/{id}/regexes", get(regexes))
+        .route("/{id}/tokens", get(tokens))
 }
 
-/// The regex scripts that change how the chat's messages are shown.
+/// The size of each message, as shown, with the user's tokenizer.
+async fn tokens(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<MessageTokens>> {
+    state.chats.summary(id).filter(|c| c.owner == user.id).ok_or(ChatError::NotFound)?;
+    let chat = state.chats.snapshot(&state, id).await?;
+    let settings = state.settings.get(user.id).await;
+    let tokenizer = crate::chats::choice::tokenizer(&state, &settings).await;
+    let counts = tokio::task::spawn_blocking(move || {
+        chat.messages.iter().map(|m| (m.id, shima_core::tokens::count(tokenizer, m.text()))).collect()
+    })
+    .await
+    .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(MessageTokens { tokenizer, counts }))
+}
+
+/// The regex scripts the chat uses.
 async fn regexes(
     AuthUser(user): AuthUser,
     State(state): State<AppState>,
@@ -43,7 +62,23 @@ async fn regexes(
     let preset = crate::chats::choice::preset(&state, &settings, chat.character_id).await.0;
     let mut scripts = crate::chats::actor::regex_scripts(&state, &settings, &preset, chat.character_id).await;
     scripts.retain(|s| Purpose::Display.wants(s.mode));
-    Ok(Json(ChatRegexes { scripts }))
+    let character = match chat.character_id {
+        Some(id) => state.characters.regexes(id).await,
+        None => Vec::new(),
+    };
+    let mut used = Vec::new();
+    for (uses, from) in [
+        (&settings.regexes, RegexFrom::Global),
+        (&preset.regexes, RegexFrom::Preset),
+        (&character, RegexFrom::Character),
+    ] {
+        used.extend(state.regexes.used(uses).await.into_iter().map(|(script, enabled)| UsedRegex {
+            script,
+            from,
+            enabled,
+        }));
+    }
+    Ok(Json(ChatRegexes { scripts, used }))
 }
 
 impl From<ChatError> for ApiErr {

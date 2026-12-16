@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::UserId;
-use crate::connections::Usage;
+use crate::connections::{ProviderKind, Usage};
 
 pub type ChatId = Uuid;
 pub type MessageId = Uuid;
@@ -52,12 +52,54 @@ impl Author {
 pub struct GenInfo {
     pub connection: String,
     pub model: String,
+    /// The connection's provider (unknown for replies from before it was kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderKind>,
+    /// As the provider gave it.
     #[serde(default)]
     pub finish_reason: Option<String>,
+    /// Stopped by a user before it finished.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     #[serde(default)]
     pub usage: Usage,
     #[serde(default)]
     pub elapsed_ms: u64,
+}
+
+impl GenInfo {
+    /// Why the reply ended, whichever provider wrote it. `None` if unknown.
+    pub fn stop_reason(&self) -> Option<StopReason> {
+        if self.stopped {
+            return Some(StopReason::Stopped);
+        }
+        let raw = self.finish_reason.as_deref()?;
+        Some(match raw.to_ascii_lowercase().as_str() {
+            "stop" | "end_turn" | "eos" => StopReason::Finished,
+            "stop_sequence" => StopReason::StopSequence,
+            "length" | "max_tokens" | "model_context_window_exceeded" => StopReason::Length,
+            "content_filter" | "refusal" | "safety" | "recitation" | "blocklist" | "prohibited_content"
+            | "spii" | "image_safety" => StopReason::Filtered,
+            _ => StopReason::Other,
+        })
+    }
+}
+
+/// Why a reply ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The model was done.
+    Finished,
+    /// It wrote a stop sequence.
+    StopSequence,
+    /// It reached the reply length.
+    Length,
+    /// The provider's safety filter stopped it.
+    Filtered,
+    /// A user stopped it.
+    Stopped,
+    /// Something else: see the raw finish reason.
+    Other,
 }
 
 /// One alternative text of a message.
@@ -680,6 +722,33 @@ pub enum GenerationOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_reasons_from_every_provider() {
+        let info = |reason: Option<&str>, stopped| GenInfo {
+            connection: String::new(),
+            model: String::new(),
+            provider: None,
+            finish_reason: reason.map(str::to_owned),
+            stopped,
+            usage: Usage::default(),
+            elapsed_ms: 0,
+        };
+        let reason = |r: &str| info(Some(r), false).stop_reason();
+        for r in ["stop", "end_turn", "STOP"] {
+            assert_eq!(reason(r), Some(StopReason::Finished), "{r}");
+        }
+        for r in ["length", "max_tokens", "MAX_TOKENS"] {
+            assert_eq!(reason(r), Some(StopReason::Length), "{r}");
+        }
+        for r in ["content_filter", "refusal", "SAFETY"] {
+            assert_eq!(reason(r), Some(StopReason::Filtered), "{r}");
+        }
+        assert_eq!(reason("stop_sequence"), Some(StopReason::StopSequence));
+        assert_eq!(reason("tool_calls"), Some(StopReason::Other));
+        assert_eq!(info(None, false).stop_reason(), None);
+        assert_eq!(info(Some("stop"), true).stop_reason(), Some(StopReason::Stopped));
+    }
 
     #[test]
     fn a_stopped_generation_keeps_what_was_shown() {

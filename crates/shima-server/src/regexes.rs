@@ -84,6 +84,13 @@ impl RegexStore {
     }
 
     /// The scripts switched on in `uses`, in order.
+    /// The scripts `uses` names (that still exist), each with whether it's
+    /// switched on.
+    pub async fn used(&self, uses: &[RegexUse]) -> Vec<(RegexScript, bool)> {
+        let scripts = self.scripts.read().await;
+        uses.iter().filter_map(|u| scripts.get(&u.id).map(|s| ((**s).clone(), u.enabled))).collect()
+    }
+
     pub async fn enabled(&self, uses: &[RegexUse]) -> Vec<RegexScript> {
         let scripts = self.scripts.read().await;
         uses.iter().filter(|u| u.enabled).filter_map(|u| scripts.get(&u.id)).map(|s| (**s).clone()).collect()

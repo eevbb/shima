@@ -31,7 +31,7 @@ fn panel_path(path: &str) -> Option<String> {
 }
 
 /// The page a panel at `rest` (its path after `/chat/<id>`) shows, at its
-/// own address; the chats list for the chat's own tools (Lore, Prompt) and
+/// own address; the chats list for the chat's own tools (Details, Prompt) and
 /// for no panel.
 pub fn page_path(rest: &str) -> String {
     match rest.strip_prefix("/chats") {
@@ -63,7 +63,7 @@ fn shown_page(here: &str) -> String {
 /// you have open) comes along, as the chat's panel.
 pub fn chat_href(id: impl std::fmt::Display, here: &str) -> String {
     let page = shown_page(here);
-    let page = if page.starts_with("/lore") || page.starts_with("/prompt") { String::new() } else { page };
+    let page = if page.starts_with("/details") || page.starts_with("/prompt") { String::new() } else { page };
     format!("/chat/{id}{page}")
 }
 
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(chat_href("b", "/characters?q=ak&c=1"), "/chat/b/characters?q=ak&c=1");
         assert_eq!(chat_href("b", "/chat/a"), "/chat/b");
         assert_eq!(chat_href("b", "/chat/a/presets/3"), "/chat/b/presets/3");
-        assert_eq!(chat_href("b", "/chat/a/lore"), "/chat/b");
+        assert_eq!(chat_href("b", "/chat/a/details"), "/chat/b");
         assert_eq!(close_chat_href("/chat/a"), "/");
         assert_eq!(close_chat_href("/chat/a/chats?character=1"), "/?character=1");
         assert_eq!(close_chat_href("/chat/a/chats"), "/");

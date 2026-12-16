@@ -7,12 +7,14 @@ mod autosave;
 mod block_order;
 mod characters;
 mod chat;
+mod chat_info;
 mod chats;
 mod connections;
 mod dialog;
 mod highlight;
 mod history;
 mod inspector;
+mod logos;
 mod lorebooks;
 mod markdown;
 mod nav;
@@ -196,7 +198,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
                     // A chat, and beside it a page (panel.rs).
                     <ParentRoute path=path!("/chat/:chat") view=chat::ChatPage>
                         <Route path=path!("") view=|| () />
-                        <Route path=path!("lore") view=chat::LorePanel />
+                        <Route path=path!("details") view=chat::DetailsPanel />
                         <Route path=path!("prompt") view=chat::PromptPanel />
                         <Route path=path!("chats") view=chats::ChatsPage />
                         <PageRoutes />

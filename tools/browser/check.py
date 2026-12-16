@@ -988,6 +988,9 @@ def check_personas(s, ids):
     tools = page.locator(".composer-wrap .tools")
     order = tools.evaluate("t => [...t.children].map(c => c.className || c.tagName)")
     f.check(w, "choose" in order[0] and "reply-with" in order[-1], f"who you write as on the left, what replies use on the right ({order})")
+    ring, preset = tools.locator(".context-ring").bounding_box(), tools.locator(".choose", has_text="Default").bounding_box()
+    f.check(w, ring and preset and abs((ring["y"] + ring["height"] / 2) - (preset["y"] + preset["height"] / 2)) < 4 and ring["x"] > preset["x"],
+            f"how full the prompt is, after the preset on its line ({ring}, {preset})")
     picker = page.locator("button.choose-button[aria-label='Write as']")
     f.check(w, picker.count() == 1, "the chat has a picker for who you write as")
     def choose(name):
@@ -1459,12 +1462,14 @@ def check_lore_panel(s, ids):
     print(f"- {s.name} lore panel")
     s.goto(f"/chat/{ids['chat']}")
     page, f, w = s.page, s.failures, s.where("lore panel")
-    button = page.locator(".chat-tools a", has_text="Lore")
-    f.check(w, button.inner_text().strip() == "Lore · 3", f"the button counts every book in use ({button.inner_text()!r})")
+    button = page.locator(".chat-tools a", has_text="Details")
     button.click()
     panel = page.locator(".side-panel.open")
-    panel.locator(".lore-pick", has_text="Willowmere").wait_for()
-    texts = [t.replace("\n", " ") for t in panel.locator(".lore-pick").all_inner_texts()]
+    # The lorebooks; the regexes are listed after them.
+    books = panel.locator(".lore-picker")
+    used = lambda: books.locator(".lore-pick input[type=checkbox]:checked").count()
+    books.locator(".lore-pick", has_text="Willowmere").wait_for()
+    texts = [t.replace("\n", " ") for t in books.locator(".lore-pick").all_inner_texts()]
     def row(name):
         return next((t for t in texts if name in t), "")
     f.check(w, "card" in row("card lorebook"), f"the card's own book, tagged as such ({texts})")
@@ -1473,9 +1478,9 @@ def check_lore_panel(s, ids):
     f.check(w, not row("Old magic"), "books not in use aren't listed")
     at = lambda name: next((i for i, t in enumerate(texts) if name in t), -1)
     f.check(w, 0 <= at("Willowmere") < at("card lorebook") < at("World"), f"global first, then the character's ({texts})")
-    f.check(w, panel.locator(".lore-pick button[title=Remove]").count() == 0, "books from elsewhere can't be removed here")
+    f.check(w, books.locator(".lore-pick button[title=Remove]").count() == 0, "books from elsewhere can't be removed here")
     f.check(w, panel.locator("p.hint").count() == 0, "no explanation paragraph")
-    panel.locator("button", has_text="Add lorebook").click()
+    books.locator("button", has_text="Add lorebook").click()
     found = panel.locator(".search-pop li[role=option]").all_inner_texts()
     f.check(w, len(found) == 1 and "Old magic" in found[0], f"the search offers only books not in use ({found})")
     pop = page.locator(".search-pop").bounding_box()
@@ -1487,34 +1492,34 @@ def check_lore_panel(s, ids):
     panel.locator(".search-pop input").fill("magic")
     panel.locator(".search-pop input").press("Enter")
     page.wait_for_timeout(300)
-    f.check(w, button.inner_text().strip() == "Lore · 4", "adding one adds it to the chat")
-    texts = [t.replace("\n", " ") for t in panel.locator(".lore-pick").all_inner_texts()]
+    f.check(w, used() == 4, "adding one adds it to the chat")
+    texts = [t.replace("\n", " ") for t in books.locator(".lore-pick").all_inner_texts()]
     f.check(w, "Old magic" in texts[-1], f"the chat's own books come last ({texts})")
     s.shot("lore-panel", whole=False)
-    own = panel.locator(".lore-pick", has_text="Old magic").locator("input[type=checkbox]")
+    own = books.locator(".lore-pick", has_text="Old magic").locator("input[type=checkbox]")
     f.check(w, own.count() == 1 and own.is_checked(), "the chat's own books have a box too")
     own.uncheck()
     page.wait_for_timeout(300)
-    f.check(w, button.inner_text().strip() == "Lore · 3", "unticking one leaves it out")
-    panel.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
+    f.check(w, used() == 3, "unticking one leaves it out")
+    books.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
     page.wait_for_timeout(300)
-    f.check(w, button.inner_text().strip() == "Lore · 3", "and it can be removed")
-    panel.locator("button", has_text="Add lorebook").click()
+    f.check(w, used() == 3, "and it can be removed")
+    books.locator("button", has_text="Add lorebook").click()
     panel.locator(".search-pop input").fill("magic")
     panel.locator(".search-pop input").press("Enter")
     page.wait_for_timeout(300)
-    f.check(w, button.inner_text().strip() == "Lore · 4" and own.is_checked(), "added again, it's used again")
-    f.check(w, panel.locator(".lore-pick", has_text="Old magic").locator(".handle svg").count() == 1
-            and panel.locator(".lore-pick", has_text="Willowmere").locator(".handle").count() == 1
-            and panel.locator(".lore-pick", has_text="Willowmere").locator(".handle svg").count() == 0,
+    f.check(w, used() == 4 and own.is_checked(), "added again, it's used again")
+    f.check(w, books.locator(".lore-pick", has_text="Old magic").locator(".handle svg").count() == 1
+            and books.locator(".lore-pick", has_text="Willowmere").locator(".handle").count() == 1
+            and books.locator(".lore-pick", has_text="Willowmere").locator(".handle svg").count() == 0,
             "the chat's own books have a grip; books from elsewhere a space")
-    panel.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
+    books.locator(".lore-pick", has_text="Old magic").locator("button[title=Remove]").click()
     page.wait_for_timeout(300)
     # Books from elsewhere can be left out of the chat.
     prompt = lambda: json.dumps(s.context.request.post(f"/api/chats/{ids['chat']}/prompt", data={}).json())
-    willow = panel.locator(".lore-pick", has_text="Willowmere").locator("input[type=checkbox]")
-    card = panel.locator(".lore-pick", has_text="card lorebook").locator("input[type=checkbox]")
-    f.check(w, willow.is_checked() and card.is_checked() and panel.locator(".lore-pick", has_text="Old magic").count() == 0,
+    willow = books.locator(".lore-pick", has_text="Willowmere").locator("input[type=checkbox]")
+    card = books.locator(".lore-pick", has_text="card lorebook").locator("input[type=checkbox]")
+    f.check(w, willow.is_checked() and card.is_checked() and books.locator(".lore-pick", has_text="Old magic").count() == 0,
             "books from elsewhere have a box, ticked")
     before = prompt()
     willow.uncheck()
@@ -1524,19 +1529,19 @@ def check_lore_panel(s, ids):
     f.check(w, "Willowmere is a quiet village" in before and "Willowmere is a quiet village" not in after,
             "unticking a global book leaves it out of the chat")
     # Each book opens its editor, and Back comes back here.
-    panel.locator(".lore-pick a", has_text="card lorebook").click()
+    books.locator(".lore-pick a", has_text="card lorebook").click()
     f.check(w, appears(panel.locator(".lorebook-editor")), "a book in the list opens its editor")
     panel.locator(".lorebook-editor .page-head a[title=Back]").click()
-    f.check(w, appears(panel.locator(".lore-pick", has_text="Willowmere")), "and Back comes back to the list")
+    f.check(w, appears(books.locator(".lore-pick", has_text="Willowmere")), "and Back comes back to the list")
     page.reload()
     card.wait_for()
     f.check(w, not card.is_checked() and not willow.is_checked(), "and the card's own; the chat keeps it")
-    f.check(w, button.inner_text().strip() == "Lore · 1", f"the count is of the books used ({button.inner_text()!r})")
+    f.check(w, used() == 1, f"one book left in use ({used()})")
     s.shot("lore-panel-off", whole=False)
     willow.check()
     card.check()
     page.wait_for_timeout(300)
-    f.check(w, "Willowmere is a quiet village" in prompt() and button.inner_text().strip() == "Lore · 3", "and ticking brings them back")
+    f.check(w, "Willowmere is a quiet village" in prompt() and used() == 3, "and ticking brings them back")
     s.layout("lore panel")
     s.no_errors("lore panel")
 
@@ -1606,9 +1611,24 @@ def check_side_panel(s, ids):
     panel.locator(".page-head a[title=Back]").first.click()
     page.wait_for_url(f"**{chat}/characters", timeout=5000)
     f.check(w, True, "Back from the chat's character goes to the characters list")
-    if phone:  # the sheet covers the chat
-        panel.locator("a.panel-close").click()
-        page.wait_for_url(f"**{chat}", timeout=5000)
+    # It opens on the tab last opened beside a chat.
+    def character_tab(tab):
+        page.wait_for_url(f"**{chat}/characters/{ids['aki']}?tab={tab}", timeout=5000)
+    panel.locator("a.panel-close").click()
+    page.wait_for_url(f"**{chat}", timeout=5000)
+    page.locator(".chat-tools a", has_text="Character").click()
+    character_tab("card")
+    panel.locator("[role=tab]", has_text="Settings").click()
+    character_tab("settings")
+    panel.locator("a.panel-close").click()
+    page.wait_for_url(f"**{chat}", timeout=5000)
+    page.locator(".chat-tools a", has_text="Character").click()
+    character_tab("settings")
+    f.check(w, True, "Character opens on the tab last opened beside a chat")
+    panel.locator("[role=tab]", has_text="Card").click()
+    character_tab("card")
+    panel.locator("a.panel-close").click()
+    page.wait_for_url(f"**{chat}", timeout=5000)
     page.locator(".chat-tools a", has_text="Prompt").click()
     page.wait_for_url(f"**{chat}/prompt", timeout=5000)
     panel.locator(".inspector").wait_for()
@@ -1950,7 +1970,10 @@ def check_regexes(s, ids):
     regexes = page.locator("section", has=page.locator("h2", has_text="Regexes"))
     for name in ["Actions", "Never"]:
         regexes.locator("button", has_text="Add regex").click()
-        regexes.locator(".combobox-list [role=option]", has_text=name).first.click()
+        option = regexes.locator(".combobox-list [role=option]", has_text=name).first
+        title = option.locator(".grow").bounding_box()
+        f.check(w, title and title["width"] > 30, f"each regex on offer shows its name ({name}: {title and title['width']:.0f}px)")
+        option.click()
         f.check(w, appears(regexes.locator(".lore-pick", has_text=name)), f"a regex is added to a character ({name})")
     # Dragged by its grip, the second goes first.
     order = lambda: [u["id"] for u in api.get(f"/api/characters/{rex}").json()["regexes"]]
@@ -1983,6 +2006,13 @@ def check_regexes(s, ids):
     page.locator(".msg .text").first.wait_for()
     f.check(w, appears(page.locator(".msg .text", has_text="[waves] Hello.")), f"the chat shows it changed ({greeting()})")
     s.shot("regex-chat", whole=False)
+    page.locator(".chat-tools a", has_text="Details").click()
+    listed = page.locator(".side-panel.open .chat-regexes .lore-pick")
+    listed.first.wait_for()
+    rows = [t.replace("\n", " ") for t in listed.all_inner_texts()]
+    f.check(w, len(rows) == 2 and "Never" in rows[0] and "Actions" in rows[1] and all("character" in r for r in rows)
+            and listed.locator("input, .handle, button").count() == 0,
+            f"the chat's details list its regexes in order, with where they're from, to read only ({rows})")
     stored = api.get(f"/api/chats/{chat}/regexes").json()
     f.check(w, len(stored["scripts"]) == 2, "the chat's regexes are listed")
     go(page, f"/characters/{rex}?tab=settings")
@@ -1992,6 +2022,21 @@ def check_regexes(s, ids):
     page.locator(".msg .text").first.wait_for()
     page.wait_for_timeout(300)
     f.check(w, "[waves]" not in greeting(), f"...and not when it's switched off ({greeting()})")
+
+    # Used in every chat from the list, and tagged so. ("Never" changes
+    # nothing, so other checks running meanwhile don't see it.)
+    s.goto("/regexes")
+    never = page.locator(".list-item", has_text="Never")
+    globals_ = lambda: [u["id"] for u in api.get("/api/settings").json()["regexes"]]
+    never.locator("button", has_text="Add to global").click()
+    f.check(w, appears(never.locator(".tag", has_text="global")) and appears(never.locator("button", has_text="Remove from global")),
+            "a regex can be made global from the list, and is tagged so")
+    page.wait_for_function(f"fetch('/api/settings').then(r => r.json()).then(s => s.regexes.some(u => u.id === '{idle}'))", timeout=5000)
+    never.locator("button", has_text="Remove from global").click()
+    f.check(w, appears(never.locator("button", has_text="Add to global")) and never.locator(".tag", has_text="global").count() == 0,
+            "...and stop being global")
+    page.wait_for_function(f"fetch('/api/settings').then(r => r.json()).then(s => !s.regexes.some(u => u.id === '{idle}'))", timeout=5000)
+    f.check(w, idle not in globals_(), "the settings follow")
 
     # Deleted from its editor, opened from the list: back to the list.
     s.goto("/regexes")
@@ -2711,6 +2756,44 @@ def check_stop(s, ids):
     page.wait_for_timeout(300)
     kept = page.locator("article.msg .text").last.inner_html().replace("<!---->", "")
     f.check(w, shown and kept == shown.replace("<!---->", ""), "a stopped reply stays as it was")
+    f.check(w, page.locator("article.msg").last.locator(".reply-icon[title='Stopped before it finished']").count() == 1,
+            "and says it was stopped")
+
+
+def check_chat_info(s, ids):
+    print(f"- {s.name} chat info")
+    page, f, w = s.page, s.failures, s.where("chat info")
+    chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()["id"]
+    s.goto(f"/chat/{chat}")
+    first = page.locator("article.msg").first
+    f.check(w, appears(first.locator(".msg-stats span", has_text="#0")), "messages are numbered from 0")
+    f.check(w, appears(first.locator(".msg-stats span[title$=tokens]")), "and show their size")
+    f.check(w, first.locator(".reply-icon").count() == 0, "a greeting wasn't written by a model: no reply icons")
+    ring = page.locator(".composer-wrap .context-ring")
+    ring_says = lambda text: page.wait_for_function(
+        "t => document.querySelector('.composer-wrap .context-ring')?.getAttribute('title')?.includes(t)", arg=text, timeout=5000)
+    ring_says("Its one message is sent.")
+    f.check(w, "tokens of" in ring.get_attribute("title"), f"the ring says how full the prompt is ({ring.get_attribute('title')!r})")
+    page.locator(".composer textarea").fill("Which road?")
+    page.locator(".composer button[type=submit]").click()
+    live = page.locator(".msg.streaming .msg-stats")
+    f.check(w, appears(live.locator("span", has_text="#2")), "the reply being written has its number")
+    timer = live.locator("span[title='How long it took to write']")
+    f.check(w, appears(timer), "and a timer")
+    before = timer.inner_text() if timer.count() else ""
+    page.wait_for_timeout(400)
+    after = timer.inner_text() if timer.count() else ""
+    f.check(w, before != after or page.locator(".msg.streaming").count() == 0, f"that counts up ({before} → {after})")
+    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
+    reply = page.locator("article.msg").last
+    f.check(w, appears(reply.locator(".reply-icon[title='Mock · mock-large']")), "a reply shows what wrote it")
+    f.check(w, reply.locator(".reply-icon[title='Finished (stop)']").count() == 1, "and why it ended")
+    f.check(w, appears(reply.locator(".msg-stats span[title='How long it took to write']", has_text="s")), "and how long it took")
+    f.check(w, appears(reply.locator(".msg-stats span[title$=tokens]")), "and its size")
+    ring_says("All 3 messages are sent.")
+    f.check(w, True, "the ring follows the chat")
+    s.shot("chat-info", whole=False)
+    s.no_errors("chat info")
 
 
 CHECKS = [
@@ -2718,7 +2801,7 @@ CHECKS = [
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
-    check_recent, check_regexes, check_stop,
+    check_recent, check_regexes, check_stop, check_chat_info,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

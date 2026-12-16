@@ -476,7 +476,14 @@ fn CharacterDetailView(
         query.read().get("tab").as_deref().and_then(Tab::from_query).unwrap_or(Tab::Chats)
     });
     let here = Here::new();
-    let set_tab = move |t: Tab| links.replace(&with_param(&untrack(|| here.get()), "tab", t.key()));
+    // Beside a chat, the tab is remembered for its Character button.
+    let chat_tab = use_context::<crate::chat::ChatCharacterTab>();
+    let set_tab = move |t: Tab| {
+        if let Some(remember) = chat_tab {
+            remember.set(t.key());
+        }
+        links.replace(&with_param(&untrack(|| here.get()), "tab", t.key()));
+    };
     let root = NodeRef::<html::Div>::new();
     keep_scroll(root);
     let tab_button = move |which: Tab, label: Signal<String>| {

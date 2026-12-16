@@ -61,6 +61,27 @@ pub fn RegexesPage() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let links = links();
     let recent = recent();
+    // Global ones are used in every chat: they're in your settings.
+    let settings = LocalResource::new(move || {
+        socket.version(Resource::Settings);
+        api::settings()
+    });
+    let global = Memo::new(move |_| {
+        settings.get().and_then(Result::ok).map(|s| s.regexes.iter().map(|u| u.id).collect::<Vec<_>>())
+    });
+    let set_global = move |id: Uuid, on: bool| {
+        spawn_local(async move {
+            let changed = api::update_settings(move |s| {
+                s.regexes.retain(|u| u.id != id);
+                if on {
+                    s.regexes.push(RegexUse { id, enabled: true });
+                }
+            });
+            if let Err(e) = changed.await {
+                error.set(Some(e));
+            }
+        });
+    };
 
     let create = move |_| {
         let script = RegexScript::new("New regex");
@@ -115,13 +136,23 @@ pub fn RegexesPage() -> impl IntoView {
                                             });
                                         });
                                     };
+                                    let is_global = move || global.with(|g| g.as_ref().map(|g| g.contains(&id)));
                                     view! {
                                         <li>
                                             <div class="list-item">
                                                 <a class="grow" href=links.to(&format!("/regexes/{id}"))>
-                                                    <strong class="clamp">{s.name.clone()}</strong>
+                                                    <strong class="clamp">
+                                                        {s.name.clone()}
+                                                        {move || (is_global() == Some(true)).then(|| view! { <span class="tag">"global"</span> })}
+                                                    </strong>
                                                     <span class="muted small clamp">{summary(&s)}</span>
                                                 </a>
+                                                {move || is_global().map(|on| view! {
+                                                    <button class="secondary small" title=if on { "Stop using it in every chat" } else { "Use it in every chat" }
+                                                        on:click=move |_| set_global(id, !on)>
+                                                        {if on { "Remove from global" } else { "Add to global" }}
+                                                    </button>
+                                                })}
                                                 <a class="icon" title="Export" href=api::regex_export_url(id) download on:click=download_saved()>
                                                     <Icon icon=Ic::Download />
                                                 </a>

@@ -21,6 +21,7 @@ use shima_protocol::chat::{
     Author, AuthorChoice, CharacterId, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary, GenInfo,
     Generation, GenerationKind, GenerationOutcome, Message, MessageId, Swipe,
 };
+use shima_protocol::connections::ProviderKind;
 use shima_protocol::presets::{AssembledPrompt, Preset, Tokenizer};
 use shima_protocol::settings::UserSettings;
 use shima_protocol::usage::Used;
@@ -160,6 +161,7 @@ struct Running {
     rx: mpsc::UnboundedReceiver<GenMsg>,
     task: JoinHandle<()>,
     connection: String,
+    provider: ProviderKind,
     model: String,
     started: Instant,
     /// For swipes and continues: which swipe of the target is affected, and
@@ -180,6 +182,7 @@ struct Prepared {
     endpoint: Endpoint,
     model: String,
     connection: String,
+    provider: ProviderKind,
     prompt: PromptContext,
 }
 
@@ -737,7 +740,13 @@ impl Actor {
             .into_iter()
             .chain(prompt.playing.persona_id.map(|p| (Used::Persona, p)));
         state.used(user.id, with).await;
-        Ok(Prepared { endpoint, model, connection: connection.name.clone(), prompt })
+        Ok(Prepared {
+            endpoint,
+            model,
+            connection: connection.name.clone(),
+            provider: connection.provider,
+            prompt,
+        })
     }
 
     /// The prompt for a generation of `kind`.
@@ -862,6 +871,7 @@ impl Actor {
             rx,
             task,
             connection: p.connection,
+            provider: p.provider,
             model: p.model,
             started: Instant::now(),
             swipe,
@@ -927,7 +937,9 @@ impl Actor {
         let gen_info = GenInfo {
             connection: running.connection.clone(),
             model: running.model.clone(),
+            provider: Some(running.provider),
             finish_reason: finish_reason.clone(),
+            stopped: result.is_none(),
             usage,
             elapsed_ms: u64::try_from(running.started.elapsed().as_millis()).unwrap_or(u64::MAX),
         };
