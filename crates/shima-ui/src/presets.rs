@@ -537,11 +537,9 @@ those with the highest priority (insertion order) are kept.";
 const INFO_RECURSION: &str = "With recursive scanning, the text of activated entries is searched for keywords \
 too, so one entry can bring in another. This limits how many rounds of that there are.";
 const INFO_REASONING: &str = "How much the model thinks before it replies. More thinking can mean better replies, \
-but they take longer and cost more. It's sent the way each provider expects:\n\n\
-- Claude and Gemini: what a model accepts is known from its name. One that can't stop thinking thinks as little \
-as it can when this is Off.\n\
-- Other providers get their usual reasoning setting. Models that don't reason ignore it, or refuse the request.\n\
-- Mistral: not sent.";
+but they take longer and cost more.\n\n\
+Models that can't stop thinking think as little as they can when this is Off. Models that don't reason \
+ignore it.";
 const INFO_SHOW_REASONING: &str = "Ask for the model's thoughts and keep them with each reply, folded above it. \
 Some models only give a summary, and some none at all.";
 const INFO_STREAM: &str = "Show the reply as it's written. Off, it appears all at once when it's done.";
@@ -1118,14 +1116,12 @@ fn SamplingSection() -> impl IntoView {
     };
     let ranged = move |param: SamplingParam,
                        label: &'static str,
-                       neutral: f64,
                        get: fn(&Preset) -> Option<f64>,
                        set: fn(&mut Preset, Option<f64>)| {
         view! {
             <RangeField
                 value=Signal::derive(move || preset.with(get))
                 range=Signal::derive(move || range_of(param))
-                neutral
                 label=Some(label.to_owned())
                 on_change=move |v| ed.edit(|p| set(p, v))
             />
@@ -1135,25 +1131,18 @@ fn SamplingSection() -> impl IntoView {
     let param_field = move |param: SamplingParam, label: &'static str, info: &'static str| {
         let input = move || match param {
             SamplingParam::Temperature => {
-                ranged(param, label, 1.0, |p| p.sampling.temperature, |p, v| p.sampling.temperature = v)
+                ranged(param, label, |p| p.sampling.temperature, |p, v| p.sampling.temperature = v)
             }
-            SamplingParam::TopP => {
-                ranged(param, label, 1.0, |p| p.sampling.top_p, |p, v| p.sampling.top_p = v)
-            }
+            SamplingParam::TopP => ranged(param, label, |p| p.sampling.top_p, |p, v| p.sampling.top_p = v),
             SamplingParam::FrequencyPenalty => ranged(
                 param,
                 label,
-                0.0,
                 |p| p.sampling.frequency_penalty,
                 |p, v| p.sampling.frequency_penalty = v,
             ),
-            SamplingParam::PresencePenalty => ranged(
-                param,
-                label,
-                0.0,
-                |p| p.sampling.presence_penalty,
-                |p, v| p.sampling.presence_penalty = v,
-            ),
+            SamplingParam::PresencePenalty => {
+                ranged(param, label, |p| p.sampling.presence_penalty, |p, v| p.sampling.presence_penalty = v)
+            }
             SamplingParam::TopK => view! {
                 <NumberField
                     value=Signal::derive(move || preset.with(|p| p.sampling.top_k))

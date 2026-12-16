@@ -9,6 +9,7 @@
 
 use leptos::html;
 use leptos::prelude::*;
+use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
 /// The icon set (24×24, stroked).
@@ -199,23 +200,34 @@ pub fn PageHeader(
 
 /// An (i) button that opens a dialog explaining a setting. `text` is plain
 /// text; blank lines separate paragraphs.
+///
+/// Not a `<button>`: it often sits in a label, and a click on the label's
+/// empty space goes to its first button or input, which should be the
+/// field, not this.
 #[component]
 pub fn Info(#[prop(into)] title: String, text: &'static str) -> impl IntoView {
     let open = RwSignal::new(false);
     let title = StoredValue::new(title);
     view! {
-        <button
-            type="button"
+        <span
             class="info"
+            role="button"
+            tabindex="0"
             aria-label=format!("About {}", title.get_value())
             on:click=move |ev| {
                 ev.prevent_default();
                 ev.stop_propagation();
                 open.set(true);
             }
+            on:keydown=move |ev| {
+                if ev.key() == "Enter" || ev.key() == " " {
+                    ev.prevent_default();
+                    open.set(true);
+                }
+            }
         >
             <Icon icon=Ic::Info />
-        </button>
+        </span>
         {move || open.get().then(|| view! {
             <Modal title=title.get_value() on_close=move || open.set(false)>
                 {text.split("\n\n").map(info_paragraph).collect_view()}
@@ -287,20 +299,35 @@ fn next_span(text: &str) -> Option<(usize, usize, Span<'_>)> {
     None
 }
 
-type DropFn = Box<dyn Fn(usize, usize)>;
+type DropFn = Box<dyn Fn(Vec<Uuid>)>;
 
 /// A list whose rows are put in order by dragging their grips (mouse or
-/// touch). Movable rows carry `data-sort`: their place among the movable
-/// rows. While one is dragged, the list shows them in the order they'd
-/// have if it were let go there.
+/// touch), as prompt blocks are: the row floats along with the pointer and
+/// leaves a gap where it would land. Movable rows carry `data-sort`: their
+/// place among the movable rows.
 #[derive(Clone, Copy)]
 pub struct Reorder {
     /// The row being dragged (its place before), and where it would go.
     moving: RwSignal<Option<(usize, usize)>>,
     list: NodeRef<html::Ul>,
-    /// What's done once it's let go: (from, to).
+    /// The movable rows' keys, in the order shown.
+    shown: StoredValue<Vec<Uuid>>,
+    /// The order just dropped, shown until the list comes back in it (or
+    /// a while has passed): the list doesn't jump back meanwhile.
+    held: StoredValue<Option<Vec<Uuid>>>,
+    /// Shows the list again when a held order is given up.
+    tick: RwSignal<u32>,
+    /// What's done once a row is let go somewhere new: the new order.
     on_drop: StoredValue<Option<DropFn>, LocalStorage>,
-    stop: StoredValue<Option<Box<dyn FnOnce()>>, LocalStorage>,
+    drag: StoredValue<Option<Drag>, LocalStorage>,
+}
+
+/// The non-reactive half of a drag.
+struct Drag {
+    ghost: Option<web_sys::HtmlElement>,
+    /// Pointer y minus the row's top.
+    grab_y: f64,
+    stop: Box<dyn FnOnce()>,
 }
 
 impl Reorder {
@@ -308,8 +335,11 @@ impl Reorder {
         Self {
             moving: RwSignal::new(None),
             list: NodeRef::new(),
+            shown: StoredValue::new(Vec::new()),
+            held: StoredValue::new(None),
+            tick: RwSignal::new(0),
             on_drop: StoredValue::new_local(None),
-            stop: StoredValue::new_local(None),
+            drag: StoredValue::new_local(None),
         }
     }
 
@@ -318,15 +348,23 @@ impl Reorder {
         self.list
     }
 
-    /// The movable rows, each with its place, in the order shown.
-    pub fn arrange<T>(self, rows: Vec<T>) -> Vec<(usize, T)> {
+    /// The movable rows, each with its place, in the order to show them.
+    pub fn arrange<T>(self, rows: Vec<T>, key: impl Fn(&T) -> Uuid) -> Vec<(usize, T)> {
+        self.tick.track();
+        let mut rows = rows;
+        if let Some(order) = self.held.get_value() {
+            let keys: Vec<Uuid> = rows.iter().map(&key).collect();
+            let same_rows = keys.len() == order.len() && keys.iter().all(|k| order.contains(k));
+            if keys == order || !same_rows {
+                self.held.set_value(None);
+            } else {
+                rows.sort_by_key(|r| order.iter().position(|k| *k == key(r)));
+            }
+        }
+        self.shown.set_value(rows.iter().map(&key).collect());
         let mut rows: Vec<(usize, T)> = rows.into_iter().enumerate().collect();
-        if let Some((from, to)) = self.moving.get()
-            && from < rows.len()
-            && to < rows.len()
-        {
-            let row = rows.remove(from);
-            rows.insert(to, row);
+        if let Some((from, to)) = self.moving.get() {
+            rows = moved(rows, from, to);
         }
         rows
     }
@@ -337,17 +375,22 @@ impl Reorder {
         Signal::derive(move || moving.with(|m| m.is_some_and(|(from, _)| from == i)))
     }
 
-    /// The grip of the row whose place is `i`. `on_drop(from, to)` runs
+    /// The grip of the row whose place is `i`. `on_drop` gets the new order
     /// when a row is let go somewhere new.
-    pub fn grip(self, i: usize, on_drop: impl Fn(usize, usize) + Clone + 'static) -> impl IntoView {
+    pub fn grip(self, i: usize, on_drop: impl Fn(Vec<Uuid>) + Clone + 'static) -> impl IntoView {
         view! {
             <span class="handle" title="Drag to reorder" on:pointerdown=move |ev| {
                 if ev.button() != 0 || self.moving.get_untracked().is_some() {
                     return;
                 }
                 ev.prevent_default();
+                let row = ev
+                    .current_target()
+                    .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                    .and_then(|t| t.closest("li").ok().flatten())
+                    .and_then(|r| r.dyn_into::<web_sys::HtmlElement>().ok());
                 self.on_drop.set_value(Some(Box::new(on_drop.clone())));
-                self.start(i);
+                self.start(i, row.as_ref(), f64::from(ev.client_y()));
             }>
                 <Icon icon=Ic::Grip />
             </span>
@@ -359,8 +402,22 @@ impl Reorder {
         view! { <span class="handle" aria-hidden="true"></span> }
     }
 
-    fn start(self, i: usize) {
-        self.moving.set(Some((i, i)));
+    fn start(self, i: usize, row: Option<&web_sys::HtmlElement>, y: f64) {
+        // A copy of the row floats with the pointer; the row itself leaves
+        // a gap where it would land.
+        let mut grab_y = 0.0;
+        let ghost = row.and_then(|row| {
+            let rect = row.get_bounding_client_rect();
+            grab_y = y - rect.top();
+            let ghost = row.clone_node_with_deep(true).ok()?.dyn_into::<web_sys::HtmlElement>().ok()?;
+            let _ = ghost.class_list().add_2("drag-ghost", "card");
+            let style = ghost.style();
+            let _ = style.set_property("left", &format!("{}px", rect.left()));
+            let _ = style.set_property("top", &format!("{}px", rect.top()));
+            let _ = style.set_property("width", &format!("{}px", rect.width()));
+            document().body()?.append_child(&ghost).ok()?;
+            Some(ghost)
+        });
         if let Some(body) = document().body() {
             let _ = body.class_list().add_1("dragging");
         }
@@ -368,16 +425,26 @@ impl Reorder {
             window_event_listener(leptos::ev::pointermove, move |ev| self.over(f64::from(ev.client_y())));
         let up = window_event_listener(leptos::ev::pointerup, move |_| self.end(true));
         let cancel = window_event_listener(leptos::ev::pointercancel, move |_| self.end(false));
-        self.stop.set_value(Some(Box::new(move || {
-            moved.remove();
-            up.remove();
-            cancel.remove();
-        })));
+        self.drag.set_value(Some(Drag {
+            ghost,
+            grab_y,
+            stop: Box::new(move || {
+                moved.remove();
+                up.remove();
+                cancel.remove();
+            }),
+        }));
+        self.moving.set(Some((i, i)));
     }
 
     /// Where the dragged row goes with the pointer at `y`: after every other
     /// movable row whose middle is above it.
     fn over(self, y: f64) {
+        self.drag.with_value(|d| {
+            if let Some(Drag { ghost: Some(g), grab_y, .. }) = d {
+                let _ = g.style().set_property("top", &format!("{}px", y - grab_y));
+            }
+        });
         let Some((from, to)) = self.moving.get_untracked() else { return };
         let Some(rows) = self.list.get_untracked().and_then(|l| l.query_selector_all("[data-sort]").ok())
         else {
@@ -403,21 +470,35 @@ impl Reorder {
     }
 
     fn end(self, drop: bool) {
-        if let Some(stop) = self.stop.try_update_value(Option::take).flatten() {
-            stop();
+        if let Some(d) = self.drag.try_update_value(Option::take).flatten() {
+            (d.stop)();
+            if let Some(g) = d.ghost {
+                g.remove();
+            }
         }
         if let Some(body) = document().body() {
             let _ = body.class_list().remove_1("dragging");
         }
         let Some((from, to)) = self.moving.get_untracked() else { return };
-        self.moving.set(None);
         if drop && from != to {
+            let order = moved(self.shown.get_value(), from, to);
+            self.held.set_value(Some(order.clone()));
+            let tick = self.tick;
+            set_timeout(
+                move || {
+                    if self.held.try_update_value(Option::take).flatten().is_some() {
+                        tick.update(|t| *t += 1);
+                    }
+                },
+                std::time::Duration::from_secs(3),
+            );
             self.on_drop.with_value(|f| {
                 if let Some(f) = f {
-                    f(from, to);
+                    f(order);
                 }
             });
         }
+        self.moving.set(None);
     }
 }
 
@@ -1394,20 +1475,19 @@ where
 
 /// An optional number with a known range: a slider, the number to type in,
 /// and a button to clear it. Empty means "the provider's default"; the
-/// slider then rests at `neutral`, greyed out.
+/// slider then rests at its lowest value, greyed out.
 #[component]
 pub fn RangeField(
     #[prop(into)] value: Signal<Option<f64>>,
     /// The values the slider covers.
     #[prop(into)]
     range: Signal<(f64, f64)>,
-    neutral: f64,
     on_change: impl Fn(Option<f64>) + Copy + Send + Sync + 'static,
     #[prop(default = None)] label: Option<String>,
 ) -> impl IntoView {
     let at = move || {
         let (lo, hi) = range.get();
-        value.get().unwrap_or(neutral).clamp(lo, hi).to_string()
+        value.get().unwrap_or(lo).clamp(lo, hi).to_string()
     };
     // What's sent when the value is outside the range.
     let sent_as = move || {

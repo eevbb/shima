@@ -21,7 +21,7 @@ use crate::recent::recent;
 use crate::socket::Socket;
 use crate::ui::{
     Actions, Field, FieldLabel, Hint, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick, Reorder,
-    SearchList, moved, num,
+    SearchList, num,
 };
 use crate::util::chosen_file;
 
@@ -163,10 +163,9 @@ pub fn RegexPage() -> impl IntoView {
 }
 
 const INFO_PATTERN: &str = "The text to find, as a regular expression. For example, `\\*(.+?)\\*` finds \
-text between asterisks, and puts what's between them in group 1.\n\n\
-See the [syntax reference](https://docs.rs/regex/latest/regex/#syntax). Lookarounds such as `(?=…)` and \
-backreferences such as `\\1` work too.";
-const INFO_REPLACEMENT: &str = "What each match is replaced with. `$1`, `$2`… insert what the pattern's groups \
+text between asterisks, and puts what's between them in group 1. Lookarounds such as `(?=…)` and \
+backreferences such as `\\1` also work.";
+const INFO_REPLACEMENT: &str = "What each match is replaced with. `$1`, `$2`, etc. insert what the pattern's groups \
 matched, `$<name>` a named group, `{{match}}` the whole match, and `$$` a `$`. Macros such as `{{char}}` and \
 `{{user}}` are filled in. Leave it empty to delete what matches.";
 const INFO_TRIM: &str = "Removed from what matched before it's put into the replacement.";
@@ -174,13 +173,12 @@ const INFO_MACROS: &str = "`{{char}}`, `{{user}}` and other macros in the patter
 their values exactly as written.";
 const INFO_DEPTH: &str = "Counted from the end of the chat: 0 is the latest message, 1 the one before it, etc. \
 Empty means no limit.";
-const INFO_EPHEMERAL: &str = "The message stays as written. Only what you see in the chat, or what the model is \
+const INFO_EPHEMERAL: &str = "The message remains saved as written. Only what you see in the chat, or what the model is \
 sent, is changed.";
 const INFO_OVERWRITE: &str = "The regex modifies the message for good when it's added to the chat.";
 
 #[component]
 fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
-    let socket = expect_context::<Socket>();
     let links = links();
     let id = initial.id;
     let script = RwSignal::new(initial);
@@ -222,27 +220,6 @@ fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
                 .map(|(_, c)| *c)
                 .collect::<String>()
         })
-    };
-
-    // Used in every chat: in your settings' list.
-    let settings = LocalResource::new(move || {
-        socket.version(Resource::Settings);
-        api::settings()
-    });
-    let global =
-        Memo::new(move |_| settings.get().and_then(Result::ok).map(|s| s.regexes.iter().any(|u| u.id == id)));
-    let set_global = move |on: bool| {
-        spawn_local(async move {
-            let changed = api::update_settings(move |s| {
-                s.regexes.retain(|u| u.id != id);
-                if on {
-                    s.regexes.push(RegexUse { id, enabled: true });
-                }
-            });
-            if let Err(e) = changed.await {
-                error.set(Some(e));
-            }
-        });
     };
 
     let is_overwrite = get(|s| s.mode.kind == RegexKind::Overwrite);
@@ -342,7 +319,7 @@ fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
             <section class="card stack">
                 <h2>"Replace with"</h2>
                 <Field label="Replacement" info=INFO_REPLACEMENT>
-                    <textarea class="mono" rows=3 spellcheck="false"
+                    <textarea class="mono" rows=3 spellcheck="false" placeholder="Leave empty to delete matches"
                         prop:value=move || script.with(|s| s.replacement.clone())
                         on:input=move |ev| {
                             let text = event_target_value(&ev);
@@ -361,15 +338,6 @@ fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
 
             <section class="card stack">
                 <h2>"Where"</h2>
-                <label class="inline">
-                    <input
-                        type="checkbox"
-                        disabled=move || global.get().is_none()
-                        prop:checked=move || global.get().unwrap_or(false)
-                        on:change=move |ev| set_global(event_target_checked(&ev))
-                    />
-                    "Use in every chat"
-                </label>
                 <div class="fields">
                     <Field label="Messages">
                         <select on:change=move |ev| {
@@ -520,13 +488,12 @@ pub fn RegexPicker(
         on_change(uses);
     };
     let reorder = Reorder::new();
-    // The listed scripts, one moved; the rest (not listed) after.
-    let move_script = move |from: usize, to: usize| {
-        let shown: Vec<RegexUse> = untrack(rows).into_iter().map(|(u, _)| u).collect();
-        let mut uses = moved(shown, from, to);
-        let rest: Vec<RegexUse> =
-            selected.get_untracked().into_iter().filter(|u| !uses.iter().any(|x| x.id == u.id)).collect();
-        uses.extend(rest);
+    // The listed scripts in their new order; the rest (not listed) after.
+    let move_scripts = move |ids: Vec<Uuid>| {
+        let all = selected.get_untracked();
+        let mut uses: Vec<RegexUse> =
+            ids.iter().filter_map(|id| all.iter().find(|u| u.id == *id).copied()).collect();
+        uses.extend(all.iter().filter(|u| !ids.contains(&u.id)).copied());
         on_change(uses);
     };
     view! {
@@ -537,12 +504,12 @@ pub fn RegexPicker(
                 view! {
                     {empty.then(|| view! { <p class="muted small">"None yet."</p> })}
                     <ul class="lore-picked" node_ref=reorder.list()>
-                        {reorder.arrange(list).into_iter().map(|(place, (u, s))| {
+                        {reorder.arrange(list, |(u, _)| u.id).into_iter().map(|(place, (u, s))| {
                             let id = u.id;
                             let name = s.name.clone();
                             view! {
                                 <li class="lore-pick" class:off=!u.enabled class:moving=reorder.is_moving(place) data-sort=place.to_string()>
-                                    {reorder.grip(place, move_script)}
+                                    {reorder.grip(place, move_scripts)}
                                     <input
                                         type="checkbox"
                                         title="Switch it on or off here"

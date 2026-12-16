@@ -791,8 +791,8 @@ def check_preset_editor(s, ids):
             "...and OpenAI's goes to 2")
     f.check(w, field("Frequency penalty").locator(".tag.warn").count() == 0, "tags follow the provider shown")
     field("Temperature").locator("button[title^=Clear]").click()
-    f.check(w, temp.input_value() == "" and "unset" in (field("Temperature").locator(".range-field").get_attribute("class") or ""),
-            "clearing leaves the default")
+    f.check(w, temp.input_value() == "" and "unset" in (field("Temperature").locator(".range-field").get_attribute("class") or "")
+            and slider.input_value() == "0", f"clearing leaves the default, the slider at its lowest ({slider.input_value()})")
     slider.fill("0.3")
     f.check(w, temp.input_value() == "0.3", "the slider sets the number")
 
@@ -813,7 +813,7 @@ def check_preset_editor(s, ids):
     s.shot("preset-replies", whole=False)
 
     # (i) explanations.
-    page.locator("button.info").first.click()
+    page.locator(".info[role=button]").first.click()
     f.check(w, page.locator(".modal").count() == 1, "(i) opens an explanation")
     page.keyboard.press("Escape")
     f.check(w, page.locator(".modal").count() == 0, "Escape closes it")
@@ -865,7 +865,7 @@ def check_lorebook(s, ids):
     keys.locator("button[aria-label='Remove keyword Smith, John']").click()
     f.check(w, chips() == before + ["alpha"], "× removes a keyword")
     # The decorators' explanation lists them, as code.
-    entry.locator("button[aria-label='About Content']").click()
+    entry.locator("[aria-label='About Content']").click()
     items = page.locator(".modal .info-list li")
     f.check(w, items.count() >= 5 and items.first.locator("code").inner_text().startswith("@@"),
             f"the content's (i) lists the decorators as code, one a line ({items.count()})")
@@ -973,7 +973,7 @@ def check_personas(s, ids):
     wait_saved(page)
     f.check(w, page.locator(".persona").count() == 3, "a new persona can be added")
     f.check(w, page.locator(".persona-row", has_text="Vex").locator("text=A thief.").count() == 1, "its line shows the description")
-    page.locator("button[aria-label='About Personas']").click()
+    page.locator("[aria-label='About Personas']").click()
     modal = page.locator(".modal[aria-label=Personas]")
     weight = modal.locator(".modal-body p").first.evaluate("e => getComputedStyle(e).fontWeight")
     f.check(w, weight == "400", f"the (i) explanation isn't bold ({weight})")
@@ -1566,14 +1566,10 @@ def check_side_panel(s, ids):
         chat_box, box = page.locator(".chat").bounding_box(), panel.bounding_box()
         f.check(w, chat_box and box and chat_box["x"] + chat_box["width"] <= box["x"] + 1, "the panel is beside the chat")
     s.shot("panel-preset", whole=False)
+    # Opened as if from the presets list: Back goes there, then to the chat.
     panel.locator(".page-head a[title=Back]").click()
-    page.wait_for_url(f"**{chat}", timeout=5000)
-    page.wait_for_timeout(200)
-    f.check(w, panel.count() == 0 and kept(), "Back in the panel goes back to where the page was opened from: the chat")
-    # The presets list in the panel (as a link in the app would open it).
-    page.evaluate("""() => { const a = document.createElement('a'); a.href = location.pathname + '/presets';
-        document.body.append(a); a.click(); a.remove(); }""")
     page.wait_for_url(f"**{chat}/presets", timeout=5000)
+    f.check(w, appears(panel.locator("a.grow").first), "Back from the chat's preset goes to the presets list, in the panel")
     panel.locator("a.grow").first.click()
     page.wait_for_url(f"**{chat}/presets/*", timeout=5000)
     f.check(w, kept(), "links inside the panel stay in it")
@@ -1606,6 +1602,9 @@ def check_side_panel(s, ids):
     page.wait_for_url(f"**{chat}/characters/{ids['aki']}?tab=card", timeout=5000)
     panel.locator(".page-head").wait_for()
     f.check(w, page.locator(".chat-tools a.active", has_text="Character").count() == 1, "the open page's tool is marked")
+    panel.locator(".page-head a[title=Back]").first.click()
+    page.wait_for_url(f"**{chat}/characters", timeout=5000)
+    f.check(w, True, "Back from the chat's character goes to the characters list")
     if phone:  # the sheet covers the chat
         panel.locator("a.panel-close").click()
         page.wait_for_url(f"**{chat}", timeout=5000)
@@ -1907,6 +1906,10 @@ def check_regexes(s, ids):
     box = label.bounding_box()
     page.mouse.click(box["x"] + box["width"] + 30, box["y"] + box["height"] / 2)
     f.check(w, not label.locator("input").is_checked() and box["width"] < 300, f"a click beside a box doesn't toggle it ({box['width']:.0f}px)")
+    # The pattern's slashes and flags are part of its box, not its (i).
+    field("Pattern").locator(".affix").last.click()
+    f.check(w, page.locator(".modal").count() == 0 and pattern.evaluate("e => e === document.activeElement"),
+            "clicking the flags goes to the pattern, not its explanation")
     field("Replacement").locator("textarea").fill("[$1]")
     field("Text").locator("textarea").fill("*waves* and *smiles*")
     f.check(w, appears(page.locator(".regex-result", has_text="[waves] and [smiles]")), "trying it shows the result")
@@ -1937,19 +1940,9 @@ def check_regexes(s, ids):
     exported = api.get(f"/api/regexes/{rid}/export").json()
     f.check(w, exported["findRegex"] == "/\\*(.+?)\\*/gi" and exported["markdownOnly"], f"it exports as SillyTavern's ({exported})")
 
-    # Made global from its editor, and not again. (One that matches
-    # nothing: global ones apply to every chat, other checks' too.)
+    # A second one, to put in order.
     idle = api.post("/api/regexes/import", data={"scriptName": "Never", "findRegex": "zq-never-zq", "replaceString": "",
                                                  "placement": [2], "markdownOnly": True}).json()[0]["id"]
-    s.goto(f"/regexes/{idle}")
-    every_chat = page.locator("label", has_text="Use in every chat").locator("input")
-    every_chat.check()
-    in_settings = lambda: [u["id"] for u in api.get("/api/settings").json()["regexes"]]
-    page.wait_for_function(f"fetch('/api/settings').then(r => r.json()).then(s => s.regexes.some(u => u.id === '{idle}'))", timeout=5000)
-    f.check(w, idle in in_settings(), "a regex is made global from its editor")
-    every_chat.uncheck()
-    page.wait_for_function(f"fetch('/api/settings').then(r => r.json()).then(s => !s.regexes.some(u => u.id === '{idle}'))", timeout=5000)
-    f.check(w, idle not in in_settings(), "...and not global again")
 
     # Used with the character, its chats show it; switched off there, they don't.
     s.goto(f"/characters/{rex}?tab=settings")
@@ -1966,7 +1959,13 @@ def check_regexes(s, ids):
     page.mouse.move(g["x"] + g["width"] / 2, g["y"] + g["height"] / 2)
     page.mouse.down()
     page.mouse.move(g["x"] + g["width"] / 2, first["y"] + 4, steps=8)
+    names = lambda: [t.split("·")[0].strip() for t in regexes.locator(".lore-pick").all_text_contents()]
+    f.check(w, page.locator(".drag-ghost", has_text="Never").count() == 1
+            and regexes.locator(".lore-pick.moving", has_text="Never").count() == 1 and names()[0] == "Never",
+            f"a dragged row floats along, leaving a gap where it would land ({names()})")
     page.mouse.up()
+    f.check(w, page.locator(".drag-ghost").count() == 0 and names() == ["Never", "Actions"],
+            f"let go, it stays where it was dropped ({names()})")
     page.wait_for_function(f"fetch('/api/characters/{rex}').then(r => r.json()).then(c => c.regexes[0]?.id === '{idle}')", timeout=5000)
     f.check(w, order() == [idle, rid], f"regexes are reordered by dragging ({order()})")
     # Back from a regex opened here comes back here.

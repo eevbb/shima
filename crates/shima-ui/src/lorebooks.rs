@@ -21,7 +21,7 @@ use crate::recent::recent;
 use crate::socket::Socket;
 use crate::tokens::{token_counts, tokens_label};
 use crate::ui::{
-    Actions, Field, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick, Reorder, SearchList, moved, num,
+    Actions, Field, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick, Reorder, SearchList, num,
 };
 use crate::util::{chosen_file, plural};
 
@@ -897,10 +897,8 @@ pub fn LorebookPicker(
             set_on(Some(id), true);
         }
     };
-    // The chosen books as listed, one moved; the rest (not listed) after.
-    let move_book = move |from: usize, to: usize| {
-        let shown: Vec<Uuid> = untrack(rows).into_iter().filter_map(|r| r.own).collect();
-        let mut ids = moved(shown, from, to);
+    // The chosen books in their new order; the rest (not listed) after.
+    let move_books = move |mut ids: Vec<Uuid>| {
         let rest: Vec<Uuid> = selected.get_untracked().into_iter().filter(|id| !ids.contains(id)).collect();
         ids.extend(rest);
         on_change(ids);
@@ -923,7 +921,7 @@ pub fn LorebookPicker(
         view! {
             <li class="lore-pick" class:off=off class:moving=moving data-sort=place.map(|i| i.to_string())>
                 {match place {
-                    Some(i) => reorder.grip(i, move_book).into_any(),
+                    Some(i) => reorder.grip(i, move_books).into_any(),
                     None => Reorder::no_grip().into_any(),
                 }}
                 {toggle}
@@ -948,7 +946,7 @@ pub fn LorebookPicker(
                     {empty.then(|| view! { <p class="muted small">"None yet."</p> })}
                     <ul class="lore-picked" node_ref=reorder.list()>
                         {fixed.into_iter().map(|r| row(r, None)).collect_view()}
-                        {reorder.arrange(own).into_iter().map(|(i, r)| row(r, Some(i))).collect_view()}
+                        {reorder.arrange(own, |r| r.own.unwrap_or_default()).into_iter().map(|(i, r)| row(r, Some(i))).collect_view()}
                     </ul>
                 }
             }}

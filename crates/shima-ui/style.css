@@ -276,12 +276,14 @@ button.icon:hover:not(:disabled), a.icon:hover { color: var(--text); background:
 button.icon:disabled { opacity: 0.3; }
 .page-head > a.icon, .chat-head > a.icon { width: var(--control-h); height: var(--control-h); }
 .page-head > a.icon .ico, .chat-head > a.icon .ico { width: 24px; height: 24px; }
-button.info {
+.info {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer;
   width: 22px; height: 22px; min-height: 0; padding: 0; border: none; background: transparent;
   color: var(--muted); border-radius: 50%;
 }
-button.info .ico { width: 16px; height: 16px; }
-button.info:hover { color: var(--accent); }
+.info .ico { width: 16px; height: 16px; }
+.info:hover { color: var(--accent); }
+.info:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* Dialogs */
 .modal-backdrop {
@@ -493,6 +495,13 @@ button.info:hover { color: var(--accent); }
 .lore-pick + .lore-pick { border-top: 1px solid var(--border); }
 .lore-pick > .ico { color: var(--muted); width: 16px; height: 16px; }
 .lore-pick.off > :not(input) { opacity: 0.5; }
+/* Being dragged: the gap where it would land (a copy follows the pointer). */
+.lore-pick.moving {
+  border: 1px dashed var(--accent); border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.lore-pick.moving > * { visibility: hidden; }
+.lore-pick.moving + .lore-pick { border-top: none; }
+.lore-pick.drag-ghost { display: flex; padding-right: var(--sp-2); background: var(--panel); }
 .lore-pick > input[type=checkbox] { margin: 0; }
 .lore-add { position: relative; align-self: flex-start; }
 .menu { position: relative; }

@@ -3,7 +3,8 @@
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::hooks::{use_location, use_params_map};
+use leptos_router::NavigateOptions;
+use leptos_router::hooks::{use_location, use_navigate, use_params_map};
 use shima_core::rewrite::{Purpose, Rules};
 use shima_protocol::UserInfo;
 use std::collections::{HashMap, HashSet};
@@ -395,13 +396,38 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let open_character = expect_context::<OpenChatCharacter>().0;
     Effect::new(move |_| open_character.set(character_id.get()));
     on_cleanup(move || open_character.set(None));
-    let tool = move |page: Option<String>, label: String, title: &'static str| {
+    let navigate = StoredValue::new(use_navigate());
+    // A page beside the chat. One in a list (`via`) opens as if from the
+    // list: Back from it goes there.
+    let tool = move |page: Option<String>, via: Option<&'static str>, label: String, title: &'static str| {
         let base = panel_base.get_value();
         let target = format!("{base}{}", page?);
         let path = target.split('?').next().unwrap_or_default();
         let open = location.pathname.with(|p| p == path || p.starts_with(&format!("{path}/")));
+        let via = via.filter(|v| !open && path != format!("{base}{v}")).map(|v| format!("{base}{v}"));
         let href = if open { base } else { target };
-        Some(view! { <a class="button secondary small" class:active=open href=href title=title>{label}</a> })
+        let go = move |ev: leptos::ev::MouseEvent| {
+            let Some(via) = &via else { return };
+            if ev.button() != 0 || ev.ctrl_key() || ev.meta_key() || ev.shift_key() || ev.alt_key() {
+                return;
+            }
+            let Some(href) = ev
+                .current_target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                .and_then(|a| a.get_attribute("href"))
+            else {
+                return;
+            };
+            ev.prevent_default();
+            // Through the list, as two steps the router keeps track of.
+            navigate.get_value()(via, NavigateOptions::default());
+            crate::history::when_at(via.clone(), move || {
+                navigate.get_value()(&href, NavigateOptions::default());
+            });
+        };
+        Some(
+            view! { <a class="button secondary small" class:active=open href=href title=title on:click=go>{label}</a> },
+        )
     };
     view! {
         <div class="chat-split">
@@ -415,6 +441,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 <nav class="chat-tools" aria-label="Open beside the chat">
                     {move || tool(
                         character_id.get().map(|c| format!("/characters/{c}?tab=card")),
+                        Some("/characters"),
                         "Character".into(),
                         "This chat's character",
                     )}
@@ -422,18 +449,20 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                         // The presets until the one in use is known: there from the
                         // start, so the header doesn't shift when it is.
                         Some(ctx.next.get().map_or_else(|| "/presets".to_owned(), |n| format!("/presets/{}", n.preset_id))),
+                        Some("/presets"),
                         "Preset".into(),
                         "The preset the next reply is written with",
                     )}
                     {move || tool(
                         Some("/lore".into()),
+                        None,
                         match lore_count() {
                             0 => "Lore".to_owned(),
                             n => format!("Lore · {n}"),
                         },
                         "Lorebooks this chat uses",
                     )}
-                    {move || tool(Some("/prompt".into()), "Prompt".into(), "See the prompt the next reply will be written from")}
+                    {move || tool(Some("/prompt".into()), None, "Prompt".into(), "See the prompt the next reply will be written from")}
                 </nav>
                 <a
                     class="icon chat-close"

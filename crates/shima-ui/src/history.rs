@@ -43,6 +43,20 @@ pub fn can_go_back() -> bool {
     entry_number() > 0.0
 }
 
+/// Calls `then` once the address shows the path `path` (the router
+/// writes it a moment after navigating), or gives up after a second.
+pub fn when_at(path: String, then: impl FnOnce() + 'static) {
+    fn wait(path: String, tries: u32, then: Box<dyn FnOnce()>) {
+        let here = leptos::prelude::window().location().pathname().unwrap_or_default();
+        if here == path {
+            then();
+        } else if tries > 0 {
+            gloo_timers::callback::Timeout::new(16, move || wait(path, tries - 1, then)).forget();
+        }
+    }
+    wait(path, 60, Box::new(then));
+}
+
 /// The browser's Back.
 pub fn go_back() {
     if let Ok(h) = leptos::prelude::window().history() {
