@@ -79,9 +79,9 @@ struct Ctx {
     rules: Memo<Rules>,
     /// Each message's tokens, and whether they're exact.
     tokens: Memo<Option<MessageTokens>>,
-    /// Whether the layout shown has avatars beside messages: without, the
-    /// message's details go under it.
-    avatars: Memo<bool>,
+    /// Whether the layout shown has messages' details under their avatars:
+    /// else under the message.
+    details_beside: Memo<bool>,
     /// The time by the server's clock (ms), ticking while a reply is written.
     now: RwSignal<f64>,
     /// Every regex the chat uses, with where from.
@@ -397,9 +397,9 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         next,
         rules,
         tokens: chat_tokens(id, view),
-        avatars: {
+        details_beside: {
             let layouts = expect_context::<Looks<Layout>>();
-            Memo::new(move |_| layouts.shown().is_none_or(|l| l.chat_avatars))
+            Memo::new(move |_| layouts.shown().is_none_or(|l| l.details_beside()))
         },
         now: generation_clock(view),
         regexes,
@@ -1077,7 +1077,7 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) ->
                 let name = name.clone();
                 move || view! { <Avatar name=name.clone() url=avatar.get() /> }
             }
-            {move || ctx.avatars.get().then(stats)}
+            {move || ctx.details_beside.get().then(stats)}
             </div>
             <div class="body">
                 <header><span class="name">{name}</span></header>
@@ -1091,7 +1091,7 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) ->
                 } else {
                     markdown(&ctx.shown(t, true, || 0)).into_any()
                 })}
-                <div class="msg-foot">{move || (!ctx.avatars.get()).then(stats)}</div>
+                <div class="msg-foot">{move || (!ctx.details_beside.get()).then(stats)}</div>
             </div>
         </article>
     }
@@ -1493,13 +1493,13 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                     view! { <Avatar name=name.clone() url /> }
                 }
             }
-            {move || ctx.avatars.get().then(stats)}
+            {move || ctx.details_beside.get().then(stats)}
             </div>
             <div class="body">
                 <header>{header}</header>
                 {body}
                 <div class="msg-foot">
-                    {move || (!ctx.avatars.get()).then(stats)}
+                    {move || (!ctx.details_beside.get()).then(stats)}
                     {swipes}
                 </div>
             </div>

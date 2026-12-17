@@ -3204,16 +3204,18 @@ def check_layouts(s, ids):
         has_class = lambda c, on=True: page.wait_for_function(
             f"document.documentElement.classList.contains('{c}') === {'true' if on else 'false'}", timeout=3000) is not None
         setting = lambda label: page.locator("label.look-setting", has=page.locator(".option-text > span:first-child", has_text=label)).locator("input[type=checkbox]")
+        setting("Details under avatars").uncheck()
         setting("Show chat avatars").uncheck()
-        f.check(w, has_class("hide-avatar") and page.locator(".look-number input[aria-label='Size as a number']").count() == 0,
-                "avatars can be hidden in the chat, and their size goes with them")
+        f.check(w, has_class("hide-avatar") and page.locator(".look-number input[aria-label='Size as a number']").count() == 0
+                and setting("Details under avatars").count() == 0,
+                "avatars can be hidden in the chat, and their options go with them")
         wait_saved(page)
         mine = page.url.rsplit("/", 1)[1]
         saved = api.get(f"/api/layouts/{mine}").json()
         f.check(w, not saved["bubbles"] and saved["chat_width"] is None and saved["avatar_size"] == 64
                 and saved["message_gap"] == 20 and saved["bubble_width"] == "full" and saved["bubble_height"] == "text"
                 and not saved["borders"]
-                and not saved["chat_avatars"], f"it's saved as it's edited ({saved})")
+                and not saved["chat_avatars"] and not saved["details_under_avatar"], f"it's saved as it's edited ({saved})")
         s.shot("layout-editor")
         page.locator(".page-head a[title=Back]").click()
         f.check(w, page.wait_for_function("document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,
@@ -3244,6 +3246,18 @@ def check_layouts(s, ids):
         s.goto("/layouts")
         row("Bubbles").locator("button", has_text="Use").click()
         f.check(w, has_class("hide-avatar", False), "and the other again")
+        # With avatars, a message's details under its avatar, or under it.
+        for name, beside in [("Bubbles", True), ("Chat App", False)]:
+            if name != "Bubbles":  # in use already
+                row(name).locator("button", has_text="Use").click()
+            go(page, f"/chat/{ids['chat']}")  # no reload: the choice is still being saved
+            page.wait_for_selector("article.msg .msg-stats")
+            msg = page.locator("article.msg").last
+            where = [msg.locator(p).count() for p in (".msg-side .msg-stats", ".msg-foot .msg-stats")]
+            f.check(w, msg.locator(".msg-side").is_visible() and where == ([1, 0] if beside else [0, 1]),
+                    f"{name}: the details {'under the avatar' if beside else 'under the message'} ({where})")
+            go(page, "/layouts")
+        row("Bubbles").locator("button", has_text="Use").click()
         s.shot("layouts", whole=False)
         s.no_errors("layouts")
     finally:

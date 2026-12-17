@@ -19,6 +19,9 @@ pub struct Layout {
     /// How round the avatars' corners are: a percent of their width (50
     /// makes a square a circle).
     pub avatar_corners: u32,
+    /// A message's details (its number, tokens, time) under its avatar;
+    /// else under the message, as without avatars.
+    pub details_under_avatar: bool,
     /// Each message in a bubble (else in a row).
     pub bubbles: bool,
     pub bubble_width: BubbleWidth,
@@ -79,6 +82,7 @@ impl Default for Layout {
             chat_avatars: true,
             avatar_shape: AvatarShape::Portrait,
             avatar_corners: 16,
+            details_under_avatar: true,
             bubbles: false,
             bubble_width: BubbleWidth::Text,
             bubble_height: BubbleHeight::Avatar,
@@ -122,6 +126,7 @@ pub fn built_in() -> Vec<Layout> {
             "Chat App",
             Layout {
                 avatar_size: 36,
+                details_under_avatar: false,
                 borders: false,
                 bubble_height: BubbleHeight::Text,
                 message_gap: 4,
@@ -137,6 +142,7 @@ pub fn built_in() -> Vec<Layout> {
                 avatar_size: 40,
                 avatar_shape: AvatarShape::Square,
                 avatar_corners: 20,
+                details_under_avatar: false,
                 borders: true,
                 message_gap: 0,
                 chat_width: Some(1100),
@@ -194,6 +200,7 @@ pub fn built_in() -> Vec<Layout> {
             "Circles",
             Layout {
                 avatar_size: 72,
+                details_under_avatar: false,
                 borders: false,
                 bubble_height: BubbleHeight::Text,
                 message_gap: 12,
@@ -212,6 +219,11 @@ impl Layout {
         self.message_gap = self.message_gap.min(MESSAGE_GAPS.1);
         self.chat_width = self.chat_width.map(|w| w.clamp(CHAT_WIDTHS.0, CHAT_WIDTHS.1));
         self
+    }
+
+    /// Whether a message's details go under its avatar (else under it).
+    pub fn details_beside(&self) -> bool {
+        self.chat_avatars && self.details_under_avatar
     }
 
     /// Whether `other` is laid out the same (its name aside).
@@ -297,6 +309,9 @@ mod tests {
         assert!(wide.css().contains("--chat-width: none;"));
         assert_eq!(wide.avatar_size, AVATAR_SIZES.0);
         assert!(rows.looks_like(&Layout { name: "Other".into(), ..rows.clone() }));
+        assert!(rows.details_beside());
+        assert!(!Layout { details_under_avatar: false, ..rows.clone() }.details_beside());
+        assert!(!Layout { chat_avatars: false, ..rows.clone() }.details_beside());
     }
 
     #[test]

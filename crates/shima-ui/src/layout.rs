@@ -100,6 +100,17 @@ impl Look for Layout {
                     <NumberSetting label="Size" hint="Beside messages" value=get(|l| l.avatar_size) unit="px"
                         min=AVATAR_SIZES.0 max=AVATAR_SIZES.1
                         on_change=move |n| edit(&|l| l.avatar_size = n) />
+                    <label class="look-setting">
+                        <span class="grow option-text">
+                            <span>"Details under avatars"</span>
+                            <span class="muted small">"Message number, tokens and time; else under the message"</span>
+                        </span>
+                        <input type="checkbox" prop:checked=move || layout.with(|l| l.details_under_avatar)
+                            on:change=move |ev| {
+                                let on = event_target_checked(&ev);
+                                edit(&|l| l.details_under_avatar = on);
+                            } />
+                    </label>
                 })}
                 <div class="look-setting">
                     <span class="grow option-text">"Shape"</span>
