@@ -32,7 +32,7 @@ impl Look for Theme {
         Theme::new(name)
     }
     fn built_in() -> Vec<Self> {
-        themes::built_in().into()
+        themes::built_in()
     }
     fn looks_like(&self, other: &Self) -> bool {
         Theme::looks_like(self, other)

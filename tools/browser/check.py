@@ -3260,6 +3260,10 @@ def check_message_settings(s, ids):
         counted = page.locator("article.msg:not(:last-child) .swipes .swipe-count")
         f.check(w, counted.count() == page.locator("article.msg:not(:last-child) .swipes").count(),
                 f"earlier messages show only their swipe count ({counted.count()})")
+        gaps = page.evaluate("""() => [...document.querySelectorAll('article.msg .swipes')].map(s => {
+            const body = s.closest('.body'), pad = parseFloat(getComputedStyle(body).paddingBottom);
+            return Math.round(body.getBoundingClientRect().bottom - pad - s.getBoundingClientRect().bottom); })""")
+        f.check(w, gaps and all(g == 0 for g in gaps), f"swipes sit at the bottom of their message, however tall ({gaps})")
         # With nothing under the avatars, bubbles have no column bubble.
         settings = api.get("/api/settings").json()
         settings["messages"]["hidden"] = ["number", "tokens", "timer"]
@@ -3315,6 +3319,28 @@ def check_reasoning(s, ids):
 
 def rgb(hex):
     return tuple(int(hex[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def check_theme_gallery(s, ids):
+    """A chat in each built-in theme (with bubbles, a picture to show through), to look at."""
+    print(f"- {s.name} theme gallery")
+    page, f, w = s.page, s.failures, s.where("theme gallery")
+    api = s.context.request
+    try:
+        themes = api.get("/api/themes").json()
+        f.check(w, len(themes) >= 16, f"shima comes with its themes ({len(themes)})")
+        for t in sorted(themes, key=lambda t: t["id"]):
+            settings = api.get("/api/settings").json()
+            api.put("/api/settings", data={**settings, "theme_id": t["id"], "layout_id": "00000000-0000-0000-0000-000000000001"})
+            s.goto(f"/chat/{ids['chat']}")
+            page.wait_for_selector("article.msg")
+            page.wait_for_timeout(400)  # the colors ease in
+            slug = t["name"].lower().replace(" ", "-")
+            s.shot(f"theme-{slug}", whole=False)
+        s.no_errors("theme gallery")
+    finally:
+        settings = api.get("/api/settings").json()
+        api.put("/api/settings", data={**settings, "theme_id": None, "layout_id": None})
 
 
 def check_clock_skew(s, ids):
@@ -3490,7 +3516,7 @@ CHECKS = [
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info,
-    check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_layouts, check_message_settings, check_reasoning,
+    check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_theme_gallery, check_layouts, check_message_settings, check_reasoning,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

@@ -742,7 +742,8 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
 .user-right .msg.user { flex-direction: row-reverse; }
 .user-right .msg.user header { flex-direction: row-reverse; }
 .user-right .msg.user header .actions { margin-left: 0; margin-right: auto; }
-/* Their buttons mirrored too: the menu first. */
+/* Their buttons and swipes mirrored too: the menu first, swipes left. */
+.user-right .msg.user .swipes { justify-content: flex-start; }
 .user-right .msg.user header .actions:not(.editing) { flex-direction: row-reverse; }
 .msg .actions { margin-left: auto; display: flex; gap: 2px; opacity: 0.35; transition: opacity 0.15s; }
 .msg:hover .actions, .msg:focus-within .actions, .msg .actions.editing { opacity: 1; }
@@ -751,8 +752,8 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
 .reasoning { padding: var(--sp-1) 10px; border-left: 3px solid var(--border); font-size: 0.9rem; }
 .reasoning summary { color: var(--muted); }
 .msg .reasoning .text { color: var(--muted); margin-top: var(--sp-1); font-size: calc(var(--chat-size) * 0.9); }
-/* At the bottom right of the message. */
-.swipes { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-1); }
+/* At the bottom right of the message, even where it is taller than its text. */
+.swipes { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-1); margin-top: auto; }
 .swipe-count {
   background: transparent; border: 1px solid transparent; color: var(--muted); font-size: 0.85rem; font-weight: 400;
   min-height: var(--control-sm); padding: 0 var(--sp-2); font-variant-numeric: tabular-nums;

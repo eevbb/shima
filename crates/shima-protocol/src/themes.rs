@@ -206,10 +206,345 @@ pub const LIGHT_THEME: Uuid = Uuid::from_u128(1);
 
 /// The themes that come with shima. They're added once, then changed and
 /// deleted like any other; each can be imported again as a new theme.
-pub fn built_in() -> [Theme; 2] {
-    [
+pub fn built_in() -> Vec<Theme> {
+    let theme = |n: u128, name: &str, colors: Palette, style: Style| Theme {
+        id: Uuid::from_u128(n),
+        colors,
+        style,
+        ..Theme::new(name)
+    };
+    let s = |v: &str| Some(c(v));
+    let blurred = |vars: &[&str]| vars.iter().map(|v| (*v).to_owned()).collect::<BTreeSet<_>>();
+    let mono = "ui-monospace, \"Cascadia Code\", Consolas, monospace";
+    let rounded = "ui-rounded, \"SF Pro Rounded\", Nunito, sans-serif";
+    vec![
         Theme { id: DEFAULT_THEME, ..Theme::new("Dark") },
         Theme { id: LIGHT_THEME, colors: Palette::light(), ..Theme::new("Light") },
+        // The character's picture behind the chat, frosted over.
+        theme(
+            2,
+            "Glass Dark",
+            Palette {
+                background: c("#0e1116"),
+                chat_background: s("#0b0e1480"),
+                panel: c("#161a22b3"),
+                panel_raised: s("#262c3ab3"),
+                border: c("#ffffff1f"),
+                text: c("#eef1f6"),
+                muted: s("#a7afbf"),
+                accent: c("#9ab8ff"),
+                on_accent: s("#0b0e14"),
+                quote: s("#f2c98a"),
+                user_background: s("#9ab8ff29"),
+                character_background: s("#ffffff14"),
+                blurred: blurred(&["--chat-bg", "--panel", "--panel-2", "--user-bg", "--character-bg"]),
+                ..Palette::default()
+            },
+            Style { blur_strength: 18, character_picture: 100, ..Style::default() },
+        ),
+        theme(
+            3,
+            "Glass Light",
+            Palette {
+                background: c("#e9edf3"),
+                chat_background: s("#f4f6fa80"),
+                panel: c("#ffffffb3"),
+                panel_raised: s("#eef1f6cc"),
+                border: c("#1b22301f"),
+                text: c("#1b2230"),
+                muted: s("#5a6375"),
+                accent: c("#3767d6"),
+                on_accent: s("#ffffff"),
+                error: c("#c23b3b"),
+                ok: c("#2b8049"),
+                warn: c("#996500"),
+                quote: s("#8a5713"),
+                user_background: s("#3767d624"),
+                character_background: s("#ffffff8c"),
+                blurred: blurred(&["--chat-bg", "--panel", "--panel-2", "--user-bg", "--character-bg"]),
+                ..Palette::default()
+            },
+            Style { blur_strength: 18, character_picture: 100, ..Style::default() },
+        ),
+        // Like the green messaging apps: dark, green bubbles for you.
+        theme(
+            4,
+            "Evergreen",
+            Palette {
+                background: c("#111b21"),
+                chat_background: s("#0b141a"),
+                panel: c("#202c33"),
+                panel_raised: s("#2a3942"),
+                border: c("#2f3b43"),
+                text: c("#e9edef"),
+                muted: s("#8696a0"),
+                accent: c("#00a884"),
+                on_accent: s("#111b21"),
+                quote: s("#53bdeb"),
+                user_background: s("#005c4b"),
+                character_background: s("#202c33"),
+                ..Palette::default()
+            },
+            Style::default(),
+        ),
+        // Like the blue messaging apps: light, a green-gray chat.
+        theme(
+            5,
+            "Paper Plane",
+            Palette {
+                background: c("#f4f4f5"),
+                chat_background: s("#c9d9b8"),
+                panel: c("#ffffff"),
+                panel_raised: s("#f0f2f5"),
+                border: c("#dadce0"),
+                text: c("#0f1419"),
+                muted: s("#707579"),
+                accent: c("#3390ec"),
+                on_accent: s("#ffffff"),
+                error: c("#c23b3b"),
+                ok: c("#2b8049"),
+                warn: c("#996500"),
+                quote: s("#2b6cb0"),
+                user_background: s("#e3fecd"),
+                character_background: s("#ffffff"),
+                ..Palette::default()
+            },
+            Style::default(),
+        ),
+        // Like a phone's texts: your messages white on blue, theirs on gray.
+        theme(
+            6,
+            "Texts",
+            Palette {
+                background: c("#ffffff"),
+                panel: c("#f2f2f7"),
+                panel_raised: s("#e5e5ea"),
+                border: c("#d1d1d6"),
+                text: c("#000000"),
+                muted: s("#8e8e93"),
+                accent: c("#0a84ff"),
+                on_accent: s("#ffffff"),
+                error: c("#d70015"),
+                ok: c("#248a3d"),
+                warn: c("#b25000"),
+                quote: s("#6e3fc9"),
+                user_text: s("#ffffff"),
+                user_background: s("#0a84ff"),
+                character_background: s("#e9e9eb"),
+                ..Palette::default()
+            },
+            Style { font: "-apple-system, \"Segoe UI\", sans-serif".into(), ..Style::default() },
+        ),
+        // Green on black, in a monospace font, square.
+        theme(
+            7,
+            "Terminal",
+            Palette {
+                background: c("#0a0d09"),
+                panel: c("#10150e"),
+                panel_raised: s("#182016"),
+                border: c("#25361f"),
+                text: c("#b6f7a6"),
+                muted: s("#6a9a5e"),
+                accent: c("#39ff6a"),
+                on_accent: s("#0a0d09"),
+                error: c("#ff6b6b"),
+                ok: c("#39ff6a"),
+                warn: c("#f0c674"),
+                quote: s("#f0c674"),
+                italic: s("#7fd8e8"),
+                bold: s("#e8ffe0"),
+                ..Palette::default()
+            },
+            Style { font: mono.into(), round_corners: false, text_size: 15, ..Style::default() },
+        ),
+        // Low-contrast blues and teals, warm highlights.
+        theme(
+            8,
+            "Deep Sea",
+            Palette {
+                background: c("#002b36"),
+                panel: c("#073642"),
+                panel_raised: s("#0c4352"),
+                border: c("#16505f"),
+                text: c("#c5d1d1"),
+                muted: s("#7f9497"),
+                accent: c("#268bd2"),
+                on_accent: s("#fdf6e3"),
+                error: c("#dc322f"),
+                ok: c("#859900"),
+                warn: c("#cb4b16"),
+                quote: s("#b58900"),
+                italic: s("#2aa198"),
+                ..Palette::default()
+            },
+            Style::default(),
+        ),
+        // A book: cream paper, brown ink, a serif.
+        theme(
+            9,
+            "Parchment",
+            Palette {
+                background: c("#efe6d0"),
+                panel: c("#f9f3e3"),
+                panel_raised: s("#ece0c2"),
+                border: c("#d6c49c"),
+                text: c("#3b2f20"),
+                muted: s("#7a674b"),
+                accent: c("#8b3a1a"),
+                on_accent: s("#f9f3e3"),
+                error: c("#a8321e"),
+                ok: c("#4f6f2a"),
+                warn: c("#9a5a00"),
+                quote: s("#7a2e5a"),
+                italic: s("#5a4a7a"),
+                ..Palette::default()
+            },
+            Style { font: "Georgia, \"Times New Roman\", serif".into(), text_size: 17, ..Style::default() },
+        ),
+        // Synthwave: pink and cyan on deep purple.
+        theme(
+            10,
+            "Neon",
+            Palette {
+                background: c("#170e25"),
+                panel: c("#221436"),
+                panel_raised: s("#2e1b48"),
+                border: c("#47296b"),
+                text: c("#f5e9ff"),
+                muted: s("#b39ad3"),
+                accent: c("#ff4fd8"),
+                on_accent: s("#170e25"),
+                error: c("#ff5c7a"),
+                ok: c("#5cffb0"),
+                warn: c("#ffd166"),
+                quote: s("#3ef2ff"),
+                italic: s("#ffd166"),
+                user_background: s("#ff4fd81f"),
+                character_background: s("#3ef2ff12"),
+                ..Palette::default()
+            },
+            Style::default(),
+        ),
+        // Soft pinks on cream, rounded.
+        theme(
+            11,
+            "Blossom",
+            Palette {
+                background: c("#fff3f6"),
+                panel: c("#fffafb"),
+                panel_raised: s("#fde6ec"),
+                border: c("#f5cbd7"),
+                text: c("#4a2b36"),
+                muted: s("#9a6a7b"),
+                accent: c("#e0568a"),
+                on_accent: s("#ffffff"),
+                error: c("#c2304f"),
+                ok: c("#3f8a5a"),
+                warn: c("#a8650a"),
+                quote: s("#b0417a"),
+                italic: s("#8a6aa8"),
+                user_background: s("#ffe1ea"),
+                character_background: s("#ffffff"),
+                ..Palette::default()
+            },
+            Style { font: rounded.into(), ..Style::default() },
+        ),
+        // The same, after dark: rose on plum.
+        theme(
+            12,
+            "Rose Night",
+            Palette {
+                background: c("#1d1219"),
+                panel: c("#2a1a24"),
+                panel_raised: s("#36222f"),
+                border: c("#4d3042"),
+                text: c("#f7e4ec"),
+                muted: s("#c09aab"),
+                accent: c("#ff7aa8"),
+                on_accent: s("#1d1219"),
+                error: c("#ff6b81"),
+                ok: c("#7ad6a0"),
+                warn: c("#f2c26b"),
+                quote: s("#ffb3cd"),
+                italic: s("#c9a7ff"),
+                user_background: s("#ff7aa81f"),
+                ..Palette::default()
+            },
+            Style { font: rounded.into(), ..Style::default() },
+        ),
+        // Cherry blossoms against a spring sky.
+        theme(
+            13,
+            "Sakura",
+            Palette {
+                background: c("#f6f8ff"),
+                chat_background: s("#fff7fa"),
+                panel: c("#ffffff"),
+                panel_raised: s("#eef2fc"),
+                border: c("#dfe3f3"),
+                text: c("#2e2a3c"),
+                muted: s("#7c7894"),
+                accent: c("#f06d9b"),
+                on_accent: s("#ffffff"),
+                error: c("#c8364e"),
+                ok: c("#3b8a64"),
+                warn: c("#a36308"),
+                quote: s("#4c7fd6"),
+                italic: s("#a0659f"),
+                user_background: s("#e8efff"),
+                character_background: s("#ffe9f1"),
+                ..Palette::default()
+            },
+            Style { font: rounded.into(), ..Style::default() },
+        ),
+        // Pastel lilac, pink and gold, like a transformation sequence.
+        theme(
+            14,
+            "Magical Girl",
+            Palette {
+                background: c("#f7f0ff"),
+                panel: c("#fffaff"),
+                panel_raised: s("#f0e4ff"),
+                border: c("#dcc7f5"),
+                text: c("#3d2a5c"),
+                muted: s("#8a74ab"),
+                accent: c("#b04fe0"),
+                on_accent: s("#ffffff"),
+                error: c("#d03a6a"),
+                ok: c("#3a8f6e"),
+                warn: c("#b07800"),
+                quote: s("#e0478f"),
+                italic: s("#4d8fd6"),
+                bold: s("#c08a00"),
+                user_background: s("#ffe4f3"),
+                character_background: s("#f1e7ff"),
+                ..Palette::default()
+            },
+            Style { font: rounded.into(), ..Style::default() },
+        ),
+        // Ink black, vermilion and gold, a serif.
+        theme(
+            15,
+            "Shrine",
+            Palette {
+                background: c("#121010"),
+                panel: c("#1c1817"),
+                panel_raised: s("#28211f"),
+                border: c("#3d302b"),
+                text: c("#f1e8dc"),
+                muted: s("#a8998a"),
+                accent: c("#e5482e"),
+                on_accent: s("#fff8ef"),
+                error: c("#ff6a55"),
+                ok: c("#8fbf6a"),
+                warn: c("#e2b03c"),
+                quote: s("#e2b03c"),
+                italic: s("#c9a98a"),
+                ..Palette::default()
+            },
+            Style { chat_font: "Georgia, \"Times New Roman\", serif".into(), ..Style::default() },
+        ),
     ]
 }
 
@@ -396,7 +731,11 @@ mod tests {
 
     #[test]
     fn colors_and_lightness() {
-        assert!(built_in().iter().all(|t| t.colors.invalid().is_none()));
+        let themes = built_in();
+        assert!(themes.iter().all(|t| t.colors.invalid().is_none()));
+        assert!(themes.iter().all(|t| is_font(&t.style.font) && t.style.clone().clamped() == t.style));
+        let ids: BTreeSet<_> = themes.iter().map(|t| t.id).collect();
+        assert_eq!(ids.len(), themes.len());
         assert!(Palette::light().is_light());
         let mut p = Palette::default();
         assert_eq!(p.invalid(), None);

@@ -69,11 +69,20 @@ impl<T: Item> Library<T> {
                 Err(e) => tracing::warn!("skipping {} {}: {e:#}", T::WHAT, path.display()),
             }
         }
-        // The built-in ones are added once; after that they're like any
-        // other. (They can be imported again as new ones.)
-        let added = dir.join(".built-in-added");
-        if !added.exists() {
-            for item in T::built_in() {
+        // Each built-in one is added once; after that it's like any other
+        // (deleted, it stays so; it can be imported again as a new one). The
+        // file lists those added, one id a line; empty, it's from before it
+        // listed them, when there were two, with the ids 0 and 1.
+        let added_path = dir.join(".built-in-added");
+        let mut added: Vec<Uuid> = match std::fs::read_to_string(&added_path) {
+            Ok(text) if text.trim().is_empty() => vec![Uuid::from_u128(0), Uuid::from_u128(1)],
+            Ok(text) => text.lines().filter_map(|l| Uuid::parse_str(l.trim()).ok()).collect(),
+            Err(_) => Vec::new(),
+        };
+        let new: Vec<T> = T::built_in().into_iter().filter(|b| !added.contains(&b.id())).collect();
+        if !new.is_empty() {
+            for item in new {
+                added.push(item.id());
                 if let Entry::Vacant(slot) = items.entry(item.id()) {
                     let path = dir.join(format!("{}.json", item.id()));
                     std::fs::write(&path, serde_json::to_vec_pretty(&item)?)
@@ -81,7 +90,8 @@ impl<T: Item> Library<T> {
                     slot.insert(Arc::new(item));
                 }
             }
-            std::fs::write(&added, b"").with_context(|| format!("writing {}", added.display()))?;
+            let list = added.iter().map(Uuid::to_string).collect::<Vec<_>>().join("\n");
+            std::fs::write(&added_path, list).with_context(|| format!("writing {}", added_path.display()))?;
         }
         Ok(Self { dir, items: RwLock::new(items) })
     }
@@ -171,7 +181,7 @@ impl Item for Theme {
         self.updated_at = at;
     }
     fn built_in() -> Vec<Self> {
-        themes::built_in().into()
+        themes::built_in()
     }
 
     fn tidy(mut self) -> Result<Self, String> {
@@ -243,6 +253,29 @@ mod tests {
             store.delete(*id).await.unwrap();
         }
         assert!(Library::<Theme>::load(dir.clone()).unwrap().list().await.is_empty());
+        // Ones added to shima later are added once too.
+        let added = dir.join(".built-in-added");
+        let first = built_in[..2].iter().map(Uuid::to_string).collect::<Vec<_>>().join("\n");
+        // The rest, once: deleted, they stay deleted.
+        let later = |list: &[Theme]| {
+            list.len() == built_in.len() - 2 && list.iter().all(|t| !built_in[..2].contains(&t.id))
+        };
+        let reloaded = |marker: &[u8]| {
+            std::fs::write(&added, marker).unwrap();
+            Library::<Theme>::load(dir.clone()).unwrap()
+        };
+        let again = reloaded(first.as_bytes());
+        assert!(later(&again.list().await));
+        for id in &built_in[2..] {
+            again.delete(*id).await.unwrap();
+        }
+        assert!(Library::<Theme>::load(dir.clone()).unwrap().list().await.is_empty());
+        // From before the file listed them: the first two were added.
+        let again = reloaded(b"");
+        assert!(later(&again.list().await));
+        for id in &built_in[2..] {
+            again.delete(*id).await.unwrap();
+        }
         assert!(matches!(store.create(Theme::new(" ")).await, Err(LibraryError::Invalid(_))));
         let mut bad = Theme::new("Bad");
         bad.colors.text = "red".into();
