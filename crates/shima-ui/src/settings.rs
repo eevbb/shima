@@ -22,7 +22,7 @@ use crate::panel::links;
 use crate::recent::recent;
 use crate::regexes::RegexPicker;
 use crate::socket::{ConnState, Socket};
-use crate::ui::{Actions, Choose, Field, Ic, Icon, Info, Lead, PageHeader, Pick};
+use crate::ui::{Actions, Choose, Field, Fold, Ic, Icon, Info, Lead, PageHeader, Pick};
 use crate::util::{chosen_file, new_id};
 
 /// The settings, loaded once: the page keeps its own copy, saved as it
@@ -428,7 +428,7 @@ fn PersonaEditor(
                 {move || is_default.get().then(|| view! { <span class="tag accent">"default"</span> })}
                 <span class="chevron"><Icon icon=Ic::Chevron /></span>
             </button>
-            {move || is_open().then(|| view! {
+            <Fold open=Signal::derive(is_open)>
                 <div class="persona-body stack">
                     <div class="row wrap">
                         <label class="button secondary small">
@@ -470,7 +470,7 @@ fn PersonaEditor(
                     </div>
                     {move || error.get().map(|e| view! { <p class="error small">{e}</p> })}
                 </div>
-            })}
+            </Fold>
         </li>
     }
 }

@@ -985,8 +985,26 @@ def check_personas(s, ids):
     f.check(w, page.locator(".persona-body").count() == 0, "personas start as one line each")
     page.locator(".persona-row", has_text="Sir Reginald").click()
     f.check(w, page.locator(".persona.open", has_text="Sir Reginald").count() == 1, "clicking one opens it")
+    page.wait_for_timeout(300)  # opened all the way, so it has somewhere to fold shut from
     page.locator("button", has_text="New persona").click()
-    f.check(w, page.locator(".persona-body").count() == 1, "only one is open at a time")
+    f.check(w, page.locator(".fold:not(.shut) > .persona-body").count() == 1, "only one is open at a time")
+    folding = page.locator(".fold.shut > .persona-body").count()
+    page.wait_for_timeout(400)
+    f.check(w, folding == 1 and page.locator(".persona-body").count() == 1, f"the other folds shut, then is gone ({folding})")
+    # So do <details>: partway open, then partway shut.
+    heights = page.evaluate("""async () => {
+        const d = document.createElement('details');
+        d.innerHTML = '<summary>More</summary><div style="height: 200px"></div>';
+        document.querySelector('.page').append(d);
+        const h = () => parseFloat(getComputedStyle(d, '::details-content').height);
+        const later = () => new Promise(r => setTimeout(r, 90));
+        d.open = true; await later(); const opening = h();
+        await later(); await later(); const open = h();
+        d.open = false; await later(); const shutting = h();
+        d.remove();
+        return [opening, open, shutting];
+    }""")
+    f.check(w, 0 < heights[0] < 200 and heights[1] == 200 and 0 < heights[2] < 200, f"<details> fold open and shut ({heights})")
     new = page.locator(".persona.open")
     new.locator("label", has_text="Name").locator("input").fill("Vex")
     new.locator("label", has_text="Description").locator("textarea").fill("A thief.")

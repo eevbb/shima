@@ -21,7 +21,7 @@ use crate::recent::recent;
 use crate::socket::Socket;
 use crate::tokens::{token_counts, tokens_label};
 use crate::ui::{
-    Actions, Field, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick, Reorder, SearchList, num,
+    Actions, Field, Fold, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick, Reorder, SearchList, num,
 };
 use crate::util::{chosen_file, plural};
 
@@ -593,7 +593,7 @@ fn EntryRow(
                 <button class="icon" title="Duplicate" on:click=move |_| duplicate(key)><Icon icon=Ic::Copy /></button>
                 <button class="icon" title="Delete" on:click=move |_| remove(key)><Icon icon=Ic::Trash /></button>
             </div>
-            {move || expanded().then(|| view! { <EntryDetails entry update /> })}
+            <Fold open=Signal::derive(expanded)><EntryDetails entry update /></Fold>
         </li>
     }
 }

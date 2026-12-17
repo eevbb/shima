@@ -29,7 +29,7 @@ use crate::regexes::RegexPicker;
 use crate::socket::Socket;
 use crate::tokens::token_counts;
 use crate::ui::{
-    Actions, Choose, Field, FieldLabel, Hint, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick,
+    Actions, Choose, Field, FieldLabel, Fold, Hint, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick,
     RangeField, Stepper, num, rich,
 };
 use crate::util::{chosen_file, new_id};
@@ -320,6 +320,10 @@ impl Editor {
         if closing.is_empty() {
             self.begin_drag(id, y, row);
             return;
+        }
+        // Dragging from now: they close at once, not folding.
+        if let Some(body) = document().body() {
+            let _ = body.class_list().add_1("dragging");
         }
         self.expanded.update(|open| {
             for b in &closing {
@@ -971,7 +975,7 @@ fn BlockRow(id: Uuid) -> impl IntoView {
                     view! { <button class="icon" title="Remove" on:click=remove><Icon icon=Ic::Close /></button> }.into_any()
                 }}
             </div>
-            {move || (!history && expanded()).then(|| view! { <BlockDetails id block /> })}
+            <Fold open=Signal::derive(move || !history && expanded())><BlockDetails id block /></Fold>
             {history.then(|| view! { <ChatRows /> })}
         </li>
     }
