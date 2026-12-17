@@ -23,12 +23,12 @@ pub fn action_look(action: MessageAction) -> (&'static str, Ic) {
 /// The details messages can show or hide, and a hint.
 const DETAILS: [(Detail, &str, &str); 7] = [
     (Detail::Time, "Time", ""),
-    (Detail::Provider, "Provider", "What wrote a reply"),
+    (Detail::Provider, "Provider API icon", ""),
     (Detail::StopReason, "Stop reason", "Why a reply ended"),
-    (Detail::Number, "Number", "Its place in the chat"),
+    (Detail::Number, "Message number", ""),
     (Detail::Tokens, "Tokens", ""),
     (Detail::Timer, "Writing time", ""),
-    (Detail::SwipeCount, "Swipe count", "On messages without the swipe arrows"),
+    (Detail::SwipeCount, "Swipe number on all messages", ""),
 ];
 
 /// A checkbox showing `detail`.
@@ -126,7 +126,7 @@ pub fn MessageSettingsCards(form: RwSignal<UserSettings>) -> impl IntoView {
         </section>
         <section class="card stack">
             <h2>"Message actions"</h2>
-            <p class="muted small">"Drag to order them. Those above the line are buttons on each message."</p>
+            <p class="muted small row tight">"Drag to reorder or move in and out of the "<Icon icon=Ic::More />" menu"</p>
             <ActionsList form />
         </section>
     }

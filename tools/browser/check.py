@@ -3228,7 +3228,7 @@ def check_message_settings(s, ids):
         s.goto("/settings")
         setting = lambda label: page.locator("label.look-setting", has=page.locator(".option-text > span:first-child", has_text=label)).locator("input[type=checkbox]")
         setting("Tokens").uncheck()
-        setting("Swipe count").check()
+        setting("Swipe number on all messages").check()
         # An action dragged above the line becomes a button.
         actions = page.locator(".action-order")
         names = lambda: [t.strip() for t in actions.locator(".action-row").all_inner_texts()]
