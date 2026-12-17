@@ -232,6 +232,11 @@ pub fn preset(value: &Value, name: &str) -> Result<Preset, ImportError> {
     if !blocks.iter().any(|b: &PromptBlock| b.kind == BlockKind::ChatHistory) {
         blocks.push(PromptBlock::new(BlockKind::ChatHistory));
     }
+    // Summaries go right before the history (SillyTavern keeps its own
+    // apart from the preset).
+    if let Some(at) = blocks.iter().position(|b| b.kind == BlockKind::ChatHistory) {
+        blocks.insert(at, PromptBlock::new(BlockKind::Summary));
+    }
     // A setting there, sent last; left empty, it's off.
     if let Some(text) = str_of(value, "group_nudge_prompt") {
         let mut nudge = PromptBlock::new(BlockKind::GroupNudge);
@@ -709,17 +714,18 @@ mod tests {
                 (BlockKind::MainPrompt, true),
                 (BlockKind::Description, true),
                 (BlockKind::Custom, true),
+                (BlockKind::Summary, true),
                 (BlockKind::ChatHistory, true),
                 (BlockKind::PostHistory, false),
                 (BlockKind::Custom, false),
                 (BlockKind::GroupNudge, true),
             ]
         );
-        assert_eq!(p.blocks[6].content, "[Only {{char}} now.]");
+        assert_eq!(p.blocks[7].content, "[Only {{char}} now.]");
         assert_eq!(p.blocks[0].content, "Be {{char}}.");
         assert_eq!(p.blocks[1].content, BlockKind::Description.default_content());
         assert_eq!((p.blocks[2].role, p.blocks[2].depth), (Role::User, Some(2)));
-        assert_eq!(p.blocks[5].name, "Spare");
+        assert_eq!(p.blocks[6].name, "Spare");
         assert_eq!(p.sampling.temperature, Some(0.9));
         assert_eq!(p.sampling.top_k, None);
         assert_eq!((p.sampling.context_tokens, p.sampling.max_tokens), (16000, 300));

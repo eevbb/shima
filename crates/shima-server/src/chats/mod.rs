@@ -361,6 +361,7 @@ impl ChatHub {
             title: format!("{} (branch)", chat.header.title),
             created_at: now_ms(),
             branched_from: Some(id),
+            summaries: chat.summaries_up_to(end),
             ..chat.header
         };
         let names = self.summary(id).map(|s| s.cast.into_iter().map(|c| (c.character_id, c.name)).collect());

@@ -7,6 +7,7 @@
 //! if nobody is watching any more.
 
 use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,7 +21,8 @@ use shima_core::prompt::{HistoryEntry, PromptInput};
 use shima_protocol::characters::card_lorebook_name;
 use shima_protocol::chat::{
     Author, AuthorChoice, CastAuthor, CharacterId, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary,
-    GenInfo, Generation, GenerationKind, GenerationOutcome, Message, MessageId, ReplyMode, Swipe,
+    GenInfo, Generation, GenerationKind, GenerationOutcome, Message, MessageId, ReplyMode, SummaryVersion,
+    Swipe,
 };
 use shima_protocol::connections::ProviderKind;
 use shima_protocol::logs::{LogState, LogWhat};
@@ -52,6 +54,8 @@ pub type Outbox = mpsc::UnboundedSender<ServerMsg>;
 pub type ConnId = Uuid;
 
 const EVERYONE_MUTED: &str = "Everyone in this chat is muted: choose who replies.";
+const NO_SUMMARY: &str = "That summary no longer exists.";
+const LOST_SUMMARY: &str = "The messages that summary covered are gone.";
 
 /// How long an actor with no watchers and no generation stays loaded.
 const IDLE: Duration = Duration::from_secs(60);
@@ -657,6 +661,28 @@ impl Actor {
                 }
                 self.commit(vec![ChatOp::LorebooksOffSet { cards, ids }], by).await
             }
+            ChatCommand::EditSummary { id, text } => {
+                let summary = self.chat.summary(id).ok_or(NO_SUMMARY)?;
+                let text = text.trim().to_owned();
+                if text.is_empty() {
+                    return Err("A summary can't be empty; delete it instead.".into());
+                }
+                if text == summary.text() {
+                    return Ok(());
+                }
+                let fingerprint = self.chat.summary_fingerprint(summary).ok_or(LOST_SUMMARY)?;
+                let version =
+                    SummaryVersion { text, fingerprint, created_at: now_ms(), gen_info: None, edited: true };
+                self.commit(vec![ChatOp::SummaryVersionAdded { id, version }], by).await
+            }
+            ChatCommand::SelectSummaryVersion { id, index } => {
+                self.chat.summary(id).ok_or(NO_SUMMARY)?;
+                self.commit(vec![ChatOp::SummaryVersionSelected { id, index }], by).await
+            }
+            ChatCommand::DeleteSummary { id } => {
+                self.chat.summary(id).ok_or(NO_SUMMARY)?;
+                self.commit(vec![ChatOp::SummaryDeleted { id }], by).await
+            }
             ChatCommand::SetPersona { id } => {
                 let settings = self.state.settings.get(user.id).await;
                 if id.is_some_and(|id| !settings.personas.iter().any(|p| p.id == id)) {
@@ -1056,6 +1082,13 @@ impl Actor {
             .filter(|m| matches!(m.author, Author::Character { .. }))
             .map(|m| m.active);
         let together: Vec<&CharacterCard> = ctx.together.iter().map(|(_, c)| c.as_ref()).collect();
+        let summaries: Vec<(Range<usize>, &str)> = self
+            .chat
+            .summary_spans()
+            .into_iter()
+            .filter(|s| s.range.1 <= history_len)
+            .map(|s| (s.range(), s.summary.text()))
+            .collect();
         shima_core::prompt::assemble(&PromptInput {
             preset: &ctx.preset,
             card: &ctx.card,
@@ -1064,6 +1097,7 @@ impl Actor {
             user_name: &ctx.playing.name,
             persona: &ctx.playing.description,
             history: &history,
+            summaries: &summaries,
             lore: &lore,
             greeting,
             seed: Uuid::new_v4().as_u64_pair().0,

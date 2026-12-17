@@ -1496,7 +1496,7 @@ def check_importers(s, ids):
                       headers={"content-type": "application/json"})
     p = preset.json() if preset.ok else {}
     kinds = [b["kind"] for b in p.get("blocks", [])]
-    f.check(w, p.get("name") == "My ST preset" and kinds == ["main_prompt", "chat_history", "post_history"],
+    f.check(w, p.get("name") == "My ST preset" and kinds == ["main_prompt", "summary", "chat_history", "post_history"],
             f"a SillyTavern preset imports, named after its file ({p.get('name')}, {kinds})")
     if p:
         req.delete(f"/api/presets/{p['id']}")

@@ -6,6 +6,7 @@
 //! server assigns sequence numbers, clients apply what they receive in order.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -216,6 +217,101 @@ impl Message {
     }
 }
 
+/// What a stretch of messages said, sent in their place once they no
+/// longer fit in the prompt. Each covers its own stretch; a later one never
+/// rewrites it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Summary {
+    pub id: Uuid,
+    /// The first and last messages it covers.
+    pub from: MessageId,
+    pub to: MessageId,
+    /// Never empty.
+    pub versions: Vec<SummaryVersion>,
+    /// Index of the version in use.
+    pub active: usize,
+    /// For one condensed from others: those, oldest first. They're kept,
+    /// but not sent or listed on their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Uuid>,
+}
+
+impl Summary {
+    pub fn current(&self) -> &SummaryVersion {
+        &self.versions[self.active.min(self.versions.len() - 1)]
+    }
+
+    pub fn text(&self) -> &str {
+        &self.current().text
+    }
+}
+
+/// One text of a summary: written, rewritten or edited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryVersion {
+    pub text: String,
+    /// What it was written from (see [`Chat::summary_fingerprint`]): when
+    /// that changes, it's out of date.
+    pub fingerprint: u64,
+    pub created_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gen_info: Option<GenInfo>,
+    /// Written by hand.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+}
+
+/// How a summary stands against the messages it covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SummaryState {
+    /// Written from the messages as they are.
+    Current,
+    /// The messages changed since.
+    Stale,
+    /// Its messages are gone, or out of order: it covers nothing.
+    Lost,
+}
+
+/// A summary standing on its own, and the messages (by index) it covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SummarySpan<'a> {
+    pub range: (usize, usize),
+    pub summary: &'a Summary,
+}
+
+impl SummarySpan<'_> {
+    pub fn range(&self) -> Range<usize> {
+        self.range.0..self.range.1
+    }
+}
+
+/// A stable hash (FNV-1a), the same on every build and platform.
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    /// With its length, so "ab" + "c" and "a" + "bc" differ.
+    fn str(&mut self, s: &str) {
+        self.bytes(&(s.len() as u64).to_le_bytes());
+        self.bytes(s.as_bytes());
+    }
+
+    fn id(&mut self, id: Uuid) {
+        self.bytes(id.as_bytes());
+    }
+}
+
 /// How the characters of a chat with several reply to a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -293,6 +389,9 @@ pub struct ChatHeader {
     /// chat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lorebooks_off: Vec<Uuid>,
+    /// Summaries of its messages, in the order they were written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summaries: Vec<Summary>,
 }
 
 impl ChatHeader {
@@ -310,6 +409,7 @@ impl ChatHeader {
             persona_id: None,
             cards_lorebook_off: BTreeSet::new(),
             lorebooks_off: Vec::new(),
+            summaries: Vec::new(),
         }
     }
 
@@ -350,6 +450,8 @@ struct HeaderWire {
     card_lorebook_off: bool,
     #[serde(default)]
     lorebooks_off: Vec<Uuid>,
+    #[serde(default)]
+    summaries: Vec<Summary>,
 }
 
 impl From<HeaderWire> for ChatHeader {
@@ -374,6 +476,7 @@ impl From<HeaderWire> for ChatHeader {
             persona_id: w.persona_id,
             cards_lorebook_off,
             lorebooks_off: w.lorebooks_off,
+            summaries: w.summaries,
         }
     }
 }
@@ -490,6 +593,24 @@ pub enum ChatOp {
         character_id: CharacterId,
         name: String,
     },
+    /// A summary was written (or condensed from others, its parts).
+    SummaryAdded {
+        summary: Summary,
+    },
+    /// A summary was rewritten or edited: the new text is used.
+    SummaryVersionAdded {
+        id: Uuid,
+        version: SummaryVersion,
+    },
+    SummaryVersionSelected {
+        id: Uuid,
+        index: usize,
+    },
+    /// A summary is gone. If it was condensed from others, they stand on
+    /// their own again.
+    SummaryDeleted {
+        id: Uuid,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -532,6 +653,12 @@ pub enum ApplyError {
     DuplicateMessage,
     #[error("that position is outside the chat")]
     OutOfRange,
+    #[error("no such summary")]
+    NoSuchSummary,
+    #[error("no such version of the summary")]
+    NoSuchVersion,
+    #[error("a summary with that id already exists")]
+    DuplicateSummary,
 }
 
 impl Chat {
@@ -630,6 +757,7 @@ impl Chat {
             }
             ChatOp::MessageDeleted { message_id } => {
                 let i = self.index_of(message_id).ok_or(ApplyError::NoSuchMessage)?;
+                self.keep_summary_ends(i);
                 self.messages.remove(i);
             }
             ChatOp::MessageInserted { mut message, before } => {
@@ -702,8 +830,175 @@ impl Chat {
                 }
             }
             ChatOp::ReplyModeSet { mode } => self.header.replies = mode,
+            ChatOp::SummaryAdded { summary } => {
+                if summary.versions.is_empty() {
+                    return Err(ApplyError::NoSuchVersion);
+                }
+                if self.summary(summary.id).is_some() {
+                    return Err(ApplyError::DuplicateSummary);
+                }
+                if summary.parts.iter().any(|p| self.summary(*p).is_none()) {
+                    return Err(ApplyError::NoSuchSummary);
+                }
+                if self.index_of(summary.from).is_none() || self.index_of(summary.to).is_none() {
+                    return Err(ApplyError::NoSuchMessage);
+                }
+                let mut summary = summary;
+                summary.active = summary.active.min(summary.versions.len() - 1);
+                self.header.summaries.push(summary);
+            }
+            ChatOp::SummaryVersionAdded { id, version } => {
+                let s = self.summary_mut(id)?;
+                s.versions.push(version);
+                s.active = s.versions.len() - 1;
+            }
+            ChatOp::SummaryVersionSelected { id, index } => {
+                let s = self.summary_mut(id)?;
+                if index >= s.versions.len() {
+                    return Err(ApplyError::NoSuchVersion);
+                }
+                s.active = index;
+            }
+            ChatOp::SummaryDeleted { id } => {
+                let i =
+                    self.header.summaries.iter().position(|s| s.id == id).ok_or(ApplyError::NoSuchSummary)?;
+                self.header.summaries.remove(i);
+                for s in &mut self.header.summaries {
+                    s.parts.retain(|p| *p != id);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Before message `i` goes: a summary that starts or ends with it moves
+    /// that end inward, so it still covers the rest (and is out of date).
+    fn keep_summary_ends(&mut self, i: usize) {
+        let id = self.messages[i].id;
+        let next = self.messages.get(i + 1).map(|m| m.id);
+        let prev = i.checked_sub(1).map(|p| self.messages[p].id);
+        for s in &mut self.header.summaries {
+            if s.from == s.to {
+                continue;
+            }
+            if s.from == id {
+                s.from = next.unwrap_or(id);
+            } else if s.to == id {
+                s.to = prev.unwrap_or(id);
+            }
+        }
+    }
+
+    pub fn summary(&self, id: Uuid) -> Option<&Summary> {
+        self.header.summaries.iter().find(|s| s.id == id)
+    }
+
+    fn summary_mut(&mut self, id: Uuid) -> Result<&mut Summary, ApplyError> {
+        self.header.summaries.iter_mut().find(|s| s.id == id).ok_or(ApplyError::NoSuchSummary)
+    }
+
+    /// The messages a summary covers, by index: none if its first or last
+    /// is gone, or they're out of order.
+    pub fn summary_range(&self, s: &Summary) -> Option<Range<usize>> {
+        let (from, to) = (self.index_of(s.from)?, self.index_of(s.to)?);
+        (from <= to).then_some(from..to + 1)
+    }
+
+    /// What a summary would be written from now: its messages (who wrote
+    /// them and what they say), or for a condensed one its parts' texts.
+    pub fn summary_fingerprint(&self, s: &Summary) -> Option<u64> {
+        let mut h = Fnv::new();
+        if s.parts.is_empty() {
+            for m in &self.messages[self.summary_range(s)?] {
+                h.id(m.id);
+                h.str(m.author.name());
+                h.str(m.text());
+            }
+        } else {
+            for part in &s.parts {
+                let part = self.summary(*part)?;
+                h.id(part.id);
+                h.str(part.text());
+            }
+        }
+        Some(h.0)
+    }
+
+    pub fn summary_state(&self, s: &Summary) -> SummaryState {
+        if self.summary_range(s).is_none() {
+            return SummaryState::Lost;
+        }
+        let parts_current = s
+            .parts
+            .iter()
+            .filter_map(|p| self.summary(*p))
+            .all(|p| self.summary_state(p) == SummaryState::Current);
+        if parts_current && self.summary_fingerprint(s) == Some(s.current().fingerprint) {
+            SummaryState::Current
+        } else {
+            SummaryState::Stale
+        }
+    }
+
+    /// Whether a summary was condensed into another.
+    pub fn is_part(&self, id: Uuid) -> bool {
+        self.header.summaries.iter().any(|s| s.parts.contains(&id))
+    }
+
+    /// The summaries that stand on their own and cover messages, in the
+    /// order of the messages. One overlapping an earlier one is left out.
+    pub fn summary_spans(&self) -> Vec<SummarySpan<'_>> {
+        let mut spans: Vec<SummarySpan<'_>> = self
+            .header
+            .summaries
+            .iter()
+            .filter(|s| !self.is_part(s.id))
+            .filter_map(|s| {
+                self.summary_range(s).map(|r| SummarySpan { range: (r.start, r.end), summary: s })
+            })
+            .collect();
+        spans.sort_by_key(|s| s.range);
+        let mut end = 0;
+        spans.retain(|s| {
+            let keep = s.range.0 >= end;
+            if keep {
+                end = s.range.1;
+            }
+            keep
+        });
+        spans
+    }
+
+    /// The stretches of the first `end` messages that no summary covers.
+    pub fn summary_gaps(&self, end: usize) -> Vec<Range<usize>> {
+        let end = end.min(self.messages.len());
+        let mut gaps = Vec::new();
+        let mut at = 0;
+        for span in self.summary_spans() {
+            let r = span.range();
+            if r.start >= end {
+                break;
+            }
+            if r.start > at {
+                gaps.push(at..r.start);
+            }
+            at = at.max(r.end);
+        }
+        if at < end {
+            gaps.push(at..end);
+        }
+        gaps
+    }
+
+    /// The summaries a branch ending at message `last` keeps: those that
+    /// end at it or before.
+    pub fn summaries_up_to(&self, last: usize) -> Vec<Summary> {
+        self.header
+            .summaries
+            .iter()
+            .filter(|s| self.summary_range(s).is_some_and(|r| r.end <= last + 1))
+            .cloned()
+            .collect()
     }
 
     fn message_mut(&mut self, id: MessageId) -> Result<&mut Message, ApplyError> {
@@ -915,6 +1210,19 @@ pub enum ChatCommand {
     SetLoreOff {
         cards: BTreeSet<CharacterId>,
         ids: Vec<Uuid>,
+    },
+    /// Rewrite a summary by hand: a new version, written from the messages
+    /// as they are now.
+    EditSummary {
+        id: Uuid,
+        text: String,
+    },
+    SelectSummaryVersion {
+        id: Uuid,
+        index: usize,
+    },
+    DeleteSummary {
+        id: Uuid,
     },
 }
 
@@ -1247,6 +1555,141 @@ mod tests {
         c.apply(ev(9, ChatOp::SwipeMoved { message_id: a, from: 2, to: 1 })).unwrap();
         assert_eq!(c.message(a).unwrap().text(), "a1");
         assert_eq!(c.message(a).unwrap().active, 1);
+    }
+
+    /// A chat of messages 10..20, and a summary of `from..=to` written now.
+    fn with_messages() -> Chat {
+        let mut c = chat();
+        for (seq, id) in (10..20).enumerate() {
+            c.apply(ev(seq as u64 + 1, ChatOp::MessageAdded { message: msg(id, &format!("m{id}")) }))
+                .unwrap();
+        }
+        c
+    }
+
+    fn summary_of(c: &Chat, id: u128, from: u128, to: u128, parts: &[u128]) -> Summary {
+        let mut s = Summary {
+            id: Uuid::from_u128(id),
+            from: Uuid::from_u128(from),
+            to: Uuid::from_u128(to),
+            versions: Vec::new(),
+            active: 0,
+            parts: parts.iter().map(|p| Uuid::from_u128(*p)).collect(),
+        };
+        let fingerprint = c.summary_fingerprint(&s).unwrap();
+        s.versions.push(SummaryVersion {
+            text: format!("s{id}"),
+            fingerprint,
+            created_at: 0,
+            gen_info: None,
+            edited: false,
+        });
+        s
+    }
+
+    fn add(c: &mut Chat, op: ChatOp) {
+        c.apply(ev(c.seq + 1, op)).unwrap();
+    }
+
+    #[test]
+    fn summaries_go_stale_when_their_messages_change() {
+        let mut c = with_messages();
+        let s = summary_of(&c, 1, 11, 13, &[]);
+        add(&mut c, ChatOp::SummaryAdded { summary: s });
+        let id = Uuid::from_u128(1);
+        let state = |c: &Chat| c.summary_state(c.summary(id).unwrap());
+        assert_eq!(state(&c), SummaryState::Current);
+        assert_eq!(c.summary_range(c.summary(id).unwrap()), Some(1..4));
+
+        // Messages outside it don't matter.
+        add(
+            &mut c,
+            ChatOp::SwipeEdited {
+                message_id: Uuid::from_u128(15),
+                swipe: 0,
+                text: "x".into(),
+                reasoning: None,
+                gen_info: None,
+            },
+        );
+        assert_eq!(state(&c), SummaryState::Current);
+        // Another swipe shown inside it does; showing the old one again undoes it.
+        let m = Uuid::from_u128(12);
+        add(&mut c, ChatOp::SwipeAdded { message_id: m, swipe: Swipe::new("other", 0) });
+        assert_eq!(state(&c), SummaryState::Stale);
+        add(&mut c, ChatOp::SwipeSelected { message_id: m, swipe: 0 });
+        assert_eq!(state(&c), SummaryState::Current);
+
+        // An edit by hand is a version written from the messages as they are.
+        add(&mut c, ChatOp::SwipeSelected { message_id: m, swipe: 1 });
+        let fingerprint = c.summary_fingerprint(c.summary(id).unwrap()).unwrap();
+        let version =
+            SummaryVersion { text: "new".into(), fingerprint, created_at: 0, gen_info: None, edited: true };
+        add(&mut c, ChatOp::SummaryVersionAdded { id, version });
+        assert_eq!((c.summary(id).unwrap().text(), state(&c)), ("new", SummaryState::Current));
+        add(&mut c, ChatOp::SummaryVersionSelected { id, index: 0 });
+        assert_eq!((c.summary(id).unwrap().text(), state(&c)), ("s1", SummaryState::Stale));
+        assert_eq!(
+            c.apply(ev(c.seq + 1, ChatOp::SummaryVersionSelected { id, index: 2 })),
+            Err(ApplyError::NoSuchVersion)
+        );
+
+        // Deleting its first message moves its start on.
+        add(&mut c, ChatOp::MessageDeleted { message_id: Uuid::from_u128(11) });
+        assert_eq!(c.summary(id).unwrap().from, Uuid::from_u128(12));
+        assert_eq!(c.summary_range(c.summary(id).unwrap()), Some(1..3));
+        // Moving its last before its first loses it.
+        add(&mut c, ChatOp::MessageMoved { message_id: Uuid::from_u128(13), to: 0 });
+        assert_eq!(state(&c), SummaryState::Lost);
+        assert!(c.summary_spans().is_empty());
+    }
+
+    #[test]
+    fn gaps_spans_and_condensed_summaries() {
+        let mut c = with_messages();
+        let (a, b) = (summary_of(&c, 1, 10, 12, &[]), summary_of(&c, 2, 15, 16, &[]));
+        add(&mut c, ChatOp::SummaryAdded { summary: b });
+        add(&mut c, ChatOp::SummaryAdded { summary: a });
+        let spans = |c: &Chat| {
+            c.summary_spans().iter().map(|s| (s.range(), s.summary.text().to_owned())).collect::<Vec<_>>()
+        };
+        assert_eq!(spans(&c), [(0..3, "s1".into()), (5..7, "s2".into())]);
+        assert_eq!(c.summary_gaps(9), [3..5, 7..9]);
+        assert_eq!(c.summary_gaps(4), vec![3..4]);
+
+        // Condensed: one span in place of its parts, which stay.
+        let condensed = summary_of(&c, 3, 10, 16, &[1, 2]);
+        add(&mut c, ChatOp::SummaryAdded { summary: condensed });
+        assert_eq!(spans(&c), [(0..7, "s3".into())]);
+        assert!(c.is_part(Uuid::from_u128(1)));
+        assert_eq!(c.summary_state(c.summary(Uuid::from_u128(3)).unwrap()), SummaryState::Current);
+        // A part going stale makes it stale.
+        add(
+            &mut c,
+            ChatOp::SwipeEdited {
+                message_id: Uuid::from_u128(11),
+                swipe: 0,
+                text: "x".into(),
+                reasoning: None,
+                gen_info: None,
+            },
+        );
+        assert_eq!(c.summary_state(c.summary(Uuid::from_u128(3)).unwrap()), SummaryState::Stale);
+        // A branch keeps those that end in it.
+        let kept: Vec<_> = c.summaries_up_to(5).iter().map(|s| s.id.as_u128()).collect();
+        assert_eq!(kept, [1]);
+        // Deleting it brings its parts back.
+        add(&mut c, ChatOp::SummaryDeleted { id: Uuid::from_u128(3) });
+        assert_eq!(spans(&c).len(), 2);
+
+        // Chats from before summaries have none.
+        let json = serde_json::to_string(&c.header).unwrap();
+        let mut old: serde_json::Value = serde_json::from_str(&json).unwrap();
+        old.as_object_mut().unwrap().remove("summaries");
+        let header: ChatHeader = serde_json::from_value(old).unwrap();
+        assert!(header.summaries.is_empty());
+        let again: ChatHeader = serde_json::from_str(&json).unwrap();
+        assert_eq!(again, c.header);
     }
 
     #[test]

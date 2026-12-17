@@ -34,10 +34,13 @@ pub enum BlockKind {
     /// Sent only in a chat with several characters, to keep the reply to
     /// the one replying.
     GroupNudge,
+    /// Summaries of earlier messages, standing in for those left out of
+    /// the history (`{{summary}}`).
+    Summary,
 }
 
 impl BlockKind {
-    pub const MARKERS: [BlockKind; 11] = [
+    pub const MARKERS: [BlockKind; 12] = [
         BlockKind::MainPrompt,
         BlockKind::LoreBefore,
         BlockKind::Description,
@@ -46,6 +49,7 @@ impl BlockKind {
         BlockKind::Persona,
         BlockKind::LoreAfter,
         BlockKind::ExampleDialogue,
+        BlockKind::Summary,
         BlockKind::ChatHistory,
         BlockKind::PostHistory,
         BlockKind::GroupNudge,
@@ -65,6 +69,7 @@ impl BlockKind {
             BlockKind::LoreBefore => "Lorebook (before character)",
             BlockKind::LoreAfter => "Lorebook (after character)",
             BlockKind::GroupNudge => "Group nudge",
+            BlockKind::Summary => "Summaries",
         }
     }
 
@@ -83,6 +88,7 @@ impl BlockKind {
             BlockKind::ExampleDialogue => "Example dialogue:\n{{example}}",
             BlockKind::LoreBefore | BlockKind::LoreAfter => "{{lore}}",
             BlockKind::GroupNudge => "[Write the next reply only as {{char}}.]",
+            BlockKind::Summary => "[Earlier in the story:\n{{summary}}]",
         }
     }
 
@@ -303,6 +309,55 @@ impl Default for LoreSettings {
     }
 }
 
+/// How a chat's earlier messages are summarized, and used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SummarySettings {
+    /// What the summarizer is asked; `{{words}}`, `{{char}}`, `{{user}}`
+    /// and `{{group}}` are filled in.
+    pub prompt: String,
+    /// About how long a summary should be.
+    pub words: u32,
+    /// Summarize on its own, after a reply, once messages that no summary
+    /// covers would be left out of the prompt.
+    pub auto: bool,
+    pub covered: Covered,
+    /// The share of the history's room (in percent) that's always kept
+    /// word for word: what's summarized stops short of it.
+    pub keep_recent: u8,
+    /// The share of the context (in percent) summaries may take before the
+    /// oldest are condensed into one.
+    pub budget: u8,
+}
+
+pub const DEFAULT_SUMMARY_PROMPT: &str = "Summarize this part of a story in about {{words}} words. Keep what \
+    will matter later: events, decisions, promises, how relationships changed, injuries, belongings, places, \
+    and anything left unresolved. Name who did what. Write in the past tense, and write only the summary.";
+
+impl Default for SummarySettings {
+    fn default() -> Self {
+        Self {
+            prompt: DEFAULT_SUMMARY_PROMPT.to_owned(),
+            words: 250,
+            auto: true,
+            covered: Covered::Verbatim,
+            keep_recent: 50,
+            budget: 20,
+        }
+    }
+}
+
+/// What goes in the prompt for messages a summary covers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Covered {
+    /// The messages themselves while they fit; their summary once they don't.
+    #[default]
+    Verbatim,
+    /// Always the summary: a steadier, smaller prompt.
+    Summary,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "StoredPreset")]
 pub struct Preset {
@@ -315,6 +370,8 @@ pub struct Preset {
     pub lore: LoreSettings,
     #[serde(default)]
     pub reply: ReplySettings,
+    #[serde(default)]
+    pub summaries: SummarySettings,
     /// Regex scripts used with this preset.
     #[serde(default)]
     pub regexes: Vec<crate::regexes::RegexUse>,
@@ -334,6 +391,8 @@ struct StoredPreset {
     lore: LoreSettings,
     #[serde(default)]
     reply: ReplySettings,
+    #[serde(default)]
+    summaries: SummarySettings,
     #[serde(default)]
     regexes: Vec<crate::regexes::RegexUse>,
     #[serde(default)]
@@ -358,6 +417,7 @@ impl From<StoredPreset> for Preset {
             sampling: p.sampling,
             lore: p.lore,
             reply: p.reply,
+            summaries: p.summaries,
             regexes: p.regexes,
             updated_at: p.updated_at,
         }
@@ -380,6 +440,7 @@ impl Preset {
             sampling: SamplingSettings::default(),
             lore: LoreSettings::default(),
             reply: ReplySettings::default(),
+            summaries: SummarySettings::default(),
             regexes: Vec::new(),
             updated_at: 0,
         }
@@ -438,6 +499,29 @@ pub struct AssembledPrompt {
     /// Problems found while scanning (e.g. invalid regex keys).
     #[serde(default)]
     pub lore_warnings: Vec<String>,
+    /// How many summaries were sent, standing in for earlier messages.
+    #[serde(default)]
+    pub summaries_used: usize,
+    /// Messages left out that no summary covers: forgotten, unless
+    /// summarized.
+    #[serde(default)]
+    pub uncovered_dropped: usize,
+    /// Whether the preset has a place for summaries (an enabled Summaries
+    /// block); without one they aren't sent.
+    #[serde(default)]
+    pub summary_block: bool,
+    #[serde(default)]
+    pub breakdown: TokenBreakdown,
+}
+
+/// A prompt's tokens by what they are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenBreakdown {
+    /// The preset's blocks: instructions, cards, persona, examples.
+    pub prompt: usize,
+    pub lore: usize,
+    pub summaries: usize,
+    pub messages: usize,
 }
 
 /// How tokens are counted: the model's own tokenizer where shima has it,

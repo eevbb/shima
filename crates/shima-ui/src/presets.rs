@@ -497,7 +497,7 @@ fn kind_icon(kind: BlockKind) -> Ic {
         | BlockKind::Scenario
         | BlockKind::ExampleDialogue => Ic::Characters,
         BlockKind::Persona => Ic::UserCircle,
-        BlockKind::ChatHistory => Ic::Chats,
+        BlockKind::ChatHistory | BlockKind::Summary => Ic::Chats,
         BlockKind::LoreBefore | BlockKind::LoreAfter => Ic::Lorebooks,
         BlockKind::Custom => Ic::Edit,
     }
@@ -1004,6 +1004,7 @@ fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
         BlockKind::ExampleDialogue => "Sent once per example dialogue, as `{{example}}`.",
         BlockKind::LoreBefore | BlockKind::LoreAfter => "Activated lorebook entries, as `{{lore}}`.",
         BlockKind::GroupNudge => "Sent only in chats with several characters.",
+        BlockKind::Summary => "Summaries of the messages left out, as `{{summary}}`.",
         _ => "Left out when the character (or persona) has nothing for it.",
     };
     let role_now = move || block.with(|b| b.as_ref().map(|b| b.role).unwrap_or_default());
