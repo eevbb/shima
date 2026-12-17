@@ -231,7 +231,6 @@ pub fn built_in() -> Vec<Theme> {
             "Glass Dark",
             Palette {
                 background: c("#0e1116"),
-                chat_background: s("#0b0e1480"),
                 panel: c("#161a22b3"),
                 panel_raised: s("#262c3ab3"),
                 border: c("#ffffff1f"),
@@ -242,17 +241,16 @@ pub fn built_in() -> Vec<Theme> {
                 quote: s("#f2c98a"),
                 user_background: s("#20242c99"),
                 character_background: s("#05070a8c"),
-                blurred: blurred(&["--chat-bg", "--panel", "--panel-2", "--user-bg", "--character-bg"]),
+                blurred: blurred(&["--panel", "--panel-2", "--user-bg", "--character-bg"]),
                 ..Palette::default()
             },
-            Style { blur_strength: 18, character_picture: 100, ..Style::default() },
+            Style { blur_strength: 10, character_picture: 100, ..Style::default() },
         ),
         theme(
             3,
             "Glass Light",
             Palette {
                 background: c("#e9edf3"),
-                chat_background: s("#f4f6fa80"),
                 panel: c("#ffffffb3"),
                 panel_raised: s("#eef1f6cc"),
                 border: c("#1b22301f"),
@@ -266,10 +264,10 @@ pub fn built_in() -> Vec<Theme> {
                 quote: s("#8a5713"),
                 user_background: s("#e8ecf2b3"),
                 character_background: s("#ffffffbf"),
-                blurred: blurred(&["--chat-bg", "--panel", "--panel-2", "--user-bg", "--character-bg"]),
+                blurred: blurred(&["--panel", "--panel-2", "--user-bg", "--character-bg"]),
                 ..Palette::default()
             },
-            Style { blur_strength: 18, character_picture: 100, ..Style::default() },
+            Style { blur_strength: 10, character_picture: 100, ..Style::default() },
         ),
         // Like the green messaging apps: dark, green bubbles for you.
         theme(
