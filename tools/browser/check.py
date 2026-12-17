@@ -3250,12 +3250,18 @@ def check_layouts(s, ids):
         for name, beside in [("Bubbles", True), ("Chat App", False)]:
             if name != "Bubbles":  # in use already
                 row(name).locator("button", has_text="Use").click()
+                row(name).locator("button", has_text="Use").wait_for(state="detached", timeout=5000)
             go(page, f"/chat/{ids['chat']}")  # no reload: the choice is still being saved
             page.wait_for_selector("article.msg .msg-stats")
             msg = page.locator("article.msg").last
             where = [msg.locator(p).count() for p in (".msg-side .msg-stats", ".msg-foot .msg-stats")]
             f.check(w, msg.locator(".msg-side").is_visible() and where == ([1, 0] if beside else [0, 1]),
                     f"{name}: the details {'under the avatar' if beside else 'under the message'} ({where})")
+            if not beside:
+                side = msg.locator(".msg-side").evaluate("""e => {
+                    const s = getComputedStyle(e), a = e.querySelector('.avatar').getBoundingClientRect();
+                    return [Math.round(e.getBoundingClientRect().height - a.height), s.backgroundColor, s.boxShadow]; }""")
+                f.check(w, side == [0, "rgba(0, 0, 0, 0)", "none"], f"{name}: nothing under the avatar ({side})")
             go(page, "/layouts")
         row("Bubbles").locator("button", has_text="Use").click()
         s.shot("layouts", whole=False)

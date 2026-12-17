@@ -142,7 +142,6 @@ pub fn built_in() -> Vec<Layout> {
                 avatar_size: 40,
                 avatar_shape: AvatarShape::Square,
                 avatar_corners: 20,
-                details_under_avatar: false,
                 borders: true,
                 message_gap: 0,
                 chat_width: Some(1100),
@@ -174,6 +173,7 @@ pub fn built_in() -> Vec<Layout> {
             Layout {
                 avatar_size: 160,
                 avatar_corners: 6,
+                details_under_avatar: false,
                 message_gap: 16,
                 chat_width: None,
                 ..Layout::default()
