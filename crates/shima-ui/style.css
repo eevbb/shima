@@ -706,7 +706,8 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
    than the swipes' buttons, sit down at the edge. */
 .msg-foot { display: flex; align-items: flex-end; gap: var(--sp-2); margin: auto calc(-1 * var(--sp-2)) -6px; }
 .msg-foot:not(:has(> .swipes, > .msg-stats > *)) { display: none; }
-.msg-foot .msg-stats { flex-direction: row; gap: var(--sp-2); font-size: 0.68rem; }
+/* A little in from the side: clear of a rounded corner. */
+.msg-foot .msg-stats { flex-direction: row; gap: var(--sp-2); font-size: 0.68rem; margin-inline: var(--sp-1); }
 .msg-foot .swipes { margin-left: auto; }
 .user-right .msg.user .msg-foot { flex-direction: row-reverse; }
 .user-right .msg.user .msg-foot .swipes { margin-left: 0; margin-right: auto; }
