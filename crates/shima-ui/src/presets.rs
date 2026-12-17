@@ -20,7 +20,7 @@ use wasm_bindgen::JsCast;
 use crate::api;
 use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
 use crate::block_order::{self, Layout, Row, Slot, is_history};
-use crate::chats::{chat_avatar, chat_list};
+use crate::chats::{cast_avatar, chat_list};
 use crate::dialog::{Yes, confirm};
 use crate::fold::Fold;
 use crate::inspector::PromptInspector;
@@ -823,8 +823,11 @@ fn PresetEditor(mut initial: Preset, version: Option<String>) -> impl IntoView {
                         items=Signal::derive(move || {
                             chats.get().and_then(Result::ok).unwrap_or_default().into_iter().map(|c| Pick {
                                 key: c.id.to_string(),
-                                detail: Some(c.character_name.clone()),
-                                lead: Some(Lead::Avatar { url: chat_avatar(&c), name: c.character_name }),
+                                detail: Some(c.names()),
+                                lead: Some(Lead::Avatar {
+                                    url: c.lead().and_then(cast_avatar),
+                                    name: c.lead().map(|l| l.name.clone()).unwrap_or_default(),
+                                }),
                                 title: c.title,
                             }).collect::<Vec<_>>()
                         })

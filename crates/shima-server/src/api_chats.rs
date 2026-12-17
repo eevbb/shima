@@ -59,10 +59,11 @@ async fn regexes(
 ) -> ApiResult<Json<ChatRegexes>> {
     let chat = state.chats.summary(id).filter(|c| c.owner == user.id).ok_or(ChatError::NotFound)?;
     let settings = state.settings.get(user.id).await;
-    let preset = crate::chats::choice::preset(&state, &settings, chat.character_id).await.0;
-    let mut scripts = crate::chats::actor::regex_scripts(&state, &settings, &preset, chat.character_id).await;
+    let lead = chat.lead().map(|c| c.character_id);
+    let preset = crate::chats::choice::preset(&state, &settings, lead).await.0;
+    let mut scripts = crate::chats::actor::regex_scripts(&state, &settings, &preset, lead).await;
     scripts.retain(|s| Purpose::Display.wants(s.mode));
-    let character = match chat.character_id {
+    let character = match lead {
         Some(id) => state.characters.regexes(id).await,
         None => Vec::new(),
     };
@@ -91,14 +92,14 @@ impl From<ChatError> for ApiErr {
     }
 }
 
-/// Fill in what a summary shows of its character as it is now: it may have
-/// been renamed or given a new picture since the chat last changed.
+/// Fill in what a summary shows of its characters as they are now: they may
+/// have been renamed or given a new picture since the chat last changed.
 async fn current(state: &AppState, mut chat: ChatSummary) -> ChatSummary {
-    if let Some(id) = chat.character_id
-        && let Some(c) = state.characters.summary(id).await
-    {
-        chat.character_name = c.name;
-        chat.character_avatar = c.has_avatar.then_some(c.updated_at);
+    for member in &mut chat.cast {
+        if let Some(c) = state.characters.summary(member.character_id).await {
+            member.name = c.name;
+            member.avatar = c.has_avatar.then_some(c.updated_at);
+        }
     }
     chat
 }
@@ -116,7 +117,7 @@ async fn create(
     State(state): State<AppState>,
     Json(new): Json<NewChat>,
 ) -> ApiResult<Json<ChatSummary>> {
-    let summary = state.chats.create(&state, &user, new.character_id, new.title).await?;
+    let summary = state.chats.create(&state, &user, new.characters, new.title).await?;
     state.notify(Resource::Chats);
     Ok(Json(current(&state, summary).await))
 }
@@ -176,7 +177,7 @@ async fn next_reply(
 ) -> ApiResult<Json<NextReply>> {
     let chat = state.chats.summary(id).filter(|c| c.owner == user.id).ok_or(ChatError::NotFound)?;
     let settings = state.settings.get(user.id).await;
-    Ok(Json(crate::chats::choice::next_reply(&state, &settings, chat.character_id).await))
+    Ok(Json(crate::chats::choice::next_reply(&state, &settings, chat.lead().map(|c| c.character_id)).await))
 }
 
 async fn remove(

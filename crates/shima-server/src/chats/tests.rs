@@ -136,7 +136,7 @@ async fn two_watchers_see_the_same_live_chat() {
         ..Default::default()
     };
     let character = state.characters.create(fields).await.unwrap();
-    let chat = state.chats.create(&state, &user, character, None).await.unwrap();
+    let chat = state.chats.create(&state, &user, vec![character], None).await.unwrap();
     assert_eq!(chat.message_count, 1);
     assert_eq!(chat.preview, "Hi Mo.");
 
@@ -281,7 +281,7 @@ async fn one_generation_at_a_time_and_abort_without_text_commits_nothing() {
     let (state, user, dir) = setup(&mock.uri()).await;
     let character =
         state.characters.create(CharacterFields { name: "A".into(), ..Default::default() }).await.unwrap();
-    let chat = state.chats.create(&state, &user, character, None).await.unwrap();
+    let chat = state.chats.create(&state, &user, vec![character], None).await.unwrap();
     assert_eq!(chat.message_count, 0, "no greeting, no message");
 
     let mut a = Client::new();
@@ -320,7 +320,7 @@ async fn posting_as_the_character() {
     let (state, user, dir) = setup(&mock.uri()).await;
     let fields = CharacterFields { name: "Aki".into(), ..Default::default() };
     let character = state.characters.create(fields).await.unwrap();
-    let chat = state.chats.create(&state, &user, character, None).await.unwrap();
+    let chat = state.chats.create(&state, &user, vec![character], None).await.unwrap();
     let mut c = Client::new();
     let outbox = c.tx.clone();
     let post = |request_id, as_character| ActorMsg::Command {
@@ -389,7 +389,7 @@ async fn regex_scripts_rewrite_prompts_and_messages() {
     let fields = CharacterFields { name: "Aki".into(), ..Default::default() };
     let character = state.characters.create(fields).await.unwrap();
     state.characters.set_regexes(character, vec![on(spelling.id)]).await.unwrap();
-    let chat = state.chats.create(&state, &user, character, None).await.unwrap();
+    let chat = state.chats.create(&state, &user, vec![character], None).await.unwrap();
 
     let mut c = Client::new();
     let subscribe = ActorMsg::Subscribe { conn: c.id, user: user.clone(), since: None, outbox: c.tx.clone() };

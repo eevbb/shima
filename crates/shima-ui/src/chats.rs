@@ -4,7 +4,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::use_query_map;
 use shima_protocol::characters::CharacterSummary;
-use shima_protocol::chat::{ChatSummary, NewChat};
+use shima_protocol::chat::{CastSummary, ChatSummary, NewChat};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -29,9 +29,24 @@ pub fn character_avatar(c: &CharacterSummary) -> Option<String> {
     c.has_avatar.then(|| api::avatar_url(c.id, c.updated_at))
 }
 
-/// A chat's picture: its character's, wherever the chat is shown.
-pub fn chat_avatar(chat: &ChatSummary) -> Option<String> {
-    Some(api::avatar_url(chat.character_id?, chat.character_avatar?))
+/// A chat character's picture, if it has one.
+pub fn cast_avatar(c: &CastSummary) -> Option<String> {
+    Some(api::avatar_url(c.character_id, c.avatar?))
+}
+
+/// A chat's characters' pictures, overlapping: the first three, the lead
+/// on top.
+#[component]
+pub fn CastAvatars(cast: Vec<CastSummary>) -> impl IntoView {
+    let one = cast.len() == 1;
+    let avatars = cast.into_iter().take(3).map(|c| {
+        let url = cast_avatar(&c);
+        view! { <Avatar name=c.name url /> }
+    });
+    if one {
+        return avatars.collect_view().into_any();
+    }
+    view! { <span class="avatars">{avatars.collect_view()}</span> }.into_any()
 }
 
 /// Chat summaries, kept current: they show their character's name and
@@ -49,8 +64,8 @@ pub fn chat_list(socket: Socket) -> LocalResource<Result<Vec<ChatSummary>, Strin
 pub fn by_activity(mut characters: Vec<CharacterSummary>, chats: &[ChatSummary]) -> Vec<CharacterSummary> {
     let mut last = std::collections::HashMap::new();
     for chat in chats {
-        if let Some(id) = chat.character_id {
-            let at = last.entry(id).or_insert(0);
+        for c in &chat.cast {
+            let at = last.entry(c.character_id).or_insert(0);
             *at = chat.updated_at.max(*at);
         }
     }
@@ -85,7 +100,7 @@ pub fn new_chat_title(name: &str) -> String {
 pub fn start_chat(links: Links, character_id: Uuid, name: &str, error: RwSignal<Option<String>>) {
     let title = Some(new_chat_title(name));
     spawn_local(async move {
-        match api::create_chat(&NewChat { character_id, title }).await {
+        match api::create_chat(&NewChat { characters: vec![character_id], title }).await {
             Ok(chat) => links.go_chat(chat.id),
             Err(e) => error.set(Some(e)),
         }
@@ -195,7 +210,7 @@ pub fn ChatsPage() -> impl IntoView {
         })
     };
 
-    let row = move |chat: ChatSummary, avatar: Option<String>| {
+    let row = move |chat: ChatSummary| {
         let id = chat.id;
         let delete = move |ev: leptos::ev::MouseEvent| {
             ev.prevent_default();
@@ -211,7 +226,7 @@ pub fn ChatsPage() -> impl IntoView {
         view! {
             <li>
                 <a class="list-item" href=move || links.chat(id)>
-                    <Avatar name=chat.character_name.clone() url=avatar />
+                    <CastAvatars cast=chat.cast.clone() />
                     <span class="grow">
                         <span class="row-between">
                             <strong class="clamp">{chat.title.clone()}</strong>
@@ -271,7 +286,7 @@ pub fn ChatsPage() -> impl IntoView {
                         Ok(list) => {
                             let only = only.get();
                             let list: Vec<_> =
-                                list.into_iter().filter(|c| only.is_none() || c.character_id == only).collect();
+                                list.into_iter().filter(|c| only.is_none_or(|id| c.has(id))).collect();
                             if list.is_empty() {
                                 let text = match only_name() {
                                     Some(name) if only.is_some() => format!("No chats with {name} yet."),
@@ -282,10 +297,7 @@ pub fn ChatsPage() -> impl IntoView {
                             }
                             view! {
                             <ul class="list card flush">
-                                {list.into_iter().map(|chat| {
-                                    let avatar = chat_avatar(&chat);
-                                    row(chat, avatar)
-                                }).collect_view()}
+                                {list.into_iter().map(row).collect_view()}
                             </ul>
                             }.into_any()
                         }

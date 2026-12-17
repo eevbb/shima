@@ -1,6 +1,8 @@
 //! Lorebooks: the standalone library, and one editor for both standalone
 //! books and a character's embedded book.
 
+use std::collections::BTreeSet;
+
 use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -753,18 +755,27 @@ struct Row {
     from: Option<&'static str>,
     /// Its editor.
     href: String,
-    /// Which book it is, for switching it off (`None`: the card's).
-    book: Option<Uuid>,
+    /// Which book it is, for switching it off.
+    book: Switchable,
     /// Its id, when it's chosen here (so it can be moved and removed).
     own: Option<Uuid>,
 }
 
-/// Lorebooks a chat can leave out: the card's own, and these.
+/// A lorebook a chat can leave out.
+#[derive(Clone, Copy, PartialEq)]
+enum Switchable {
+    /// The one in this character's card.
+    Card(Uuid),
+    Book(Uuid),
+}
+
+/// Lorebooks a chat can leave out: its characters' card lorebooks, and
+/// others.
 #[derive(Clone, Copy)]
 pub struct LoreSwitch {
-    /// What's left out: (the card's, others).
-    pub off: Signal<(bool, Vec<Uuid>)>,
-    pub set: Callback<(bool, Vec<Uuid>)>,
+    /// What's left out: (the characters whose card lorebook, others).
+    pub off: Signal<(BTreeSet<Uuid>, Vec<Uuid>)>,
+    pub set: Callback<(BTreeSet<Uuid>, Vec<Uuid>)>,
 }
 
 /// The standalone lorebooks in use somewhere (a chat, a character, all
@@ -809,7 +820,7 @@ pub fn LorebookPicker(
                     entries: b.entries,
                     from: Some(l.from),
                     href: format!("/lorebooks/{id}"),
-                    book: Some(id),
+                    book: Switchable::Book(id),
                     own: None,
                 }),
                 LockedBook::Card { character, name, entries } => Some(Row {
@@ -817,7 +828,7 @@ pub fn LorebookPicker(
                     entries,
                     from: Some(l.from),
                     href: format!("/characters/{character}/lorebook"),
-                    book: None,
+                    book: Switchable::Card(character),
                     own: None,
                 }),
             })
@@ -831,35 +842,41 @@ pub fn LorebookPicker(
                     entries: b.entries,
                     from: None,
                     href: format!("/lorebooks/{id}"),
-                    book: Some(id),
+                    book: Switchable::Book(id),
                     own: Some(id),
                 });
             }
         }
         rows
     };
-    // Whether a book (`None`: the card's) is used, and using it or not.
-    let is_on = move |book: Option<Uuid>| {
+    // Whether a book is used, and using it or not.
+    let is_on = move |book: Switchable| {
         switch.is_none_or(|s| {
-            s.off.with(|(card, ids)| match book {
-                None => !card,
-                Some(id) => !ids.contains(&id),
+            s.off.with(|(cards, ids)| match book {
+                Switchable::Card(id) => !cards.contains(&id),
+                Switchable::Book(id) => !ids.contains(&id),
             })
         })
     };
-    let set_on = move |book: Option<Uuid>, on: bool| {
+    let set_on = move |book: Switchable, on: bool| {
         let Some(s) = switch else { return };
-        let (mut card, mut ids) = s.off.get_untracked();
+        let (mut cards, mut ids) = s.off.get_untracked();
         match book {
-            None => card = !on,
-            Some(id) => {
+            Switchable::Card(id) => {
+                if on {
+                    cards.remove(&id);
+                } else {
+                    cards.insert(id);
+                }
+            }
+            Switchable::Book(id) => {
                 ids.retain(|x| *x != id);
                 if !on {
                     ids.push(id);
                 }
             }
         }
-        s.set.run((card, ids));
+        s.set.run((cards, ids));
     };
     let recent = recent();
     let options = Signal::derive(move || {
@@ -882,8 +899,8 @@ pub fn LorebookPicker(
             ids.push(id);
             on_change(ids);
             // Added to be used.
-            if !is_on(Some(id)) {
-                set_on(Some(id), true);
+            if !is_on(Switchable::Book(id)) {
+                set_on(Switchable::Book(id), true);
             }
         }
         adding.set(false);
@@ -894,8 +911,8 @@ pub fn LorebookPicker(
         on_change(ids);
         // Nothing to leave out once it's gone (unless it's used from
         // elsewhere too, where it stays as it was).
-        if !source(id) && !is_on(Some(id)) {
-            set_on(Some(id), true);
+        if !source(id) && !is_on(Switchable::Book(id)) {
+            set_on(Switchable::Book(id), true);
         }
     };
     // The chosen books in their new order; the rest (not listed) after.

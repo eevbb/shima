@@ -460,13 +460,8 @@ fn CharacterDetailView(
     let updated = move || current.with(|d| d.summary.updated_at);
     // Its chats, the latest first.
     let chats = Memo::new(move |_| {
-        let mut list: Vec<_> = chats
-            .get()
-            .and_then(Result::ok)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|c| c.character_id == Some(id))
-            .collect();
+        let mut list: Vec<_> =
+            chats.get().and_then(Result::ok).unwrap_or_default().into_iter().filter(|c| c.has(id)).collect();
         list.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
         list
     });

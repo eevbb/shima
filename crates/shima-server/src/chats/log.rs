@@ -97,18 +97,7 @@ mod tests {
     async fn create_append_read_and_tolerate_a_torn_tail() {
         let dir = std::env::temp_dir().join(format!("shima-test-{}", Uuid::new_v4()));
         let path = dir.join("chat.jsonl");
-        let header = ChatHeader {
-            id: Uuid::new_v4(),
-            owner: Uuid::new_v4(),
-            character_id: None,
-            title: "a".into(),
-            created_at: 1,
-            branched_from: None,
-            lorebooks: Vec::new(),
-            persona_id: None,
-            card_lorebook_off: false,
-            lorebooks_off: Vec::new(),
-        };
+        let header = ChatHeader::new(Uuid::new_v4(), Uuid::new_v4(), Vec::new(), "a".into(), 1);
         let ev = |seq, title: &str| ChatEvent {
             seq,
             at: seq,

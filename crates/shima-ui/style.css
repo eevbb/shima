@@ -445,6 +445,13 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--muted); font-weight: 600; font-size: calc(var(--avatar) * 0.4);
 }
+/* A chat's characters, overlapping, the lead on top. */
+.avatars { display: inline-flex; flex-shrink: 0; isolation: isolate; }
+.avatars > .avatar { position: relative; }
+.avatars > .avatar + .avatar { margin-left: calc(var(--avatar) * -0.6); }
+.avatars > .avatar:nth-child(1) { z-index: 3; }
+.avatars > .avatar:nth-child(2) { z-index: 2; }
+.avatars > .avatar:nth-child(3) { z-index: 1; }
 
 /* Saving as you go (autosave.rs): Revert changes, Checkpoint, and the
    status, wide enough for "Saving…" so the buttons stay put. */

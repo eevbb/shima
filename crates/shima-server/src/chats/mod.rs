@@ -19,7 +19,8 @@ use anyhow::Context;
 use shima_core::macros::{RenderMode, render};
 use shima_protocol::UserInfo;
 use shima_protocol::chat::{
-    Author, CharacterId, Chat, ChatEvent, ChatHeader, ChatId, ChatOp, ChatSummary, Message, MessageId, Swipe,
+    Author, CastMember, CharacterId, Chat, ChatEvent, ChatHeader, ChatId, ChatOp, ChatSummary, Message,
+    MessageId, Swipe, join_names,
 };
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -54,7 +55,7 @@ impl ChatHub {
             let path = item.path();
             let summary = log::read_summary(&path.join("summary.json")).or_else(|_| {
                 // Missing or stale summary: rebuild it from the log.
-                log::read(&path.join("chat.jsonl")).map(|(chat, _)| ChatSummary::of(&chat, ""))
+                log::read(&path.join("chat.jsonl")).map(|(chat, _)| ChatSummary::of(&chat, |_| None))
             });
             match summary {
                 Ok(summary) if summary.id == id => {
@@ -145,8 +146,8 @@ impl ChatHub {
         self.actors.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
     }
 
-    /// Rename a character's messages in `user`'s chats with it. Answers how
-    /// many chats changed.
+    /// Rename a character's messages in `user`'s chats with it in the cast.
+    /// Answers how many chats changed.
     pub async fn rename_character(
         &self,
         state: &AppState,
@@ -154,12 +155,8 @@ impl ChatHub {
         character_id: CharacterId,
         name: &str,
     ) -> Result<usize, ChatError> {
-        let ids: Vec<ChatId> = self
-            .list(user)
-            .into_iter()
-            .filter(|s| s.character_id == Some(character_id))
-            .map(|s| s.id)
-            .collect();
+        let ids: Vec<ChatId> =
+            self.list(user).into_iter().filter(|s| s.has(character_id)).map(|s| s.id).collect();
         let mut waiting = Vec::with_capacity(ids.len());
         for id in ids {
             let (reply, rx) = oneshot::channel();
@@ -196,7 +193,7 @@ impl ChatHub {
         &self,
         header: ChatHeader,
         ops: Vec<ChatOp>,
-        character_name: &str,
+        names: &HashMap<CharacterId, String>,
     ) -> anyhow::Result<ChatSummary> {
         let mut chat = Chat::new(header.clone());
         let mut events = Vec::new();
@@ -206,58 +203,67 @@ impl ChatHub {
             events.push(event);
         }
         log::create(&self.log_path(header.id), &header, &events).await?;
-        let summary = ChatSummary::of(&chat, character_name);
+        let summary = ChatSummary::of(&chat, |id| names.get(&id).cloned());
         log::write_summary(&self.summary_path(header.id), &summary).await?;
         self.index.write().unwrap_or_else(PoisonError::into_inner).insert(header.id, summary.clone());
         Ok(summary)
     }
 
-    /// Start a new chat with a character. Its greetings become the swipes of
-    /// the first message.
+    /// Start a new chat with these characters, the first leading. The lead's
+    /// greetings become the swipes of the first message (with its greetings
+    /// for groups, in a group).
     pub async fn create(
         &self,
         state: &AppState,
         user: &UserInfo,
-        character_id: CharacterId,
+        mut characters: Vec<CharacterId>,
         title: Option<String>,
     ) -> Result<ChatSummary, ChatError> {
-        let card = state.characters.card(character_id).await.ok_or_else(|| {
+        let mut seen = std::collections::HashSet::new();
+        characters.retain(|id| seen.insert(*id));
+        let Some(&lead) = characters.first() else {
+            return Err(ChatError::Invalid("a chat needs a character".into()));
+        };
+        let mut names = HashMap::new();
+        for &id in &characters {
+            let name = state.characters.name(id).await.ok_or_else(|| {
+                ChatError::Invalid("that character doesn't exist (it may have been deleted)".into())
+            })?;
+            names.insert(id, name);
+        }
+        let card = state.characters.card(lead).await.ok_or_else(|| {
             ChatError::Invalid("that character doesn't exist (it may have been deleted)".into())
         })?;
         let settings = state.settings.get(user.id).await;
-        let persona = state.characters.defaults(character_id).await.persona_id;
+        let persona = state.characters.defaults(lead).await.persona_id;
         let playing = actor::playing(user, &settings, persona);
         let now = now_ms();
         let mut env = shima_core::prompt::macro_env(&card, &playing.name, &playing.description, now);
+        let group = characters.len() > 1;
         let greetings: Vec<Swipe> = std::iter::once(&card.data.first_mes)
             .chain(&card.data.alternate_greetings)
+            .chain(card.data.group_only_greetings.iter().filter(|_| group))
             .filter(|g| !g.trim().is_empty())
             .map(|g| Swipe::new(render(g, &mut env, RenderMode::Prompt).trim(), now))
             .collect();
         let mut ops = Vec::new();
         if !greetings.is_empty() {
-            let author = Author::Character { character_id: Some(character_id), name: card.data.name.clone() };
+            let author = Author::Character { character_id: Some(lead), name: card.data.name.clone() };
             let mut message = Message::new(Uuid::new_v4(), author, greetings[0].clone());
             message.swipes = greetings;
             ops.push(ChatOp::MessageAdded { message });
         }
         let title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
-        let header = ChatHeader {
-            id: Uuid::new_v4(),
-            owner: user.id,
-            character_id: Some(character_id),
-            // The UI sends "Chat with <name> - <its local time>"; the server has no
-            // time zone to write one in.
-            title: title.unwrap_or_else(|| format!("Chat with {}", card.data.name)),
-            created_at: now,
-            branched_from: None,
-            lorebooks: Vec::new(),
-            // The character's persona for new chats.
-            persona_id: persona,
-            card_lorebook_off: false,
-            lorebooks_off: Vec::new(),
-        };
-        Ok(self.insert(header, ops, &card.data.name).await?)
+        // The UI sends "Chat with <names> - <its local time>"; the server has no
+        // time zone to write one in.
+        let title = title.unwrap_or_else(|| {
+            format!("Chat with {}", join_names(characters.iter().map(|id| names[id].as_str())))
+        });
+        let cast = characters.into_iter().map(CastMember::new).collect();
+        let mut header = ChatHeader::new(Uuid::new_v4(), user.id, cast, title, now);
+        // The lead's persona for new chats.
+        header.persona_id = persona;
+        Ok(self.insert(header, ops, &names).await?)
     }
 
     /// A new chat from a SillyTavern chat file, with `character_id` or the
@@ -332,19 +338,9 @@ impl ChatHub {
             })
             .collect();
         let title = sillytavern::name_from_file(file_name).unwrap_or_else(|| format!("{name} (imported)"));
-        let header = ChatHeader {
-            id: Uuid::new_v4(),
-            owner: user.id,
-            character_id: Some(character_id),
-            title,
-            created_at: st.created_at.unwrap_or(now),
-            branched_from: None,
-            lorebooks: Vec::new(),
-            persona_id: None,
-            card_lorebook_off: false,
-            lorebooks_off: Vec::new(),
-        };
-        Ok(self.insert(header, ops, &name).await?)
+        let cast = vec![CastMember::new(character_id)];
+        let header = ChatHeader::new(Uuid::new_v4(), user.id, cast, title, st.created_at.unwrap_or(now));
+        Ok(self.insert(header, ops, &HashMap::from([(character_id, name)])).await?)
     }
 
     /// A new chat with a copy of the messages up to and including `message_id`.
@@ -363,18 +359,13 @@ impl ChatHub {
         let ops = chat.messages[..=end].iter().map(|m| ChatOp::MessageAdded { message: m.clone() }).collect();
         let header = ChatHeader {
             id: Uuid::new_v4(),
-            owner: user.id,
-            character_id: chat.header.character_id,
             title: format!("{} (branch)", chat.header.title),
             created_at: now_ms(),
             branched_from: Some(id),
-            lorebooks: chat.header.lorebooks.clone(),
-            persona_id: chat.header.persona_id,
-            card_lorebook_off: chat.header.card_lorebook_off,
-            lorebooks_off: chat.header.lorebooks_off.clone(),
+            ..chat.header
         };
-        let name = self.summary(id).map(|s| s.character_name).unwrap_or_default();
-        Ok(self.insert(header, ops, &name).await?)
+        let names = self.summary(id).map(|s| s.cast.into_iter().map(|c| (c.character_id, c.name)).collect());
+        Ok(self.insert(header, ops, &names.unwrap_or_default()).await?)
     }
 
     pub async fn delete(&self, user: &UserInfo, id: ChatId) -> Result<(), ChatError> {

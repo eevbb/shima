@@ -7,7 +7,7 @@ use leptos_router::NavigateOptions;
 use leptos_router::hooks::{use_location, use_navigate, use_params_map};
 use shima_core::rewrite::{Purpose, Rules};
 use shima_protocol::UserInfo;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use shima_protocol::characters::CharacterDetail;
 use shima_protocol::chat::{
@@ -58,7 +58,10 @@ pub fn ChatPage() -> impl IntoView {
 struct Ctx {
     socket: Socket,
     view: ChatView,
+    /// The lead character's picture.
     avatar: Signal<Option<String>>,
+    /// The pictures of the characters in the cast, by id.
+    pictures: Memo<HashMap<Uuid, Option<String>>>,
     /// For the user's personas.
     settings: Memo<Option<UserSettings>>,
     character: Memo<Option<CharacterDetail>>,
@@ -143,6 +146,15 @@ impl Ctx {
         Memo::new(move |_| {
             chat.with(|c| c.as_ref().and_then(|c| Some(c.messages.len() - 1 - c.index_of(id)?))).unwrap_or(0)
         })
+    }
+
+    /// The picture of a message's character: the lead's for a message that
+    /// doesn't say which.
+    fn picture(self, character: Option<Uuid>) -> Option<String> {
+        match character {
+            Some(id) => self.pictures.with(|p| p.get(&id).cloned().flatten()),
+            None => self.avatar.get(),
+        }
     }
 
     fn character_name(self) -> String {
@@ -343,7 +355,24 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let view = socket.watch(id);
     on_cleanup(move || socket.unwatch(id));
-    let character_id = Memo::new(move |_| view.chat.with(|c| c.as_ref().and_then(|c| c.header.character_id)));
+    // The lead character.
+    let character_id = Memo::new(move |_| view.chat.with(|c| c.as_ref().and_then(|c| c.header.lead())));
+    let cast = Memo::new(move |_| {
+        view.chat
+            .with(|c| c.as_ref().map(|c| c.header.cast.iter().map(|m| m.character_id).collect::<Vec<_>>()))
+            .unwrap_or_default()
+    });
+    let characters = LocalResource::new(move || {
+        socket.version(Resource::Characters);
+        api::list_characters()
+    });
+    // A memo, so refreshing the characters doesn't re-create every avatar image.
+    let pictures = Memo::new(move |_| {
+        let list = characters.get().and_then(Result::ok).unwrap_or_default();
+        cast.with(|cast| {
+            list.iter().filter(|c| cast.contains(&c.id)).map(|c| (c.id, character_avatar(c))).collect()
+        })
+    });
     let character = LocalResource::new(move || {
         socket.version(Resource::Characters);
         let id = character_id.get();
@@ -387,6 +416,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         socket,
         view,
         avatar,
+        pictures,
         settings,
         character,
         error,
@@ -446,11 +476,11 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         });
         books
     });
-    // What's left out from elsewhere: (the card's, others).
+    // What's left out from elsewhere: (the characters' card books, others).
     let lore_off = Signal::derive(move || {
         view.chat.with(|c| {
             c.as_ref()
-                .map(|c| (c.header.card_lorebook_off, c.header.lorebooks_off.clone()))
+                .map(|c| (c.header.cards_lorebook_off.clone(), c.header.lorebooks_off.clone()))
                 .unwrap_or_default()
         })
     });
@@ -631,7 +661,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                         view! { <MessageRow message is_last ctx /> }
                     }
                 />
-                {move || streaming_id.get().map(|_| view! { <StreamingMessage view avatar ctx /> })}
+                {move || streaming_id.get().map(|_| view! { <StreamingMessage view ctx /> })}
                 <div class="chat-spacer" node_ref=scroll.spacer></div>
                 </div>
             </div>
@@ -935,7 +965,7 @@ struct ChatTools {
     ctx: Ctx,
     chat_lorebooks: Signal<Vec<Uuid>>,
     other_lorebooks: Signal<Vec<Locked>>,
-    lore_off: Signal<(bool, Vec<Uuid>)>,
+    lore_off: Signal<(BTreeSet<Uuid>, Vec<Uuid>)>,
     refresh: Signal<u64>,
 }
 
@@ -981,7 +1011,7 @@ pub fn DetailsPanel() -> impl IntoView {
                 on_change=move |ids| t.ctx.run(ChatCommand::SetLorebooks { ids })
                 switch=LoreSwitch {
                     off: t.lore_off,
-                    set: Callback::new(move |(card, ids)| t.ctx.run(ChatCommand::SetLoreOff { card, ids })),
+                    set: Callback::new(move |(cards, ids)| t.ctx.run(ChatCommand::SetLoreOff { cards, ids })),
                 }
             />
             </section>
@@ -1053,10 +1083,14 @@ fn Reasoning(
 }
 
 #[component]
-fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) -> impl IntoView {
+fn StreamingMessage(view: ChatView, ctx: Ctx) -> impl IntoView {
     let name = view
         .generation
         .with_untracked(|g| g.as_ref().map(|g| g.author.name().to_owned()).unwrap_or_default());
+    let character_id = view.generation.with_untracked(|g| match g.as_ref().map(|g| &g.author) {
+        Some(Author::Character { character_id, .. }) => *character_id,
+        _ => None,
+    });
     let text =
         Memo::new(move |_| view.generation.with(|g| g.as_ref().map(|g| g.text.clone()).unwrap_or_default()));
     let reasoning = Memo::new(move |_| {
@@ -1075,7 +1109,7 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) ->
             <div class="msg-side">
             {
                 let name = name.clone();
-                move || view! { <Avatar name=name.clone() url=avatar.get() /> }
+                move || view! { <Avatar name=name.clone() url=ctx.picture(character_id) /> }
             }
             {move || ctx.details_beside.get().then(stats)}
             </div>
@@ -1114,6 +1148,10 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let is_character = message.author.is_character();
     let persona_id = match &message.author {
         Author::User { persona_id, .. } => *persona_id,
+        _ => None,
+    };
+    let character_id = match &message.author {
+        Author::Character { character_id, .. } => *character_id,
         _ => None,
     };
     let name = message.author.name().to_owned();
@@ -1483,7 +1521,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                 let name = name.clone();
                 move || {
                     let url = if is_character {
-                        ctx.avatar.get()
+                        ctx.picture(character_id)
                     } else {
                         ctx.settings.with(|s| {
                             let p = s.as_ref()?.personas.iter().find(|p| Some(p.id) == persona_id)?;
@@ -1818,7 +1856,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                 <span class="grow"></span>
                 <ReplyWith
                     next=ctx.next
-                    character_id=Signal::derive(move || view.chat.with(|c| c.as_ref().and_then(|c| c.header.character_id)))
+                    character_id=Signal::derive(move || view.chat.with(|c| c.as_ref().and_then(|c| c.header.lead())))
                     error=ctx.error
                 >
                     <ContextRing prompt=next_prompt(view) />

@@ -215,7 +215,7 @@ def seed(api):
     })
     api.call("PUT", "/api/personas/00000000-0000-0000-0000-0000000000b1/avatar",
              raw=png(64, 64, (60, 120, 200)), ctype="image/png")
-    chat = api.call("POST", "/api/chats", {"character_id": aid})
+    chat = api.call("POST", "/api/chats", {"characters": [aid]})
     return {"aki": aid, "chat": chat["id"], "preset": preset["id"], "world": world, "willowmere": willow["id"]}
 
 
@@ -622,13 +622,13 @@ def check_preset_editor(s, ids):
     # as in the chats list.
     # Other checks make chats as this runs, so pick one with a picture.
     chats = s.context.request.get("/api/chats").json()
-    with_pic = [c for c in chats if c.get("character_avatar")]
+    with_pic = [c for c in chats if c["cast"][0].get("avatar")]
     page.locator("button[aria-label='Preview with']").click()
     page.locator(".search-pop li[role=option]", has_text=with_pic[0]["title"]).first.click()
     lead = page.locator("button[aria-label='Preview with'] .lead img")
     f.check(w, appears(lead) and "/api/characters/" in (lead.get_attribute("src") or ""),
             "the preview's chat shows its character's picture")
-    f.check(w, (lead.get_attribute("src") or "").endswith(f"v={with_pic[0]['character_avatar']}"),
+    f.check(w, (lead.get_attribute("src") or "").endswith(f"v={with_pic[0]['cast'][0]['avatar']}"),
             "chats carry their character's picture, so every list shows the same one")
     names = block_names(page)
     f.check(w, names[:2] == ["Main prompt", "Style guide"], f"blocks listed ({names[:3]})")
@@ -1832,7 +1832,7 @@ def check_character_browsing(s, ids):
     s.shot("characters-open", whole=False)
 
     # Open its latest chat, come back: the search and the character are kept.
-    latest = max((c for c in api.get("/api/chats").json() if c.get("character_id") == ids["aki"]), key=lambda c: c["updated_at"])
+    latest = max((c for c in api.get("/api/chats").json() if ids["aki"] in [m["character_id"] for m in c["cast"]]), key=lambda c: c["updated_at"])
     f.check(w, hub.locator(".list-item").first.inner_text().startswith(latest["title"]), "its chats come first, the latest at the top")
     f.check(w, hub.locator(".character-head a", has_text="Resume").count() == 0, "no Resume button")
     hub.locator(".list-item").first.click()
@@ -1982,7 +1982,7 @@ def check_regexes(s, ids):
     api = s.context.request
     # A character of its own, so nothing else sees its regex.
     rex = api.post("/api/characters", data={"name": "Rex", "first_mes": "*waves* Hello."}).json()["summary"]["id"]
-    chat = api.post("/api/chats", data={"character_id": rex}).json()["id"]
+    chat = api.post("/api/chats", data={"characters": [rex]}).json()["id"]
 
     s.goto("/regexes")
     f.check(w, "SillyTavern" not in page.locator(".page").inner_text(), "the list doesn't advertise SillyTavern's format")
@@ -2266,7 +2266,7 @@ def check_model_cache(s, ids):
     api.post(f"/api/connections/{conn['id']}/models")
     start = mock_model_lists()
     # In a chat: opening the model list again, and after picking, asks nobody.
-    chat = api.post("/api/chats", data={"character_id": ids["aki"]}).json()
+    chat = api.post("/api/chats", data={"characters": [ids["aki"]]}).json()
     # The list is asked for as the chat opens, not when it's first opened.
     with page.expect_response(lambda r: r.url.endswith(f"/api/connections/{conn['id']}/models"), timeout=8000):
         s.goto(f"/chat/{chat['id']}")
@@ -2323,7 +2323,7 @@ def check_reply_with(s, ids):
     print(f"- {s.name} switching connection, model and preset in a chat")
     page, f, w = s.page, s.failures, s.where("reply with")
     api = s.context.request
-    chat = api.post("/api/chats", data={"character_id": ids["aki"]}).json()
+    chat = api.post("/api/chats", data={"characters": [ids["aki"]]}).json()
     s.goto(f"/chat/{chat['id']}")
     bar = page.locator(".reply-with")
     chip = lambda label: bar.locator(f"button.choose-button[aria-label={label}]")
@@ -2537,7 +2537,7 @@ def check_library(s, ids):
     f.check(w, page.locator(".tile .clamp3, .tile .muted").count() == 0 and page.get_by_text("Import Character Card").count() == 0,
             "tiles show no preview text, and there is no import blurb")
     shapes_ok("the characters page")
-    chat = api.post("/api/chats", data={"character_id": brannoch}).json()
+    chat = api.post("/api/chats", data={"characters": [brannoch]}).json()
     page.wait_for_function("document.querySelector('.grid .tile')?.title.startsWith('Brannoch')", timeout=5000)
     f.check(w, names()[0].startswith("Brannoch"), f"a new chat moves its character to the front ({names()[:2]})")
     s.shot("characters-by-activity", whole=False)
@@ -2546,7 +2546,7 @@ def check_library(s, ids):
     s.goto(f"/?character={ids['aki']}")
     page.wait_for_selector(".list-item")
     rows = page.locator("ul.list.card .list-item")
-    akis = [c for c in api.get("/api/chats").json() if c.get("character_id") == ids["aki"]]
+    akis = [c for c in api.get("/api/chats").json() if ids["aki"] in [m["character_id"] for m in c["cast"]]]
     f.check(w, rows.count() == len(akis) and page.locator("ul.list.card .list-item", has_text="Brannoch").count() == 0,
             f"the filter shows only that character's chats ({rows.count()} of {len(akis)})")
     f.check(w, "Aki" in page.locator("button.choose-button[aria-label='Show chats with']").inner_text(), "the filter names the character")
@@ -2633,7 +2633,7 @@ def check_character_page(s, ids):
     page.wait_for_timeout(400)
     detail = s.context.request.get(f"/api/characters/{ids['aki']}").json()
     f.check(w, detail.get("persona_id") == "00000000-0000-0000-0000-0000000000b2", "a persona can be set for the character")
-    chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()
+    chat = s.context.request.post("/api/chats", data={"characters": [ids["aki"]]}).json()
     prompt = json.dumps(s.context.request.post(f"/api/chats/{chat['id']}/prompt", data={}).json())
     f.check(w, "A knight." in prompt, "new chats start as that persona")
     older = json.dumps(s.context.request.post(f"/api/chats/{ids['chat']}/prompt", data={}).json())
@@ -2870,7 +2870,7 @@ def pages(ids):
 def check_stop(s, ids):
     print(f"- {s.name} stopping a reply")
     page, f, w = s.page, s.failures, s.where("stop")
-    chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()["id"]
+    chat = s.context.request.post("/api/chats", data={"characters": [ids["aki"]]}).json()["id"]
     s.goto(f"/chat/{chat}")
     page.wait_for_selector("article.msg")
     page.locator(".composer textarea").fill("Which road?")
@@ -2891,7 +2891,7 @@ def check_stop(s, ids):
 def check_chat_info(s, ids):
     print(f"- {s.name} chat info")
     page, f, w = s.page, s.failures, s.where("chat info")
-    chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()["id"]
+    chat = s.context.request.post("/api/chats", data={"characters": [ids["aki"]]}).json()["id"]
     s.goto(f"/chat/{chat}")
     first = page.locator("article.msg").first
     f.check(w, appears(first.locator(".msg-stats span", has_text="#0")), "messages are numbered from 0")
@@ -3341,7 +3341,7 @@ def check_layouts(s, ids):
                     f"{name}: the details {'under the avatar' if beside else 'under the message'} ({where})")
             if not beside:
                 # Yours and theirs, in a theme that blurs behind them too.
-                chat = api.post("/api/chats", data={"character_id": ids["aki"]}).json()
+                chat = api.post("/api/chats", data={"characters": [ids["aki"]]}).json()
                 go(page, f"/chat/{chat['id']}")
                 page.locator(".composer textarea").fill("Just testing.")
                 send_menu(page, "Post")
@@ -3439,7 +3439,7 @@ def check_message_settings(s, ids):
 def check_reasoning(s, ids):
     print(f"- {s.name} reasoning")
     page, f, w = s.page, s.failures, s.where("reasoning")
-    chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()["id"]
+    chat = s.context.request.post("/api/chats", data={"characters": [ids["aki"]]}).json()["id"]
     s.goto(f"/chat/{chat}")
     page.locator(".composer textarea").fill("Which road? think it over")
     page.locator(".composer button[type=submit]").click()
@@ -3528,7 +3528,7 @@ def check_logs(s, ids):
     print(f"- {s.name} logs")
     page, f, w = s.page, s.failures, s.where("logs")
     api = s.context.request
-    chat = api.post("/api/chats", data={"character_id": ids["aki"]}).json()["id"]
+    chat = api.post("/api/chats", data={"characters": [ids["aki"]]}).json()["id"]
     wide = page.viewport_size["width"] > PHONE_BAR
     # Beside the chat, to watch a reply's request as it's answered.
     s.goto(f"/chat/{chat}/logs" if wide else f"/chat/{chat}")
@@ -3601,7 +3601,7 @@ def check_clock_skew(s, ids):
     page, f, w = s.page, s.failures, s.where("clock skew")
     # This browser's clock is 40 seconds ahead of the server's.
     page.add_init_script("(() => { const real = Date.now; Date.now = () => real() + 40000; })()")
-    chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()["id"]
+    chat = s.context.request.post("/api/chats", data={"characters": [ids["aki"]]}).json()["id"]
     s.goto(f"/chat/{chat}")
     page.locator(".composer textarea").fill("Which road?")
     page.locator(".composer button[type=submit]").click()
@@ -3626,7 +3626,7 @@ def wait_count(page, text, timeout=20_000):
 def new_reply(s, ids):
     """A new chat with Aki, with a reply to swipe."""
     page = s.page
-    chat = s.context.request.post("/api/chats", data={"character_id": ids["aki"]}).json()["id"]
+    chat = s.context.request.post("/api/chats", data={"characters": [ids["aki"]]}).json()["id"]
     s.goto(f"/chat/{chat}")
     page.locator(".composer textarea").fill("Which road?")
     page.locator(".composer button[type=submit]").click()

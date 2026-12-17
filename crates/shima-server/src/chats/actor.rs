@@ -412,12 +412,19 @@ impl Actor {
     }
 
     async fn save_summary(&self) {
-        let name = match self.chat.header.character_id {
-            Some(id) => self.state.characters.name(id).await,
-            None => None,
-        };
-        let name = name.or_else(|| self.state.chats.summary(self.id()).map(|s| s.character_name));
-        let summary = ChatSummary::of(&self.chat, &name.unwrap_or_default());
+        // A deleted character keeps the name it had.
+        let mut names: HashMap<CharacterId, String> = self
+            .state
+            .chats
+            .summary(self.id())
+            .map(|s| s.cast.into_iter().map(|c| (c.character_id, c.name)).collect())
+            .unwrap_or_default();
+        for m in &self.chat.header.cast {
+            if let Some(name) = self.state.characters.name(m.character_id).await {
+                names.insert(m.character_id, name);
+            }
+        }
+        let summary = ChatSummary::of(&self.chat, |id| names.get(&id).cloned());
         if let Err(e) = log::write_summary(&self.state.chats.summary_path(self.id()), &summary).await {
             tracing::warn!("saving chat summary: {e:#}");
         }
@@ -564,14 +571,15 @@ impl Actor {
                 self.state.used(user.id, added).await;
                 Ok(())
             }
-            ChatCommand::SetLoreOff { card, mut ids } => {
+            ChatCommand::SetLoreOff { mut cards, mut ids } => {
                 ids.sort_unstable();
                 ids.dedup();
                 let h = &self.chat.header;
-                if card == h.card_lorebook_off && ids == h.lorebooks_off {
+                cards.retain(|id| h.in_cast(*id));
+                if cards == h.cards_lorebook_off && ids == h.lorebooks_off {
                     return Ok(());
                 }
-                self.commit(vec![ChatOp::LoreOffSet { card, ids }], by).await
+                self.commit(vec![ChatOp::LorebooksOffSet { cards, ids }], by).await
             }
             ChatCommand::SetPersona { id } => {
                 let settings = self.state.settings.get(user.id).await;
@@ -649,7 +657,7 @@ impl Actor {
 
     /// The chat's character, as the author of a message.
     async fn character_author(&self) -> Result<Author, String> {
-        let id = self.chat.header.character_id.ok_or("This chat has no character.")?;
+        let id = self.chat.header.lead().ok_or("This chat has no character.")?;
         let name = self.state.characters.name(id).await.ok_or("This chat's character was deleted.")?;
         Ok(Author::Character { character_id: Some(id), name })
     }
@@ -657,7 +665,7 @@ impl Actor {
     async fn prompt_context(&self, user: &UserInfo, preset: Option<Preset>) -> Result<PromptContext, String> {
         let state = &self.state;
         let settings = state.settings.get(user.id).await;
-        let character_id = self.chat.header.character_id.ok_or("This chat has no character.")?;
+        let character_id = self.chat.header.lead().ok_or("This chat has no character.")?;
         let card = state
             .characters
             .card(character_id)
@@ -670,10 +678,12 @@ impl Actor {
 
         // Ties in the lorebook budget go to the earlier book.
         let header = &self.chat.header;
-        let embedded =
-            card.data.character_book.as_ref().filter(|_| !header.card_lorebook_off).map(|book| {
-                (card_lorebook_name(&card.data.name, book.name.as_deref()), Arc::new(book.clone()))
-            });
+        let embedded = card
+            .data
+            .character_book
+            .as_ref()
+            .filter(|_| !header.cards_lorebook_off.contains(&character_id))
+            .map(|book| (card_lorebook_name(&card.data.name, book.name.as_deref()), Arc::new(book.clone())));
         let linked = state.characters.linked_lorebooks(character_id).await;
         let chat_books = &self.chat.header.lorebooks;
         let mut books = Vec::new();
@@ -701,7 +711,7 @@ impl Actor {
     }
 
     async fn regex_scripts(&self, settings: &UserSettings, preset: &Preset) -> Vec<RegexScript> {
-        regex_scripts(&self.state, settings, preset, self.chat.header.character_id).await
+        regex_scripts(&self.state, settings, preset, self.chat.header.lead()).await
     }
 
     /// `text` as the regex scripts that rewrite messages leave it, for a
@@ -716,7 +726,7 @@ impl Actor {
     ) -> String {
         let state = &self.state;
         let settings = state.settings.get(user.id).await;
-        let character_id = self.chat.header.character_id;
+        let character_id = self.chat.header.lead();
         let preset = super::choice::preset(state, &settings, character_id).await.0;
         let scripts = self.regex_scripts(&settings, &preset).await;
         if !scripts.iter().any(|s| purpose.wants(s.mode)) {
@@ -854,7 +864,7 @@ impl Actor {
             kind,
             target: target.map(|m| m.id),
             author: Author::Character {
-                character_id: self.chat.header.character_id,
+                character_id: self.chat.header.lead(),
                 name: p.prompt.card.data.name.clone(),
             },
             started_at: now_ms(),

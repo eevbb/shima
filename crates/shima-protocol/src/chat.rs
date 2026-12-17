@@ -5,6 +5,8 @@
 //! events with [`Chat::apply`], so all views of a chat stay identical: the
 //! server assigns sequence numbers, clients apply what they receive in order.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -172,12 +174,44 @@ impl Message {
     }
 }
 
-/// The fixed part of a chat, written once when it's created.
+/// One of a chat's characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CastMember {
+    pub character_id: CharacterId,
+    /// Replies only when asked to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+    /// The chance, in percent, that it replies to a message.
+    #[serde(default = "full_chance", skip_serializing_if = "is_full_chance")]
+    pub chance: u8,
+}
+
+fn full_chance() -> u8 {
+    100
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_full_chance(chance: &u8) -> bool {
+    *chance == 100
+}
+
+impl CastMember {
+    pub fn new(character_id: CharacterId) -> Self {
+        Self { character_id, muted: false, chance: full_chance() }
+    }
+}
+
+/// The fixed part of a chat, written when it's created and changed only by
+/// its events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "HeaderWire")]
 pub struct ChatHeader {
     pub id: ChatId,
     pub owner: UserId,
-    pub character_id: Option<CharacterId>,
+    /// The chat's characters, in the order they reply. The first one leads:
+    /// its greetings start the chat and its choices are the chat's defaults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cast: Vec<CastMember>,
     pub title: String,
     pub created_at: u64,
     /// The chat this one was branched from, if any.
@@ -189,13 +223,92 @@ pub struct ChatHeader {
     /// The persona the owner plays as here; `None` = their default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persona_id: Option<Uuid>,
-    /// The character's card lorebook is left out of this chat.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub card_lorebook_off: bool,
-    /// Lorebooks from elsewhere (yours, the character's) left out of this
+    /// The characters whose card lorebook is left out of this chat.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub cards_lorebook_off: BTreeSet<CharacterId>,
+    /// Lorebooks from elsewhere (yours, the characters') left out of this
     /// chat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lorebooks_off: Vec<Uuid>,
+}
+
+impl ChatHeader {
+    /// A header with nothing set but these.
+    pub fn new(id: ChatId, owner: UserId, cast: Vec<CastMember>, title: String, created_at: u64) -> Self {
+        Self {
+            id,
+            owner,
+            cast,
+            title,
+            created_at,
+            branched_from: None,
+            lorebooks: Vec::new(),
+            persona_id: None,
+            cards_lorebook_off: BTreeSet::new(),
+            lorebooks_off: Vec::new(),
+        }
+    }
+
+    /// The character that leads the chat.
+    pub fn lead(&self) -> Option<CharacterId> {
+        self.cast.first().map(|m| m.character_id)
+    }
+
+    pub fn in_cast(&self, id: CharacterId) -> bool {
+        self.cast.iter().any(|m| m.character_id == id)
+    }
+}
+
+/// A header as stored, including how it was before chats had a cast.
+#[derive(Deserialize)]
+struct HeaderWire {
+    id: ChatId,
+    owner: UserId,
+    #[serde(default)]
+    cast: Vec<CastMember>,
+    /// Before casts: the chat's one character.
+    #[serde(default)]
+    character_id: Option<CharacterId>,
+    title: String,
+    created_at: u64,
+    #[serde(default)]
+    branched_from: Option<ChatId>,
+    #[serde(default)]
+    lorebooks: Vec<Uuid>,
+    #[serde(default)]
+    persona_id: Option<Uuid>,
+    #[serde(default)]
+    cards_lorebook_off: BTreeSet<CharacterId>,
+    /// Before casts: the one character's card lorebook was left out.
+    #[serde(default)]
+    card_lorebook_off: bool,
+    #[serde(default)]
+    lorebooks_off: Vec<Uuid>,
+}
+
+impl From<HeaderWire> for ChatHeader {
+    fn from(w: HeaderWire) -> Self {
+        let mut cast = w.cast;
+        if cast.is_empty() {
+            cast.extend(w.character_id.map(CastMember::new));
+        }
+        let mut cards_lorebook_off = w.cards_lorebook_off;
+        if w.card_lorebook_off {
+            cards_lorebook_off.extend(cast.first().map(|m| m.character_id));
+        }
+        Self {
+            id: w.id,
+            owner: w.owner,
+            cast,
+            title: w.title,
+            created_at: w.created_at,
+            branched_from: w.branched_from,
+            lorebooks: w.lorebooks,
+            persona_id: w.persona_id,
+            cards_lorebook_off,
+            lorebooks_off: w.lorebooks_off,
+        }
+    }
 }
 
 /// What a chat's next reply will be written with
@@ -287,9 +400,15 @@ pub enum ChatOp {
     PersonaSet {
         id: Option<Uuid>,
     },
-    /// Which lorebooks from elsewhere the chat leaves out changed.
+    /// Before casts: which lorebooks from elsewhere the chat leaves out
+    /// changed, `card` being the lead's card lorebook.
     LoreOffSet {
         card: bool,
+        ids: Vec<Uuid>,
+    },
+    /// Which lorebooks from elsewhere the chat leaves out changed.
+    LorebooksOffSet {
+        cards: BTreeSet<CharacterId>,
         ids: Vec<Uuid>,
     },
     /// A character was renamed: its messages show the new name.
@@ -489,7 +608,11 @@ impl Chat {
             ChatOp::LorebooksSet { ids } => self.header.lorebooks = ids,
             ChatOp::PersonaSet { id } => self.header.persona_id = id,
             ChatOp::LoreOffSet { card, ids } => {
-                self.header.card_lorebook_off = card;
+                self.header.cards_lorebook_off = self.header.lead().filter(|_| card).into_iter().collect();
+                self.header.lorebooks_off = ids;
+            }
+            ChatOp::LorebooksOffSet { cards, ids } => {
+                self.header.cards_lorebook_off = cards;
                 self.header.lorebooks_off = ids;
             }
             ChatOp::CharacterRenamed { character_id, name } => {
@@ -518,43 +641,85 @@ pub struct ChatSummary {
     pub id: ChatId,
     pub owner: UserId,
     pub title: String,
-    pub character_id: Option<CharacterId>,
-    pub character_name: String,
+    /// The chat's characters, lead first.
+    pub cast: Vec<CastSummary>,
     pub created_at: u64,
     pub updated_at: u64,
     pub message_count: usize,
     /// The start of the last message, for previews.
     pub preview: String,
+}
+
+/// A chat's character, as lists show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CastSummary {
+    pub character_id: CharacterId,
+    /// Filled in from the character as it is now whenever a summary is
+    /// sent; stored to show for a character that was deleted.
+    #[serde(default)]
+    pub name: String,
     /// The version of the character's picture, if it has one (see
-    /// `CharacterSummary::updated_at`). Filled in, with `character_name`,
-    /// from the character as it is now whenever a summary is sent; never
-    /// stored.
+    /// `CharacterSummary::updated_at`). Filled in like `name`; never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub character_avatar: Option<u64>,
+    pub avatar: Option<u64>,
 }
 
 impl ChatSummary {
-    pub fn of(chat: &Chat, character_name: &str) -> Self {
+    /// The summary of `chat`, its characters named by `name` (or not, when
+    /// it answers `None`).
+    pub fn of(chat: &Chat, name: impl Fn(CharacterId) -> Option<String>) -> Self {
         let preview = chat.messages.last().map(|m| m.text().chars().take(140).collect()).unwrap_or_default();
+        let cast = chat
+            .header
+            .cast
+            .iter()
+            .map(|m| CastSummary {
+                character_id: m.character_id,
+                name: name(m.character_id).unwrap_or_default(),
+                avatar: None,
+            })
+            .collect();
         Self {
             id: chat.header.id,
             owner: chat.header.owner,
             title: chat.header.title.clone(),
-            character_id: chat.header.character_id,
-            character_name: character_name.to_owned(),
+            cast,
             created_at: chat.header.created_at,
             updated_at: chat.updated_at,
             message_count: chat.messages.len(),
             preview,
-            character_avatar: None,
         }
+    }
+
+    pub fn lead(&self) -> Option<&CastSummary> {
+        self.cast.first()
+    }
+
+    pub fn has(&self, character_id: CharacterId) -> bool {
+        self.cast.iter().any(|c| c.character_id == character_id)
+    }
+
+    /// The characters' names: "Aki", "Aki and Ren", "Aki, Ren and Mio".
+    pub fn names(&self) -> String {
+        join_names(self.cast.iter().map(|c| c.name.as_str()))
+    }
+}
+
+/// Names joined for reading: "Aki", "Aki and Ren", "Aki, Ren and Mio".
+pub fn join_names<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.into_iter().collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
 
 /// `POST /api/chats`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewChat {
-    pub character_id: CharacterId,
+    /// The chat's cast, lead first.
+    pub characters: Vec<CharacterId>,
     #[serde(default)]
     pub title: Option<String>,
 }
@@ -652,10 +817,11 @@ pub enum ChatCommand {
     SetPersona {
         id: Option<Uuid>,
     },
-    /// Leave lorebooks from elsewhere out of the chat: the card's own
-    /// (`card`) and these (yours, the character's). Replaces both.
+    /// Leave lorebooks from elsewhere out of the chat: these characters'
+    /// card lorebooks and these lorebooks (yours, the characters'). Replaces
+    /// both.
     SetLoreOff {
-        card: bool,
+        cards: BTreeSet<CharacterId>,
         ids: Vec<Uuid>,
     },
 }
@@ -815,18 +981,55 @@ mod tests {
     }
 
     fn chat() -> Chat {
-        Chat::new(ChatHeader {
-            id: Uuid::from_u128(1),
-            owner: Uuid::from_u128(2),
-            character_id: None,
-            title: "t".into(),
-            created_at: 0,
-            branched_from: None,
-            lorebooks: Vec::new(),
-            persona_id: None,
-            card_lorebook_off: false,
-            lorebooks_off: Vec::new(),
+        Chat::new(ChatHeader::new(Uuid::from_u128(1), Uuid::from_u128(2), Vec::new(), "t".into(), 0))
+    }
+
+    #[test]
+    fn a_header_from_before_casts_has_a_cast_of_one() {
+        let aki = Uuid::from_u128(7);
+        let old = format!(
+            r#"{{"id":"{}","owner":"{}","character_id":"{aki}","title":"t","created_at":0,"card_lorebook_off":true}}"#,
+            Uuid::from_u128(1),
+            Uuid::from_u128(2)
+        );
+        let header: ChatHeader = serde_json::from_str(&old).unwrap();
+        assert_eq!(header.cast, vec![CastMember::new(aki)]);
+        assert_eq!(header.cards_lorebook_off, BTreeSet::from([aki]));
+        // And as part of a chat, and written back the new way.
+        let in_chat = format!(r#"{},"messages":[],"seq":0,"updated_at":0}}"#, &old[..old.len() - 1]);
+        let chat: Chat = serde_json::from_str(&in_chat).unwrap();
+        assert_eq!(chat.header, header);
+        let again: ChatHeader = serde_json::from_str(&serde_json::to_string(&header).unwrap()).unwrap();
+        assert_eq!(again, header);
+        let written = serde_json::to_value(&header).unwrap();
+        assert!(written.get("character_id").is_none() && written.get("card_lorebook_off").is_none());
+
+        // An old event about the card lorebook means the lead's.
+        let mut c = Chat::new(header);
+        c.apply(ChatEvent {
+            seq: 1,
+            at: 0,
+            by: None,
+            op: ChatOp::LoreOffSet { card: false, ids: Vec::new() },
         })
+        .unwrap();
+        assert!(c.header.cards_lorebook_off.is_empty());
+        c.apply(ChatEvent {
+            seq: 2,
+            at: 0,
+            by: None,
+            op: ChatOp::LoreOffSet { card: true, ids: Vec::new() },
+        })
+        .unwrap();
+        assert_eq!(c.header.cards_lorebook_off, BTreeSet::from([aki]));
+    }
+
+    #[test]
+    fn names_are_joined_for_reading() {
+        assert_eq!(join_names([]), "");
+        assert_eq!(join_names(["Aki"]), "Aki");
+        assert_eq!(join_names(["Aki", "Ren"]), "Aki and Ren");
+        assert_eq!(join_names(["Aki", "Ren", "Mio"]), "Aki, Ren and Mio");
     }
 
     fn ev(seq: u64, op: ChatOp) -> ChatEvent {
