@@ -3286,10 +3286,16 @@ def check_message_settings(s, ids):
         counted = page.locator("article.msg:not(:last-child) .swipes .swipe-count")
         f.check(w, counted.count() == page.locator("article.msg:not(:last-child) .swipes").count(),
                 f"earlier messages show only their swipe count ({counted.count()})")
+        counts = page.evaluate("""() => [...document.querySelectorAll('article.msg:not(:last-child)')].map(m =>
+            [m.classList.contains('char'), m.querySelector('.swipe-count')?.textContent.trim() ?? null])""")
+        f.check(w, all(n is not None for c, n in counts if c) and not any(n and n.endswith("/1") for c, n in counts if not c),
+                f"on every reply, even 1/1; on yours only with more than one ({counts})")
         gaps = page.evaluate("""() => [...document.querySelectorAll('article.msg .swipes')].map(s => {
             const body = s.closest('.body'), pad = parseFloat(getComputedStyle(body).paddingBottom);
             return Math.round(body.getBoundingClientRect().bottom - pad - s.getBoundingClientRect().bottom); })""")
-        f.check(w, gaps and all(g == 0 for g in gaps), f"swipes sit at the bottom of their message, however tall ({gaps})")
+        # Each the same: out a little past the text's edge, toward the message's.
+        f.check(w, gaps and len(set(gaps)) == 1 and gaps[0] < 0,
+                f"swipes sit at the bottom of their message, however tall ({gaps})")
         # With nothing under the avatars, bubbles have no column bubble.
         settings = api.get("/api/settings").json()
         settings["messages"]["hidden"] = ["number", "tokens", "timer"]

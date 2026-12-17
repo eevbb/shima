@@ -1292,9 +1292,10 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     // Swipes: only on the last message, which is the one replies swipe.
     let swipes = move || {
         let arrows = is_last.get() && !editing.get() && (is_character || count > 1);
-        // Elsewhere, just their count, if it's shown.
+        // Elsewhere, just their count, if it's shown: on replies even when
+        // there's one; on yours only when there are more.
         if !arrows {
-            return (count > 1 && !editing.get() && shows(Detail::SwipeCount)).then(|| {
+            return ((is_character || count > 1) && !editing.get() && shows(Detail::SwipeCount)).then(|| {
                 view! {
                     <div class="swipes">
                         <button class="swipe-count" title="All swipes" on:click=move |_| ctx.swipe_list.set(Some(id))>

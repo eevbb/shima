@@ -140,7 +140,7 @@ impl Look for Layout {
                         <div class="look-setting">
                             <span class="grow option-text">"Bubbles' height"</span>
                             <div class="segmented" role="group" aria-label="Bubbles' height">
-                                {[(BubbleHeight::Avatar, "Avatar"), (BubbleHeight::Text, "Fit text")].map(|(h, text)| view! {
+                                {[(BubbleHeight::Text, "Fit text"), (BubbleHeight::Avatar, "Avatar")].map(|(h, text)| view! {
                                     <button type="button" class="small"
                                         aria-pressed=move || (layout.with(|l| l.bubble_height) == h).to_string()
                                         on:click=move |_| edit(&|l| l.bubble_height = h)>{text}</button>

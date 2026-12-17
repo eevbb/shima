@@ -685,7 +685,12 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 .msg + .msg { margin-top: var(--message-gap); }
 /* Rows reach the chat's edges; what's in them stays where it'd be. */
 html:not(.bubbles) .messages { padding: 0; }
-html:not(.bubbles) .msg { padding-inline: calc(var(--messages-pad) + var(--sp-1)); }
+/* Its text's side keeps part of the padding (`.body`'s), so its footer can
+   reach out toward the row's edges and stay within it. */
+html:not(.bubbles) .msg { padding: 4px calc(var(--messages-pad) + var(--sp-1) - var(--sp-2)); gap: 2px; }
+html:not(.bubbles) .msg .body { padding: 6px var(--sp-2); }
+html:not(.bubbles) .msg-side { margin: 6px 0 6px var(--sp-2); }
+.user-right:not(.bubbles) .msg.user .msg-side { margin: 6px var(--sp-2) 6px 0; }
 html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + var(--sp-3)); }
 .msg .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
 .msg-content { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
@@ -697,9 +702,10 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
    under them (`.msg-foot`). */
 .hide-avatar :is(.msg-side, .composer-avatar), .layout-sketch.hide-avatar .sketch-avatar { display: none; }
 /* The bottom of a message: its stats, and across from them its swipes. */
-.msg-foot { display: flex; align-items: center; gap: var(--sp-2); margin-top: auto; }
+/* Out toward the message's edges, apart from its text. */
+.msg-foot { display: flex; align-items: center; gap: var(--sp-2); margin: auto calc(-1 * var(--sp-2)) -6px; }
 .msg-foot:not(:has(> .swipes, > .msg-stats > *)) { display: none; }
-.msg-foot .msg-stats { flex-direction: row; gap: var(--sp-2); }
+.msg-foot .msg-stats { flex-direction: row; gap: var(--sp-2); font-size: 0.68rem; }
 .msg-foot .swipes { margin-left: auto; }
 .user-right .msg.user .msg-foot { flex-direction: row-reverse; }
 .user-right .msg.user .msg-foot .swipes { margin-left: 0; margin-right: auto; }
