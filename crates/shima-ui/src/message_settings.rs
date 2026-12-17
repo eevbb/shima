@@ -20,29 +20,23 @@ pub fn action_look(action: MessageAction) -> (&'static str, Ic) {
     }
 }
 
-/// The details messages can show or hide, and a hint.
-const DETAILS: [(Detail, &str, &str); 7] = [
-    (Detail::Time, "Time", ""),
-    (Detail::Provider, "Provider API icon", ""),
-    (Detail::StopReason, "Stop reason", "Why a reply ended"),
-    (Detail::Number, "Message number", ""),
-    (Detail::Tokens, "Tokens", ""),
-    (Detail::Timer, "Writing time", ""),
-    (Detail::SwipeCount, "Swipe number on all messages", ""),
+/// The details messages can show or hide.
+const DETAILS: [(Detail, &str); 7] = [
+    (Detail::Time, "Time"),
+    (Detail::Provider, "Provider API icon"),
+    (Detail::StopReason, "Stop reason"),
+    (Detail::Number, "Message number"),
+    (Detail::Tokens, "Tokens"),
+    (Detail::Timer, "Writing time"),
+    (Detail::SwipeCount, "Swipe number on all messages"),
 ];
 
 /// A checkbox showing `detail`.
-fn detail_setting(
-    form: RwSignal<UserSettings>,
-    detail: Detail,
-    label: &'static str,
-    hint: &'static str,
-) -> impl IntoView {
+fn detail_setting(form: RwSignal<UserSettings>, detail: Detail, label: &'static str) -> impl IntoView {
     view! {
         <label class="look-setting">
             <span class="grow option-text">
                 <span>{label}</span>
-                {(!hint.is_empty()).then(|| view! { <span class="muted small">{hint}</span> })}
             </span>
             <input type="checkbox" prop:checked=move || form.with(|s| s.messages.shows(detail))
                 on:change=move |ev| {
@@ -122,7 +116,7 @@ pub fn MessageSettingsCards(form: RwSignal<UserSettings>) -> impl IntoView {
     view! {
         <section class="card stack">
             <h2>"Message details"</h2>
-            {DETAILS.map(|(d, label, hint)| detail_setting(form, d, label, hint))}
+            {DETAILS.map(|(d, label)| detail_setting(form, d, label))}
         </section>
         <section class="card stack">
             <h2>"Message actions"</h2>
