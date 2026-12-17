@@ -48,6 +48,9 @@ use shima_core::prompt::{macro_env, set_group};
 use shima_core::rewrite::{Purpose, Rules};
 use shima_protocol::regexes::RegexScript;
 
+mod summarize;
+use summarize::{Jobs, SummaryRun, Waiting};
+
 /// Where a connection's messages go.
 pub type Outbox = mpsc::UnboundedSender<ServerMsg>;
 /// Identifies one WebSocket connection.
@@ -196,6 +199,8 @@ struct Running {
     keep_reasoning: bool,
     /// The regex scripts that rewrite the finished reply.
     rewrite: (Rules, MapEnv),
+    /// Who asked for it.
+    user: UserInfo,
 }
 
 /// Everything needed to generate, gathered before anything changes.
@@ -294,6 +299,13 @@ struct Actor {
     subs: HashMap<ConnId, Outbox>,
     running: Option<Running>,
     queue: Option<Queue>,
+    /// The summary being written, and those to write after it.
+    summary: Option<SummaryRun>,
+    summary_jobs: Option<Jobs>,
+    /// Commands that write replies, waiting for the summary being written.
+    waiting: VecDeque<Waiting>,
+    /// Automatic summaries stopped helping (until summarizing by hand).
+    auto_paused: bool,
 }
 
 pub async fn run(state: AppState, id: ChatId, mut rx: mpsc::UnboundedReceiver<ActorMsg>) {
@@ -305,11 +317,22 @@ pub async fn run(state: AppState, id: ChatId, mut rx: mpsc::UnboundedReceiver<Ac
         Ok(Err(e)) => return fail(&state, id, rx, &format!("couldn't open chat {id}: {e:#}")),
         Err(e) => return fail(&state, id, rx, &format!("couldn't open chat {id}: {e}")),
     };
-    let mut actor =
-        Actor { state: state.clone(), path, chat, recent, subs: HashMap::new(), running: None, queue: None };
+    let mut actor = Actor {
+        state: state.clone(),
+        path,
+        chat,
+        recent,
+        subs: HashMap::new(),
+        running: None,
+        queue: None,
+        summary: None,
+        summary_jobs: None,
+        waiting: VecDeque::new(),
+        auto_paused: false,
+    };
     tracing::debug!(chat = %id, "chat opened");
     loop {
-        let idle = actor.subs.is_empty() && actor.running.is_none();
+        let idle = actor.subs.is_empty() && actor.running.is_none() && actor.summary.is_none();
         tokio::select! {
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
@@ -326,12 +349,14 @@ pub async fn run(state: AppState, id: ChatId, mut rx: mpsc::UnboundedReceiver<Ac
                 actor.handle(msg).await;
             }
             msg = next_gen_msg(&mut actor.running) => actor.on_gen_msg(msg).await,
+            result = summarize::next_summary(&mut actor.summary) => actor.on_summary(result).await,
             () = tokio::time::sleep(IDLE), if idle => {
                 if state.chats.try_retire(id, &rx) {
                     break;
                 }
             }
         }
+        actor.pump().await;
     }
     tracing::debug!(chat = %id, "chat closed");
 }
@@ -374,6 +399,7 @@ impl Actor {
         if let Some(running) = self.running.take() {
             running.task.abort();
         }
+        self.drop_summaries();
         let chat_id = self.id();
         self.broadcast(&ServerMsg::ChatClosed { chat_id, reason: reason.to_owned() });
         self.subs.clear();
@@ -386,6 +412,11 @@ impl Actor {
                 self.subs.remove(&conn);
             }
             ActorMsg::Command { user, request_id, command, outbox } => {
+                // A reply waits for the summary being written, to have it.
+                if command.generates() && self.summary.is_some() && self.chat.header.owner == user.id {
+                    self.waiting.push_back(Waiting { user, request_id, command, outbox });
+                    return;
+                }
                 let error = if self.chat.header.owner == user.id {
                     self.command(&user, command).await.err()
                 } else {
@@ -446,7 +477,8 @@ impl Actor {
             _ => ChatSync::Snapshot { chat: Box::new(self.chat.clone()) },
         };
         let generation = self.running.as_ref().map(|r| r.generation.clone());
-        if outbox.send(ServerMsg::Subscribed { chat_id, sync, generation }).is_ok() {
+        let summarizing = self.summarizing();
+        if outbox.send(ServerMsg::Subscribed { chat_id, sync, generation, summarizing }).is_ok() {
             self.subs.insert(conn, outbox);
         }
     }
@@ -683,6 +715,10 @@ impl Actor {
                 self.chat.summary(id).ok_or(NO_SUMMARY)?;
                 self.commit(vec![ChatOp::SummaryDeleted { id }], by).await
             }
+            ChatCommand::Summarize { .. }
+            | ChatCommand::RefreshSummary { .. }
+            | ChatCommand::RefreshStale
+            | ChatCommand::StopSummarizing => self.summary_command(user, command).await,
             ChatCommand::SetPersona { id } => {
                 let settings = self.state.settings.get(user.id).await;
                 if id.is_some_and(|id| !settings.personas.iter().any(|p| p.id == id)) {
@@ -1207,6 +1243,7 @@ impl Actor {
             stop: p.prompt.stop(),
             keep_reasoning: reply.show_reasoning,
             rewrite: p.prompt.rules(),
+            user: user.clone(),
         });
     }
 
@@ -1356,6 +1393,10 @@ impl Actor {
         // Stopped or failed: the replies after it aren't written either.
         if go_on {
             self.next_in_queue().await;
+            // The replies are written: summarize what they pushed out.
+            if self.running.is_none() {
+                self.auto_summarize(&running.user).await;
+            }
         } else {
             self.queue = None;
         }

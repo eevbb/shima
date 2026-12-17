@@ -493,6 +493,10 @@ pub mod settings {
         pub persona_id: Option<Uuid>,
         /// The connection used to generate replies.
         pub connection_id: Option<Uuid>,
+        /// The connection that writes summaries (the replies' if unset).
+        pub summary_connection_id: Option<Uuid>,
+        /// The model that writes summaries (the connection's if unset).
+        pub summary_model: Option<String>,
         /// The preset used to build prompts (the first one if unset).
         pub preset_id: Option<Uuid>,
         /// Standalone lorebooks used in all of this user's chats.
@@ -523,6 +527,8 @@ pub mod settings {
         personas: Vec<Persona>,
         persona_id: Option<Uuid>,
         connection_id: Option<Uuid>,
+        summary_connection_id: Option<Uuid>,
+        summary_model: Option<String>,
         preset_id: Option<Uuid>,
         lorebook_ids: Vec<Uuid>,
         regexes: Vec<crate::regexes::RegexUse>,
@@ -552,6 +558,8 @@ pub mod settings {
                 personas,
                 persona_id: s.persona_id,
                 connection_id: s.connection_id,
+                summary_connection_id: s.summary_connection_id,
+                summary_model: s.summary_model.filter(|m| !m.trim().is_empty()),
                 preset_id: s.preset_id,
                 lorebook_ids: s.lorebook_ids,
                 regexes: s.regexes,
@@ -767,6 +775,9 @@ pub mod ws {
             chat_id: ChatId,
             sync: ChatSync,
             generation: Option<Generation>,
+            /// The summary being written, if one is.
+            #[serde(default)]
+            summarizing: Option<crate::chat::Summarizing>,
         },
         Events {
             chat_id: ChatId,
@@ -791,6 +802,18 @@ pub mod ws {
             chat_id: ChatId,
             id: Uuid,
             outcome: GenerationOutcome,
+        },
+        /// A summary is being written (one of several, maybe).
+        SummaryStarted {
+            chat_id: ChatId,
+            summarizing: crate::chat::Summarizing,
+        },
+        /// No summary is being written any more: done, stopped, or failed
+        /// with `error`.
+        SummaryEnded {
+            chat_id: ChatId,
+            #[serde(default)]
+            error: Option<String>,
         },
         /// The answer to a `Command`.
         CommandResult {

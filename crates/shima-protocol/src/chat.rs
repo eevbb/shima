@@ -1224,6 +1224,49 @@ pub enum ChatCommand {
     DeleteSummary {
         id: Uuid,
     },
+    /// Write summaries of messages no summary covers.
+    Summarize {
+        scope: SummaryScope,
+    },
+    /// Write a summary again, from its messages as they are now.
+    RefreshSummary {
+        id: Uuid,
+    },
+    /// Write again every summary that's out of date.
+    RefreshStale,
+    /// Stop writing summaries.
+    StopSummarizing,
+}
+
+/// Which messages to summarize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+pub enum SummaryScope {
+    /// What's being left out of the prompt now: what the automatic summary
+    /// does.
+    Next,
+    /// Everything but the recent messages the preset keeps.
+    Everything,
+    /// The messages up to this one, back to the summary before.
+    UpTo { message_id: MessageId },
+}
+
+/// A summary being written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Summarizing {
+    /// The first and last messages it covers.
+    pub from: MessageId,
+    pub to: MessageId,
+    /// The summary it rewrites, if it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<Uuid>,
+    /// Made from other summaries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub condensing: bool,
+    /// How many more are to be written after it.
+    #[serde(default)]
+    pub left: usize,
+    pub started_at: u64,
 }
 
 impl ChatCommand {

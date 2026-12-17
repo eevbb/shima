@@ -34,6 +34,7 @@ pub struct LogSummary {
 pub enum LogWhat {
     Reply { chat_id: Uuid },
     ConnectionTest,
+    Summary { chat_id: Uuid },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

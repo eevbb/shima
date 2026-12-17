@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use gloo_timers::callback::Timeout;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shima_protocol::chat::{Chat, ChatCommand, ChatId, Generation, GenerationOutcome};
+use shima_protocol::chat::{Chat, ChatCommand, ChatId, Generation, GenerationOutcome, Summarizing};
 use shima_protocol::ws::{ChatSync, ClientMsg, Resource, ServerMsg};
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
@@ -42,6 +42,10 @@ pub struct ChatView {
     /// The generation stopped here: what still arrives of it isn't shown,
     /// so it ends as it was when Stop was pressed.
     pub stopped: RwSignal<Option<Uuid>>,
+    /// The summary being written, if one is.
+    pub summarizing: RwSignal<Option<Summarizing>>,
+    /// Why writing summaries last failed (cleared when it starts again).
+    pub summary_failure: RwSignal<Option<String>>,
 }
 
 impl ChatView {
@@ -53,6 +57,8 @@ impl ChatView {
             failure: RwSignal::new(None),
             closed: RwSignal::new(None),
             stopped: RwSignal::new(None),
+            summarizing: RwSignal::new(None),
+            summary_failure: RwSignal::new(None),
         }
     }
 }
@@ -185,13 +191,26 @@ impl Socket {
                 }
             }
             ServerMsg::Error { message } => leptos::logging::warn!("server: {message}"),
-            ServerMsg::Subscribed { chat_id, sync, generation } => {
+            ServerMsg::Subscribed { chat_id, sync, generation, summarizing } => {
                 let Some(view) = self.view_of(chat_id) else { return };
                 match sync {
                     ChatSync::Snapshot { chat } => view.chat.set(Some(*chat)),
                     ChatSync::Events { events } => self.apply(view, events),
                 }
                 view.generation.set(generation);
+                view.summarizing.set(summarizing);
+            }
+            ServerMsg::SummaryStarted { chat_id, summarizing } => {
+                if let Some(view) = self.view_of(chat_id) {
+                    view.summary_failure.set(None);
+                    view.summarizing.set(Some(summarizing));
+                }
+            }
+            ServerMsg::SummaryEnded { chat_id, error } => {
+                if let Some(view) = self.view_of(chat_id) {
+                    view.summarizing.set(None);
+                    view.summary_failure.set(error);
+                }
             }
             ServerMsg::Events { chat_id, events } => {
                 if let Some(view) = self.view_of(chat_id) {
@@ -238,6 +257,7 @@ impl Socket {
             ServerMsg::ChatClosed { chat_id, reason } => {
                 if let Some(view) = self.view_of(chat_id) {
                     view.generation.set(None);
+                    view.summarizing.set(None);
                     view.closed.set(Some(reason));
                 }
             }

@@ -512,6 +512,10 @@ pub struct AssembledPrompt {
     pub summary_block: bool,
     #[serde(default)]
     pub breakdown: TokenBreakdown,
+    /// The tokens the history and summaries may take: what's left of the
+    /// context after the reply and everything else (bar example dialogues).
+    #[serde(default)]
+    pub history_room: usize,
 }
 
 /// A prompt's tokens by what they are.

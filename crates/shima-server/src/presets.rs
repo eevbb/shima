@@ -78,6 +78,13 @@ fn validate(mut p: Preset) -> Result<Preset, PresetError> {
     let l = &mut p.lore;
     l.scan_depth = l.scan_depth.min(1000);
     l.max_recursion = l.max_recursion.min(10);
+    let m = &mut p.summaries;
+    if m.prompt.trim().is_empty() {
+        shima_protocol::presets::DEFAULT_SUMMARY_PROMPT.clone_into(&mut m.prompt);
+    }
+    m.words = m.words.clamp(20, 4000);
+    m.keep_recent = m.keep_recent.min(100);
+    m.budget = m.budget.clamp(1, 100);
     Ok(p)
 }
 

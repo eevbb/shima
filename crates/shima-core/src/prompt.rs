@@ -349,6 +349,7 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
     let mut budget = (preset.sampling.context_tokens as usize)
         .saturating_sub(preset.sampling.max_tokens as usize)
         .saturating_sub(fixed);
+    let history_room = budget;
     let summary_block = has_history && summary_slot.is_some();
     let fitted = if has_history {
         let message = |index: usize, env: &mut MapEnv| {
@@ -450,6 +451,7 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
         uncovered_dropped: fitted.uncovered_dropped,
         summary_block,
         breakdown,
+        history_room,
     }
 }
 

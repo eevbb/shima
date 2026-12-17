@@ -2546,8 +2546,10 @@ def check_library(s, ids):
     s.goto(f"/?character={ids['aki']}")
     page.wait_for_selector(".list-item")
     rows = page.locator("ul.list.card .list-item")
-    akis = [c for c in api.get("/api/chats").json() if ids["aki"] in [m["character_id"] for m in c["cast"]]]
-    f.check(w, rows.count() == len(akis) and page.locator("ul.list.card .list-item", has_text="Brannoch").count() == 0,
+    # (Group chats made by other checks can have others too.)
+    with_ = lambda id: [c for c in api.get("/api/chats").json() if id in [m["character_id"] for m in c["cast"]]]
+    akis = with_(ids["aki"])
+    f.check(w, rows.count() == len(akis) and all("Aki" in t for t in rows.all_inner_texts()),
             f"the filter shows only that character's chats ({rows.count()} of {len(akis)})")
     f.check(w, "Aki" in page.locator("button.choose-button[aria-label='Show chats with']").inner_text(), "the filter names the character")
     shapes_ok("the chats page")
@@ -2558,7 +2560,9 @@ def check_library(s, ids):
     page.locator("button.choose-button[aria-label='Show chats with']").click()
     page.locator(".search-pop li[role=option]", has_text="Brannoch").click()
     page.wait_for_function(f"location.search === '?character={brannoch}'", timeout=5000)
-    f.check(w, page.locator("ul.list.card .list-item").count() == 1, "picking a character filters to it")
+    rows_now = page.locator("ul.list.card .list-item")
+    f.check(w, rows_now.count() == len(with_(brannoch)) and all("Brannoch" in t for t in rows_now.all_inner_texts()),
+            "picking a character filters to it")
     # Leaving a chat comes back to the filtered list.
     page.locator("ul.list.card .list-item").first.click()
     page.wait_for_selector(".chat-head")

@@ -42,6 +42,7 @@ fn what(w: LogWhat) -> &'static str {
     match w {
         LogWhat::Reply { .. } => "Reply",
         LogWhat::ConnectionTest => "Connection test",
+        LogWhat::Summary { .. } => "Summary",
     }
 }
 
@@ -183,7 +184,9 @@ fn LogView(entry: LogEntry) -> impl IntoView {
     let title = format!("{} · {}", s.connection, s.model);
     let started = s.started_at;
     let chat = match s.what {
-        LogWhat::Reply { chat_id } => Some(view! { <a href=move || links.chat(chat_id)>"the chat"</a>" · " }),
+        LogWhat::Reply { chat_id } | LogWhat::Summary { chat_id } => {
+            Some(view! { <a href=move || links.chat(chat_id)>"the chat"</a>" · " })
+        }
         LogWhat::ConnectionTest => None,
     };
     view! {
