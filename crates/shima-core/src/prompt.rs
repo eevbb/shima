@@ -22,7 +22,12 @@ pub struct HistoryEntry<'a> {
 
 pub struct PromptInput<'a> {
     pub preset: &'a Preset,
+    /// The character replying.
     pub card: &'a CharacterCard,
+    /// The names of the chat's characters, in the cast's order, when there
+    /// are several (then the history's messages always start with their
+    /// writer's name, and the group nudge is sent).
+    pub group: &'a [&'a str],
     /// `{{user}}`
     pub user_name: &'a str,
     pub persona: &'a str,
@@ -63,6 +68,19 @@ pub fn macro_env(card: &CharacterCard, user_name: &str, persona: &str, seed: u64
         env.set(name, rendered);
     }
     env
+}
+
+/// The macros for a chat's characters: `{{group}}` (all of them) and
+/// `{{notchar}}` (all but `{{char}}`). Without a group, the character alone.
+pub fn set_group(env: &mut MapEnv, char_name: &str, group: &[&str]) {
+    use shima_protocol::chat::join_names;
+    if group.is_empty() {
+        env.set("group", char_name);
+        env.set("notchar", "");
+    } else {
+        env.set("group", join_names(group.iter().copied()));
+        env.set("notchar", join_names(group.iter().copied().filter(|n| *n != char_name)));
+    }
 }
 
 /// Split `mes_example` into dialogues at each `<START>` line.
@@ -138,6 +156,9 @@ fn render_block(
         }
         BlockKind::LoreAfter if has(&lore.after) => {
             with_value("lore", &lore.after, env).into_iter().collect()
+        }
+        BlockKind::GroupNudge if input.group.len() > 1 => {
+            render_part(&block.content, block, env).into_iter().collect()
         }
         BlockKind::ExampleDialogue => example_dialogues(&d.mes_example)
             .into_iter()
@@ -235,6 +256,8 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
     let tokenizer = input.tokenizer;
     let mut lore = scan_lore(input);
     let mut env = macro_env(input.card, input.user_name, input.persona, input.seed);
+    set_group(&mut env, input.card.display_name(), input.group);
+    let names = preset.reply.names_in_prompt || input.group.len() > 1;
 
     // Blocks before and after the history, and those injected at a depth.
     // Example dialogues are numbered: they only go in if there's room.
@@ -279,7 +302,7 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
     if has_history {
         for (index, entry) in input.history.iter().enumerate().rev() {
             let mut content = render(entry.text, &mut env, RenderMode::Prompt);
-            if preset.reply.names_in_prompt && entry.role != Role::System && !entry.name.trim().is_empty() {
+            if names && entry.role != Role::System && !entry.name.trim().is_empty() {
                 content = format!("{}: {content}", entry.name.trim());
             }
             let tokens = message_tokens(tokenizer, &content);
@@ -383,6 +406,7 @@ mod tests {
         PromptInput {
             preset,
             card,
+            group: &[],
             user_name: "Mo",
             persona: "",
             history,
@@ -434,6 +458,28 @@ mod tests {
             .map(|p| p.content.as_str())
             .collect();
         assert_eq!(chat, ["Bob: Hi", "Ann: Hello", "Night falls."]);
+    }
+
+    #[test]
+    fn a_group_has_names_its_macros_and_the_nudge() {
+        let (card, mut preset) = (card(), Preset::default_named("Default"));
+        preset.blocks.push(PromptBlock {
+            content: "{{char}} with {{notchar}}, in {{group}}.".into(),
+            ..PromptBlock::new(BlockKind::Custom)
+        });
+        let history = [h(Role::Assistant, "Hi"), h(Role::User, "Hello")];
+        let alone = assemble(&input(&preset, &card, &history));
+        assert!(!texts(&alone).iter().any(|t| t.contains("only as")), "no nudge without a group");
+        assert_eq!(texts(&alone).last(), Some(&"Aki with , in Aki."));
+        assert!(texts(&alone).contains(&"Hi"));
+
+        let group = ["Ren", "Aki", "Mio"];
+        let out = assemble(&PromptInput { group: &group, ..input(&preset, &card, &history) });
+        let t = texts(&out);
+        assert!(t.contains(&"Bob: Hi") && t.contains(&"Ann: Hello"), "names start messages ({t:?})");
+        let nudge = t.iter().position(|t| *t == "[Write the next reply only as Aki.]").expect("the nudge");
+        assert_eq!(nudge, t.len() - 2, "after the post-history instructions ({t:?})");
+        assert_eq!(t.last(), Some(&"Aki with Ren and Mio, in Ren, Aki and Mio."));
     }
 
     #[test]

@@ -735,12 +735,16 @@ pub struct BranchChat {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ChatCommand {
-    /// Add a message (if `text` isn't empty) and generate a reply.
+    /// Add a message (if `text` isn't empty) and generate the replies.
     Send {
         text: String,
         /// Write the message as the chat's character instead of as you.
         #[serde(default)]
         as_character: bool,
+        /// Only this character replies (even if muted); without it, the
+        /// cast decides.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_as: Option<CharacterId>,
     },
     /// Add a message without generating (it may be empty).
     Post {
@@ -749,8 +753,12 @@ pub enum ChatCommand {
         #[serde(default)]
         as_character: bool,
     },
-    /// Generate a new character message at the end.
-    Generate,
+    /// Generate new character messages at the end.
+    Generate {
+        /// As for `Send`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_as: Option<CharacterId>,
+    },
     /// Generate another swipe for the last message (a character message).
     Regenerate,
     /// Extend the last message's current swipe.
@@ -829,7 +837,7 @@ pub enum ChatCommand {
 impl ChatCommand {
     /// Whether it writes a reply (so settings must be saved first).
     pub fn generates(&self) -> bool {
-        matches!(self, Self::Send { .. } | Self::Generate | Self::Regenerate | Self::Continue)
+        matches!(self, Self::Send { .. } | Self::Generate { .. } | Self::Regenerate | Self::Continue)
     }
 }
 

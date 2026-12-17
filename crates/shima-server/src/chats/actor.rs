@@ -38,10 +38,11 @@ use uuid::Uuid;
 
 use super::log;
 use super::name_strip::NameStrip;
+use super::stop_at::StopAt;
 use crate::state::AppState;
 use crate::users::now_ms;
 use shima_core::macros::MapEnv;
-use shima_core::prompt::macro_env;
+use shima_core::prompt::{macro_env, set_group};
 use shima_core::rewrite::{Purpose, Rules};
 use shima_protocol::regexes::RegexScript;
 
@@ -49,6 +50,8 @@ use shima_protocol::regexes::RegexScript;
 pub type Outbox = mpsc::UnboundedSender<ServerMsg>;
 /// Identifies one WebSocket connection.
 pub type ConnId = Uuid;
+
+const EVERYONE_MUTED: &str = "Everyone in this chat is muted: choose who replies.";
 
 /// How long an actor with no watchers and no generation stays loaded.
 const IDLE: Duration = Duration::from_secs(60);
@@ -179,6 +182,8 @@ struct Running {
     base_reasoning_ms: Option<u64>,
     /// Removes the character's name from the start of the reply.
     strip: NameStrip,
+    /// Ends the reply where another character's line starts.
+    stop: StopAt,
     /// Keep the model's thoughts.
     keep_reasoning: bool,
     /// The regex scripts that rewrite the finished reply.
@@ -194,9 +199,19 @@ struct Prepared {
     prompt: PromptContext,
 }
 
+/// Replies still to write, one after another, after the one being written.
+struct Queue {
+    user: UserInfo,
+    speakers: VecDeque<CharacterId>,
+}
+
 /// What the prompt is built from.
 struct PromptContext {
+    /// The character replying, and its card.
+    speaker: CharacterId,
     card: Arc<CharacterCard>,
+    /// The names of the chat's characters, when there are several.
+    group: Vec<String>,
     tokenizer: Tokenizer,
     playing: Playing,
     preset: Arc<Preset>,
@@ -212,7 +227,21 @@ impl PromptContext {
     fn rules(&self) -> (Rules, MapEnv) {
         let p = &self.playing;
         let mut env = macro_env(&self.card, &p.name, &p.description, Uuid::new_v4().as_u64_pair().0);
+        set_group(&mut env, self.card.display_name(), &self.group_names());
         (Rules::new(self.scripts.clone(), &mut env), env)
+    }
+
+    fn group_names(&self) -> Vec<&str> {
+        self.group.iter().map(String::as_str).collect()
+    }
+
+    /// Where the reply ends: where someone else's line starts, in a group
+    /// (where the history has names).
+    fn stop(&self) -> StopAt {
+        let me = self.card.display_name();
+        let others = self.group.iter().map(String::as_str).filter(|n| *n != me);
+        let you = std::iter::once(self.playing.name.as_str());
+        StopAt::new(others.chain(you).filter(|_| !self.group.is_empty()))
     }
 }
 
@@ -223,6 +252,7 @@ struct Actor {
     recent: VecDeque<ChatEvent>,
     subs: HashMap<ConnId, Outbox>,
     running: Option<Running>,
+    queue: Option<Queue>,
 }
 
 pub async fn run(state: AppState, id: ChatId, mut rx: mpsc::UnboundedReceiver<ActorMsg>) {
@@ -234,7 +264,8 @@ pub async fn run(state: AppState, id: ChatId, mut rx: mpsc::UnboundedReceiver<Ac
         Ok(Err(e)) => return fail(&state, id, rx, &format!("couldn't open chat {id}: {e:#}")),
         Err(e) => return fail(&state, id, rx, &format!("couldn't open chat {id}: {e}")),
     };
-    let mut actor = Actor { state: state.clone(), path, chat, recent, subs: HashMap::new(), running: None };
+    let mut actor =
+        Actor { state: state.clone(), path, chat, recent, subs: HashMap::new(), running: None, queue: None };
     tracing::debug!(chat = %id, "chat opened");
     loop {
         let idle = actor.subs.is_empty() && actor.running.is_none();
@@ -326,9 +357,13 @@ impl Actor {
             }
             ActorMsg::Preview { user, preset, reply } => {
                 let result = if self.chat.header.owner == user.id {
-                    self.prompt_context(&user, preset.map(|p| *p))
-                        .await
-                        .map(|ctx| self.assemble(&ctx, GenerationKind::New))
+                    let header = &self.chat.header;
+                    let speaker = super::cast::next(&header.cast, self.last_character()).or(header.lead());
+                    match speaker {
+                        Some(speaker) => self.prompt_context(&user, preset.map(|p| *p), speaker).await,
+                        None => Err("This chat has no character.".to_owned()),
+                    }
+                    .map(|ctx| self.assemble(&ctx, GenerationKind::New))
                 } else {
                     Err("You can't open this chat.".to_owned())
                 };
@@ -453,19 +488,39 @@ impl Actor {
     async fn command(&mut self, user: &UserInfo, command: ChatCommand) -> Result<(), String> {
         let by = Some(user.id);
         match command {
-            ChatCommand::Send { text, as_character } => {
+            ChatCommand::Send { text, as_character, reply_as } => {
                 self.check_idle()?;
-                let prepared = self.prepare(user).await?;
-                if !text.trim().is_empty() {
+                let posting = !text.trim().is_empty();
+                // Who wrote last once the message is added.
+                let last = match (posting, as_character) {
+                    (false, _) => self.last_character(),
+                    (true, true) => self.chat.header.lead(),
+                    (true, false) => None,
+                };
+                let mut speakers = self.speakers(reply_as, last)?;
+                if speakers.is_empty() && !posting {
+                    return Err(EVERYONE_MUTED.into());
+                }
+                // Before anything changes: a reply that can't be written
+                // leaves the message unsent.
+                let first = match speakers.pop_front() {
+                    Some(speaker) => Some(self.prepare(user, speaker).await?),
+                    None => None,
+                };
+                if posting {
                     let text = self.rewrite(user, text, Purpose::Added, as_character, 0).await;
                     let op = if as_character {
                         Self::message_by(self.character_author().await?, text)
+                    } else if let Some(p) = &first {
+                        Self::user_message(user, &p.prompt.playing, text)
                     } else {
-                        Self::user_message(user, &prepared.prompt.playing, text)
+                        Self::user_message(user, &self.playing(user).await, text)
                     };
                     self.commit(vec![op], by).await?;
                 }
-                self.start(prepared, user, GenerationKind::New);
+                if let Some(first) = first {
+                    self.reply(user, first, speakers);
+                }
                 Ok(())
             }
             ChatCommand::Post { text, as_character } => {
@@ -474,37 +529,32 @@ impl Actor {
                 let op = if as_character {
                     Self::message_by(self.character_author().await?, text)
                 } else {
-                    let settings = self.state.settings.get(user.id).await;
-                    let playing = playing(user, &settings, self.chat.header.persona_id);
-                    self.state.used(user.id, playing.persona_id.map(|p| (Used::Persona, p))).await;
-                    Self::user_message(user, &playing, text)
+                    Self::user_message(user, &self.playing(user).await, text)
                 };
                 self.commit(vec![op], by).await
             }
-            ChatCommand::Generate => {
+            ChatCommand::Generate { reply_as } => {
                 self.check_idle()?;
-                let prepared = self.prepare(user).await?;
-                self.start(prepared, user, GenerationKind::New);
-                Ok(())
+                self.generate(user, reply_as).await
             }
             ChatCommand::Regenerate => {
                 self.check_idle()?;
-                let prepared = self.prepare(user).await?;
-                // After a user message there is nothing to swipe: write a new reply.
-                let kind = match self.chat.messages.last() {
-                    Some(m) if m.author.is_character() => GenerationKind::Swipe,
-                    _ => GenerationKind::New,
-                };
-                self.start(prepared, user, kind);
-                Ok(())
+                // Another swipe is by the same character. After a user
+                // message there is nothing to swipe: new replies.
+                match self.last_character() {
+                    Some(speaker) => {
+                        let prepared = self.prepare(user, speaker).await?;
+                        self.start(prepared, user, GenerationKind::Swipe);
+                        Ok(())
+                    }
+                    None => self.generate(user, None).await,
+                }
             }
             ChatCommand::Continue => {
                 self.check_idle()?;
-                match self.chat.messages.last() {
-                    Some(m) if m.author.is_character() => {}
-                    _ => return Err("Only a character's last message can be continued.".into()),
-                }
-                let prepared = self.prepare(user).await?;
+                let speaker =
+                    self.last_character().ok_or("Only a character's last message can be continued.")?;
+                let prepared = self.prepare(user, speaker).await?;
                 self.start(prepared, user, GenerationKind::Continue);
                 Ok(())
             }
@@ -645,6 +695,75 @@ impl Actor {
         }
     }
 
+    /// Who you play as here, as now used.
+    async fn playing(&self, user: &UserInfo) -> Playing {
+        let settings = self.state.settings.get(user.id).await;
+        let playing = playing(user, &settings, self.chat.header.persona_id);
+        self.state.used(user.id, playing.persona_id.map(|p| (Used::Persona, p))).await;
+        playing
+    }
+
+    /// The character the last message is by, if it's a character's (the
+    /// lead, for one that doesn't say which).
+    fn last_character(&self) -> Option<CharacterId> {
+        match &self.chat.messages.last()?.author {
+            Author::Character { character_id, .. } => character_id.or(self.chat.header.lead()),
+            _ => None,
+        }
+    }
+
+    /// The characters that reply now: `reply_as` alone, or as the cast
+    /// decides.
+    fn speakers(
+        &self,
+        reply_as: Option<CharacterId>,
+        last: Option<CharacterId>,
+    ) -> Result<VecDeque<CharacterId>, String> {
+        let header = &self.chat.header;
+        if header.cast.is_empty() {
+            return Err("This chat has no character.".into());
+        }
+        if let Some(id) = reply_as {
+            if !header.in_cast(id) {
+                return Err("That character isn't in this chat.".into());
+            }
+            return Ok(VecDeque::from([id]));
+        }
+        let rolls = super::cast::rolls(Uuid::new_v4().as_u64_pair().0);
+        Ok(super::cast::speakers(&header.cast, last, rolls).into())
+    }
+
+    /// New replies at the end.
+    async fn generate(&mut self, user: &UserInfo, reply_as: Option<CharacterId>) -> Result<(), String> {
+        let mut speakers = self.speakers(reply_as, self.last_character())?;
+        let first = speakers.pop_front().ok_or(EVERYONE_MUTED)?;
+        let prepared = self.prepare(user, first).await?;
+        self.reply(user, prepared, speakers);
+        Ok(())
+    }
+
+    /// Write a reply, then one by each of `then`, in turn.
+    fn reply(&mut self, user: &UserInfo, first: Prepared, then: VecDeque<CharacterId>) {
+        self.start(first, user, GenerationKind::New);
+        self.queue = (!then.is_empty()).then(|| Queue { user: user.clone(), speakers: then });
+    }
+
+    /// Start the next reply in the queue, if any. One whose character
+    /// can't reply now (deleted meanwhile) is left out.
+    async fn next_in_queue(&mut self) {
+        while let Some(mut queue) = self.queue.take() {
+            let Some(speaker) = queue.speakers.pop_front() else { return };
+            let user = queue.user.clone();
+            if !queue.speakers.is_empty() {
+                self.queue = Some(queue);
+            }
+            match self.prepare(&user, speaker).await {
+                Ok(prepared) => return self.start(prepared, &user, GenerationKind::New),
+                Err(e) => tracing::warn!(chat = %self.id(), "a reply was left out: {e}"),
+            }
+        }
+    }
+
     fn user_message(user: &UserInfo, playing: &Playing, text: String) -> ChatOp {
         let author =
             Author::User { user_id: user.id, name: playing.name.clone(), persona_id: playing.persona_id };
@@ -662,29 +781,41 @@ impl Actor {
         Ok(Author::Character { character_id: Some(id), name })
     }
 
-    async fn prompt_context(&self, user: &UserInfo, preset: Option<Preset>) -> Result<PromptContext, String> {
+    /// What a reply by `speaker` is written from: its card, lorebooks and
+    /// regex scripts, with the chat's preset (the lead's choice).
+    async fn prompt_context(
+        &self,
+        user: &UserInfo,
+        preset: Option<Preset>,
+        speaker: CharacterId,
+    ) -> Result<PromptContext, String> {
         let state = &self.state;
         let settings = state.settings.get(user.id).await;
-        let character_id = self.chat.header.lead().ok_or("This chat has no character.")?;
-        let card = state
-            .characters
-            .card(character_id)
-            .await
-            .ok_or("This chat's character was deleted, so it can't reply.")?;
+        let header = &self.chat.header;
+        let card = state.characters.card(speaker).await.ok_or(if header.cast.len() > 1 {
+            "That character was deleted, so it can't reply."
+        } else {
+            "This chat's character was deleted, so it can't reply."
+        })?;
         let preset = match preset {
             Some(p) => Arc::new(p),
-            None => super::choice::preset(state, &settings, Some(character_id)).await.0,
+            None => super::choice::preset(state, &settings, header.lead()).await.0,
         };
+        let mut group = Vec::new();
+        if header.cast.len() > 1 {
+            for m in &header.cast {
+                if let Some(card) = state.characters.card(m.character_id).await {
+                    group.push(card.display_name().to_owned());
+                }
+            }
+        }
 
         // Ties in the lorebook budget go to the earlier book.
-        let header = &self.chat.header;
-        let embedded = card
-            .data
-            .character_book
-            .as_ref()
-            .filter(|_| !header.cards_lorebook_off.contains(&character_id))
-            .map(|book| (card_lorebook_name(&card.data.name, book.name.as_deref()), Arc::new(book.clone())));
-        let linked = state.characters.linked_lorebooks(character_id).await;
+        let embedded =
+            card.data.character_book.as_ref().filter(|_| !header.cards_lorebook_off.contains(&speaker)).map(
+                |book| (card_lorebook_name(&card.data.name, book.name.as_deref()), Arc::new(book.clone())),
+            );
+        let linked = state.characters.linked_lorebooks(speaker).await;
         let chat_books = &self.chat.header.lorebooks;
         let mut books = Vec::new();
         // Left out of the chat: as if already added.
@@ -706,8 +837,8 @@ impl Actor {
         add_books(&settings.lorebook_ids, &mut books).await;
         let playing = playing(user, &settings, header.persona_id);
         let tokenizer = super::choice::tokenizer(state, &settings).await;
-        let scripts = self.regex_scripts(&settings, &preset).await;
-        Ok(PromptContext { card, tokenizer, playing, preset, books, scripts })
+        let scripts = regex_scripts(state, &settings, &preset, Some(speaker)).await;
+        Ok(PromptContext { speaker, card, group, tokenizer, playing, preset, books, scripts })
     }
 
     async fn regex_scripts(&self, settings: &UserSettings, preset: &Preset) -> Vec<RegexScript> {
@@ -742,7 +873,8 @@ impl Actor {
         Rules::new(scripts, &mut env).apply(&text, purpose, character, depth, &mut env)
     }
 
-    async fn prepare(&self, user: &UserInfo) -> Result<Prepared, String> {
+    /// Everything for a reply by `speaker`.
+    async fn prepare(&self, user: &UserInfo, speaker: CharacterId) -> Result<Prepared, String> {
         let state = &self.state;
         let settings = state.settings.get(user.id).await;
         let connections = state.connections.list().await;
@@ -752,7 +884,7 @@ impl Actor {
         if model.is_empty() {
             return Err(format!("Choose a model for the connection \"{}\" first.", connection.name));
         }
-        let prompt = self.prompt_context(user, None).await?;
+        let prompt = self.prompt_context(user, None, speaker).await?;
         // A reply is written with these.
         let with = [(Used::Connection, connection.id), (Used::Preset, prompt.preset.id)]
             .into_iter()
@@ -799,6 +931,7 @@ impl Actor {
         shima_core::prompt::assemble(&PromptInput {
             preset: &ctx.preset,
             card: &ctx.card,
+            group: &ctx.group_names(),
             user_name: &ctx.playing.name,
             persona: &ctx.playing.description,
             history: &history,
@@ -864,7 +997,7 @@ impl Actor {
             kind,
             target: target.map(|m| m.id),
             author: Author::Character {
-                character_id: self.chat.header.lead(),
+                character_id: Some(p.prompt.speaker),
                 name: p.prompt.card.data.name.clone(),
             },
             started_at: now_ms(),
@@ -910,6 +1043,7 @@ impl Actor {
                 &p.prompt.card.data.name,
                 reply.strip_char_name && kind != GenerationKind::Continue,
             ),
+            stop: p.prompt.stop(),
             keep_reasoning: reply.show_reasoning,
             rewrite: p.prompt.rules(),
         });
@@ -923,14 +1057,25 @@ impl Actor {
         let mut next = Some(msg);
         while let Some(msg) = next.take() {
             match msg {
-                GenMsg::Delta(StreamEvent::Text(t)) => text.push_str(&running.strip.push(&t)),
+                GenMsg::Delta(StreamEvent::Text(t)) => {
+                    let (shown, stopped) = running.stop.push(&running.strip.push(&t));
+                    text.push_str(&shown);
+                    if stopped {
+                        // As if the provider stopped there.
+                        let finish_reason = Some("stop_sequence".to_owned());
+                        done = Some(Ok(Completion { finish_reason, ..Completion::default() }));
+                        break;
+                    }
+                }
                 GenMsg::Delta(StreamEvent::Reasoning(r)) => {
                     if running.keep_reasoning {
                         reasoning.push_str(&r);
                     }
                 }
                 GenMsg::Done(result) => {
-                    text.push_str(&running.strip.finish());
+                    let (shown, _) = running.stop.push(&running.strip.finish());
+                    text.push_str(&shown);
+                    text.push_str(&running.stop.finish());
                     done = Some(result);
                     break;
                 }
@@ -1044,8 +1189,15 @@ impl Actor {
             }
         };
         tracing::debug!(chat = %self.id(), ?outcome, "generation ended");
+        let go_on = outcome == GenerationOutcome::Done;
         let (chat_id, id) = (self.id(), running.generation.id);
         self.broadcast(&ServerMsg::GenerationEnded { chat_id, id, outcome });
+        // Stopped or failed: the replies after it aren't written either.
+        if go_on {
+            self.next_in_queue().await;
+        } else {
+            self.queue = None;
+        }
     }
 }
 

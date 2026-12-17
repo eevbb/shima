@@ -1792,7 +1792,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         error.set(None);
         let as_character = how == Submit::PostAndContinue || as_character.get_untracked();
         let command = match how {
-            Submit::Send => ChatCommand::Send { text: message.clone(), as_character },
+            Submit::Send => ChatCommand::Send { text: message.clone(), as_character, reply_as: None },
             Submit::Post | Submit::PostAndContinue => {
                 ChatCommand::Post { text: message.clone(), as_character }
             }

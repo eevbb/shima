@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use shima_protocol::UserInfo;
 use shima_protocol::characters::CharacterFields;
-use shima_protocol::chat::{ChatCommand, ChatOp, GenerationOutcome};
+use shima_protocol::chat::{Author, ChatCommand, ChatOp, GenerationOutcome};
 use shima_protocol::connections::{AuthHeader, ConnectionInput, ProviderKind};
 use shima_protocol::settings::{Persona, UserSettings};
 use shima_protocol::ws::{ChatSync, ServerMsg};
@@ -167,7 +167,11 @@ async fn two_watchers_see_the_same_live_chat() {
     };
     state
         .chats
-        .send(&state, chat.id, command(1, ChatCommand::Send { text: "Hey".into(), as_character: false }))
+        .send(
+            &state,
+            chat.id,
+            command(1, ChatCommand::Send { text: "Hey".into(), as_character: false, reply_as: None }),
+        )
         .ok()
         .unwrap();
     for c in [&mut a, &mut b] {
@@ -294,10 +298,10 @@ async fn one_generation_at_a_time_and_abort_without_text_commits_nothing() {
         command,
         outbox: a_outbox.clone(),
     };
-    state.chats.send(&state, chat.id, command(1, ChatCommand::Generate)).ok();
+    state.chats.send(&state, chat.id, command(1, ChatCommand::Generate { reply_as: None })).ok();
     a.until(|m| matches!(m, ServerMsg::GenerationStarted { .. }).then_some(())).await;
     // A second generation is refused while one runs.
-    state.chats.send(&state, chat.id, command(2, ChatCommand::Generate)).ok();
+    state.chats.send(&state, chat.id, command(2, ChatCommand::Generate { reply_as: None })).ok();
     let error = a.until(|m| match m {
         ServerMsg::CommandResult { request_id: 2, error } => Some(error),
         _ => None,
@@ -401,7 +405,7 @@ async fn regex_scripts_rewrite_prompts_and_messages() {
         command,
         outbox: outbox.clone(),
     };
-    let send = ChatCommand::Send { text: "teh secret".into(), as_character: false };
+    let send = ChatCommand::Send { text: "teh secret".into(), as_character: false, reply_as: None };
     state.chats.send(&state, chat.id, command(1, send)).ok().unwrap();
     let outcome =
         c.until(|m| if let ServerMsg::GenerationEnded { outcome, .. } = m { Some(outcome) } else { None });
@@ -426,5 +430,115 @@ async fn regex_scripts_rewrite_prompts_and_messages() {
     assert_eq!(error.await, None);
     let messages = state.chats.snapshot(&state, chat.id).await.unwrap().messages;
     assert_eq!(messages[0].text(), "the end");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_cast_replies_in_turn_each_as_itself() {
+    let mock = MockServer::start().await;
+    // Every reply goes on to write the next line for someone else.
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(sse(&["Sure.", "\nRen: Me too"]), "text/event-stream"),
+        )
+        .mount(&mock)
+        .await;
+    let (state, user, dir) = setup(&mock.uri()).await;
+    let new = |name: &str| CharacterFields {
+        name: name.into(),
+        first_mes: format!("{name} waves."),
+        ..Default::default()
+    };
+    let aki = state.characters.create(new("Aki")).await.unwrap();
+    let ren = state.characters.create(new("Ren")).await.unwrap();
+    let chat = state.chats.create(&state, &user, vec![aki, ren], None).await.unwrap();
+    assert_eq!(chat.title, "Chat with Aki and Ren");
+    assert_eq!(chat.preview, "Aki waves.", "the lead greets");
+
+    let mut c = Client::new();
+    let subscribe = ActorMsg::Subscribe { conn: c.id, user: user.clone(), since: None, outbox: c.tx.clone() };
+    state.chats.send(&state, chat.id, subscribe).ok().unwrap();
+    let outbox = c.tx.clone();
+    let command = |request_id, command| ActorMsg::Command {
+        user: user.clone(),
+        request_id,
+        command,
+        outbox: outbox.clone(),
+    };
+    let ended = async |c: &mut Client| {
+        c.until(|m| if let ServerMsg::GenerationEnded { outcome, .. } = m { Some(outcome) } else { None })
+            .await
+    };
+    let send = ChatCommand::Send { text: "Hi all".into(), as_character: false, reply_as: None };
+    state.chats.send(&state, chat.id, command(1, send)).ok().unwrap();
+    assert_eq!(ended(&mut c).await, GenerationOutcome::Done);
+    assert_eq!(ended(&mut c).await, GenerationOutcome::Done);
+
+    let messages = state.chats.snapshot(&state, chat.id).await.unwrap().messages;
+    let by = |m: &shima_protocol::chat::Message| match &m.author {
+        Author::Character { character_id, name } => (*character_id, name.clone(), m.text().to_owned()),
+        other => (None, other.name().to_owned(), m.text().to_owned()),
+    };
+    let got: Vec<_> = messages.iter().map(by).collect();
+    assert_eq!(
+        got,
+        [
+            (Some(aki), "Aki".into(), "Aki waves.".into()),
+            (None, "Mo".into(), "Hi all".into()),
+            // Cut where Ren's line starts.
+            (Some(aki), "Aki".into(), "Sure.".into()),
+            // Ren's own name isn't a stop for Ren.
+            (Some(ren), "Ren".into(), "Sure.\nRen: Me too".into()),
+        ]
+    );
+    let stop = messages[2].current().gen_info.as_ref().and_then(|g| g.finish_reason.clone());
+    assert_eq!(stop.as_deref(), Some("stop_sequence"));
+
+    // Each reply's prompt is the speaker's, with names and the nudge last.
+    let requests = mock.received_requests().await.unwrap();
+    let request = |i: usize| -> Vec<String> {
+        let body: serde_json::Value = serde_json::from_slice(&requests[i].body).unwrap();
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["content"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (first, second) = (request(0), request(1));
+    assert_eq!(first.last().unwrap(), "[Write the next reply only as Aki.]");
+    assert!(
+        first.contains(&"Aki: Aki waves.".to_owned()) && first.contains(&"Mo: Hi all".to_owned()),
+        "{first:?}"
+    );
+    assert_eq!(second.last().unwrap(), "[Write the next reply only as Ren.]");
+    assert!(second.contains(&"Aki: Sure.".to_owned()), "{second:?}");
+
+    // One character on demand; another swipe keeps its writer.
+    state
+        .chats
+        .send(&state, chat.id, command(2, ChatCommand::Generate { reply_as: Some(aki) }))
+        .ok()
+        .unwrap();
+    assert_eq!(ended(&mut c).await, GenerationOutcome::Done);
+    state.chats.send(&state, chat.id, command(3, ChatCommand::Regenerate)).ok().unwrap();
+    assert_eq!(ended(&mut c).await, GenerationOutcome::Done);
+    let messages = state.chats.snapshot(&state, chat.id).await.unwrap().messages;
+    assert_eq!(messages.len(), 5, "one more reply");
+    let last = messages.last().unwrap();
+    assert_eq!((by(last).0, last.swipes.len()), (Some(aki), 2));
+    let requests = mock.received_requests().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&requests[3].body).unwrap();
+    assert_eq!(
+        body["messages"].as_array().unwrap().last().unwrap()["content"],
+        "[Write the next reply only as Aki.]"
+    );
+    let not_in_cast = ChatCommand::Generate { reply_as: Some(Uuid::from_u128(9)) };
+    state.chats.send(&state, chat.id, command(4, not_in_cast)).ok().unwrap();
+    let error = c.until(|m| match m {
+        ServerMsg::CommandResult { request_id: 4, error } => Some(error),
+        _ => None,
+    });
+    assert!(error.await.is_some_and(|e| e.contains("isn't in this chat")));
     std::fs::remove_dir_all(dir).unwrap();
 }

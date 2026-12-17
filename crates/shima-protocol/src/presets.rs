@@ -31,10 +31,13 @@ pub enum BlockKind {
     LoreBefore,
     /// Lorebook entries placed after the character (`{{lore}}`).
     LoreAfter,
+    /// Sent only in a chat with several characters, to keep the reply to
+    /// the one replying.
+    GroupNudge,
 }
 
 impl BlockKind {
-    pub const MARKERS: [BlockKind; 10] = [
+    pub const MARKERS: [BlockKind; 11] = [
         BlockKind::MainPrompt,
         BlockKind::LoreBefore,
         BlockKind::Description,
@@ -45,6 +48,7 @@ impl BlockKind {
         BlockKind::ExampleDialogue,
         BlockKind::ChatHistory,
         BlockKind::PostHistory,
+        BlockKind::GroupNudge,
     ];
 
     pub fn label(self) -> &'static str {
@@ -60,6 +64,7 @@ impl BlockKind {
             BlockKind::PostHistory => "Post-history instructions",
             BlockKind::LoreBefore => "Lorebook (before character)",
             BlockKind::LoreAfter => "Lorebook (after character)",
+            BlockKind::GroupNudge => "Group nudge",
         }
     }
 
@@ -77,6 +82,7 @@ impl BlockKind {
             BlockKind::Persona => "{{user}}'s persona:\n{{persona}}",
             BlockKind::ExampleDialogue => "Example dialogue:\n{{example}}",
             BlockKind::LoreBefore | BlockKind::LoreAfter => "{{lore}}",
+            BlockKind::GroupNudge => "[Write the next reply only as {{char}}.]",
         }
     }
 
@@ -302,7 +308,7 @@ impl From<StoredPreset> for Preset {
 
 impl Preset {
     /// The built-in layout: main prompt, character, persona, examples,
-    /// history, post-history instructions.
+    /// history, post-history instructions, group nudge.
     pub fn default_named(name: &str) -> Self {
         let blocks = BlockKind::MARKERS
             .iter()

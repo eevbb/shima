@@ -487,8 +487,8 @@ impl Editor {
 /// The icon of a standard block: where its text comes from.
 fn kind_icon(kind: BlockKind) -> Ic {
     match kind {
-        // The preset's own instructions, which a card can replace.
-        BlockKind::MainPrompt | BlockKind::PostHistory => Ic::Document,
+        // The preset's own instructions (a card can replace the first two).
+        BlockKind::MainPrompt | BlockKind::PostHistory | BlockKind::GroupNudge => Ic::Document,
         // The character's fields.
         BlockKind::Description
         | BlockKind::Personality
@@ -549,7 +549,8 @@ const INFO_SHOW_REASONING: &str = "Ask for the model's thoughts and keep them wi
 Some models only give a summary, and some none at all.";
 const INFO_STREAM: &str = "Show the reply as it's written. Off, it appears all at once when it's done.";
 const INFO_NAMES: &str = "Each chat message is sent as \"Name: message\". This helps some models tell who said what, \
-especially in group chats, but makes others write names too.";
+but makes others write names too. Chats with several characters always send names, and a reply ends where \
+the model starts writing someone else's line.";
 const INFO_STRIP_NAME: &str = "Some models start their reply with the character's name, like \"Aki: Hello!\". \
 This removes it.";
 const INFO_SQUASH: &str = "Blocks sent one after another as system messages are joined into one. Some models \
@@ -1001,6 +1002,7 @@ fn BlockDetails(id: Uuid, block: Memo<Option<PromptBlock>>) -> impl IntoView {
         BlockKind::MainPrompt | BlockKind::PostHistory | BlockKind::Custom => "",
         BlockKind::ExampleDialogue => "Sent once per example dialogue, as `{{example}}`.",
         BlockKind::LoreBefore | BlockKind::LoreAfter => "Activated lorebook entries, as `{{lore}}`.",
+        BlockKind::GroupNudge => "Sent only in chats with several characters.",
         _ => "Left out when the character (or persona) has nothing for it.",
     };
     let role_now = move || block.with(|b| b.as_ref().map(|b| b.role).unwrap_or_default());
@@ -1291,7 +1293,7 @@ fn RepliesSection(provider: Memo<ProviderKind>) -> impl IntoView {
                 {check(|r| r.show_reasoning, |r, on| r.show_reasoning = on, "Show reasoning", INFO_SHOW_REASONING)}
             </Show>
             {check(|r| r.stream, |r, on| r.stream = on, "Stream replies as they're written", INFO_STREAM)}
-            {check(|r| r.names_in_prompt, |r, on| r.names_in_prompt = on, "Start each message in the prompt with its author's name", INFO_NAMES)}
+            {check(|r| r.names_in_prompt, |r, on| r.names_in_prompt = on, "Start each message in the prompt with its author's name (always with several characters)", INFO_NAMES)}
             {check(|r| r.strip_char_name, |r, on| r.strip_char_name = on, "Remove the character's name from the start of replies", INFO_STRIP_NAME)}
             {check(|r| r.squash_system, |r, on| r.squash_system = on, "Merge system messages that follow each other", INFO_SQUASH)}
         </section>

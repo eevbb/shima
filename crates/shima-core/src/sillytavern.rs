@@ -232,6 +232,15 @@ pub fn preset(value: &Value, name: &str) -> Result<Preset, ImportError> {
     if !blocks.iter().any(|b: &PromptBlock| b.kind == BlockKind::ChatHistory) {
         blocks.push(PromptBlock::new(BlockKind::ChatHistory));
     }
+    // A setting there, sent last; left empty, it's off.
+    if let Some(text) = str_of(value, "group_nudge_prompt") {
+        let mut nudge = PromptBlock::new(BlockKind::GroupNudge);
+        nudge.enabled = !text.trim().is_empty();
+        if nudge.enabled {
+            text.clone_into(&mut nudge.content);
+        }
+        blocks.push(nudge);
+    }
 
     let mut preset = Preset::default_named(name);
     preset.blocks = blocks;
@@ -670,6 +679,7 @@ mod tests {
         let file = json!({
             "temperature": 0.9, "top_p": 1, "top_k": 0, "openai_max_context": 16000, "openai_max_tokens": 300,
             "stream_openai": false, "names_behavior": 2, "reasoning_effort": "high",
+            "group_nudge_prompt": "[Only {{char}} now.]",
             "prompts": [
                 {"identifier": "main", "name": "Main Prompt", "role": "system", "content": "Be {{char}}.", "system_prompt": true},
                 {"identifier": "chatHistory", "name": "Chat History", "marker": true, "system_prompt": true},
@@ -702,8 +712,10 @@ mod tests {
                 (BlockKind::ChatHistory, true),
                 (BlockKind::PostHistory, false),
                 (BlockKind::Custom, false),
+                (BlockKind::GroupNudge, true),
             ]
         );
+        assert_eq!(p.blocks[6].content, "[Only {{char}} now.]");
         assert_eq!(p.blocks[0].content, "Be {{char}}.");
         assert_eq!(p.blocks[1].content, BlockKind::Description.default_content());
         assert_eq!((p.blocks[2].role, p.blocks[2].depth), (Role::User, Some(2)));

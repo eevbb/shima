@@ -6,9 +6,11 @@
 //! while with nobody watching and nothing generating.
 
 pub mod actor;
+mod cast;
 pub mod choice;
 pub mod log;
 mod name_strip;
+mod stop_at;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

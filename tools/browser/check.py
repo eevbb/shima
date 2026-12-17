@@ -2888,6 +2888,39 @@ def check_stop(s, ids):
             "and says it was stopped")
 
 
+def check_group_chat(s, ids):
+    print(f"- {s.name} group chat")
+    page, f, w = s.page, s.failures, s.where("group chat")
+    api = s.context.request
+    bran = next(c["id"] for c in api.get("/api/characters").json() if c["name"].startswith("Brannoch"))
+    chat = api.post("/api/chats", data={"characters": [ids["aki"], bran]}).json()
+    f.check(w, chat["title"].startswith("Chat with Aki and Brannoch"), f"named for both ({chat['title']})")
+    s.goto(f"/chat/{chat['id']}")
+    page.wait_for_selector("article.msg")
+    page.locator(".composer textarea").fill("Hello, both of you.")
+    page.locator(".composer button[type=submit]").click()
+    # Both reply, one after the other.
+    page.wait_for_function("document.querySelectorAll('article.msg:not(.streaming)').length === 4", timeout=20000)
+    page.wait_for_selector(".composer button[type=submit]", timeout=10000)
+    replies = page.locator("article.msg.char")
+    names = [replies.nth(i).locator(".name").inner_text() for i in range(replies.count())]
+    f.check(w, len(names) == 3 and names[1] == "Aki" and names[2].startswith("Brannoch"),
+            f"each character replies, in order ({names})")
+    aki_pic = replies.nth(1).locator(".msg-side img.avatar")
+    f.check(w, aki_pic.count() == 1 and ids["aki"] in (aki_pic.get_attribute("src") or ""),
+            "a reply shows its own character's picture")
+    f.check(w, replies.nth(2).locator(".msg-side .avatar.placeholder").count() == 1,
+            "and one without a picture its initial")
+    s.shot("group-chat", whole=False)
+    # The chats list shows both, and either character's filter finds it.
+    for who in (ids["aki"], bran):
+        go(page, f"/?character={who}")
+        row = page.locator(".list-item", has_text=chat["title"])
+        f.check(w, appears(row), f"the chat is listed with each of its characters ({who})")
+    f.check(w, row.locator(".avatars .avatar").count() == 2, "with both pictures")
+    s.no_errors("group chat")
+
+
 def check_chat_info(s, ids):
     print(f"- {s.name} chat info")
     page, f, w = s.page, s.failures, s.where("chat info")
@@ -3768,7 +3801,7 @@ CHECKS = [
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
-    check_recent, check_regexes, check_stop, check_chat_info,
+    check_recent, check_regexes, check_stop, check_chat_info, check_group_chat,
     check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_logs, check_theme_gallery, check_layout_gallery, check_layouts, check_message_settings, check_reasoning,
 ]
 
