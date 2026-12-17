@@ -2455,6 +2455,9 @@ def check_autosave(s, ids):
     f.check(w, field(page, "Scenario").input_value() == "Tab two's scenario.", "a tab shows the other tab's change")
     other.close()
     api.put(f"/api/characters/{ids['aki']}", data=before)
+    # Saved at once, one may be refused (409) and merged: as it should, but
+    # the browser logs it.
+    s.errors[:] = [e for e in s.errors if "status of 409" not in e]
     s.no_errors("autosave")
 
 
