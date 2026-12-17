@@ -1189,6 +1189,9 @@ def check_chat_actions(s, ids):
     editing = page.locator("article.msg.editing")
     f.check(w, editing.evaluate("e => e.classList.contains('char')"), "the author can be changed to the character")
     f.check(w, page.locator("textarea.edit").input_value() == "Draft that must survive", "...and the text is still there")
+    bgs = page.evaluate("[...document.querySelectorAll('article.msg')].map(e => [e.classList.contains('editing'), e.classList.contains('char'), getComputedStyle(e).backgroundColor])")
+    f.check(w, all(bg == next(b for e, c, b in bgs if not e and c == char) for e, char, bg in bgs if e),
+            f"a message looks the same while it's edited ({bgs})")
     s.shot("chat-editing", whole=False)
     editing.locator("button", has_text="Save").click()
     page.wait_for_timeout(400)

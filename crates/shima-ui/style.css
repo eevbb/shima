@@ -734,8 +734,6 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
 .msg .actions { margin-left: auto; display: flex; gap: 2px; opacity: 0.35; transition: opacity 0.15s; }
 .msg:hover .actions, .msg:focus-within .actions, .msg .actions.editing { opacity: 1; }
 .msg .actions.editing { flex-wrap: wrap; justify-content: flex-end; align-items: center; }
-.msg.editing { background: color-mix(in srgb, var(--accent) 5%, transparent); }
-.bubbles .msg.editing { border-radius: var(--radius-lg); }
 .msg header .choose { min-width: 0; }
 .reasoning { padding: var(--sp-1) 10px; border-left: 3px solid var(--border); font-size: 0.9rem; }
 .reasoning summary { color: var(--muted); }
