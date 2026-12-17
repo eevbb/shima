@@ -22,6 +22,9 @@ impl Look for Theme {
     fn id(&self) -> Uuid {
         self.id
     }
+    fn built_in_id(&self) -> Option<Uuid> {
+        self.built_in
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -33,9 +36,6 @@ impl Look for Theme {
     }
     fn built_in() -> Vec<Self> {
         themes::built_in()
-    }
-    fn looks_like(&self, other: &Self) -> bool {
-        Theme::looks_like(self, other)
     }
     fn chosen(settings: &UserSettings) -> Option<Uuid> {
         settings.theme_id

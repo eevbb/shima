@@ -17,6 +17,10 @@ pub struct Theme {
     pub style: Style,
     #[serde(default)]
     pub updated_at: u64,
+    /// The built-in theme it is, exactly (`built_in()`'s id), so a later
+    /// version of shima updates it. Set by the server, as it's saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_in: Option<Uuid>,
 }
 
 impl Theme {
@@ -28,6 +32,7 @@ impl Theme {
             colors: Palette::default(),
             style: Style::default(),
             updated_at: 0,
+            built_in: None,
         }
     }
 

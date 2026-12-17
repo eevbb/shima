@@ -23,6 +23,9 @@ impl Look for Layout {
     fn id(&self) -> Uuid {
         self.id
     }
+    fn built_in_id(&self) -> Option<Uuid> {
+        self.built_in
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -34,9 +37,6 @@ impl Look for Layout {
     }
     fn built_in() -> Vec<Self> {
         layouts::built_in()
-    }
-    fn looks_like(&self, other: &Self) -> bool {
-        Layout::looks_like(self, other)
     }
     fn chosen(settings: &UserSettings) -> Option<Uuid> {
         settings.layout_id

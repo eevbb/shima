@@ -44,12 +44,8 @@ pub trait Look: api::Library + PartialEq + Send + Sync {
     /// A new one, as shima looks without one.
     fn plain(name: &str) -> Self;
     fn built_in() -> Vec<Self>;
-    /// Whether `other` looks the same, its name aside.
-    fn looks_like(&self, other: &Self) -> bool;
-    /// Whether this is one of the built-in ones, as it came.
-    fn is_built_in(&self) -> bool {
-        Self::built_in().iter().any(|b| b.name() == self.name() && b.looks_like(self))
-    }
+    /// The built-in one it's exactly, if any (the server links them).
+    fn built_in_id(&self) -> Option<Uuid>;
     fn chosen(settings: &UserSettings) -> Option<Uuid>;
     fn choose(settings: &mut UserSettings, id: Option<Uuid>);
     /// The stylesheet's variables it sets.
@@ -208,8 +204,8 @@ pub fn looks_page<T: Look>() -> impl IntoView {
         T::built_in()
             .into_iter()
             .map(|original| {
-                let here = list.iter().any(|t| t.name() == original.name() && t.looks_like(&original));
                 let id = original.id();
+                let here = list.iter().any(|t| t.built_in_id() == Some(id));
                 MenuItem::new(format!("Import {}", original.name()), Ic::Download, move || {
                     spawn_local(async move {
                         if let Err(e) = api::restore_in::<T>(id).await {
@@ -252,7 +248,7 @@ pub fn looks_page<T: Look>() -> impl IntoView {
                         {list.into_iter().map(|t| {
                             let id = t.id();
                             let name = t.name().to_owned();
-                            let built_in = t.is_built_in();
+                            let built_in = t.built_in_id().is_some();
                             let copy_it = {
                                 let name = name.clone();
                                 move |_| copy(id, format!("{name} (copy)"))

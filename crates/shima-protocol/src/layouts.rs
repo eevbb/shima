@@ -32,6 +32,10 @@ pub struct Layout {
     /// How wide the chat is at most, in px; `None` = as wide as there's room.
     pub chat_width: Option<u32>,
     pub updated_at: u64,
+    /// The built-in layout it is, exactly (`built_in()`'s id), so a later
+    /// version of shima updates it. Set by the server, as it's saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_in: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +87,7 @@ impl Default for Layout {
             user_right: false,
             chat_width: Some(900),
             updated_at: 0,
+            built_in: None,
         }
     }
 }
@@ -211,7 +216,13 @@ impl Layout {
 
     /// Whether `other` is laid out the same (its name aside).
     pub fn looks_like(&self, other: &Layout) -> bool {
-        let plain = |l: &Layout| Layout { id: Uuid::nil(), name: String::new(), updated_at: 0, ..l.clone() };
+        let plain = |l: &Layout| Layout {
+            id: Uuid::nil(),
+            name: String::new(),
+            updated_at: 0,
+            built_in: None,
+            ..l.clone()
+        };
         plain(self) == plain(other)
     }
 

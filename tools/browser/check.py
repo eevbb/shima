@@ -2912,11 +2912,12 @@ def check_themes(s, ids):
         item("Dark").click()
         f.check(w, appears(row("Dark")), "a deleted one can be imported again")
         dark = [t for t in api.get("/api/themes").json() if t["name"] == "Dark"]
-        f.check(w, len(dark) == 1 and dark[0]["id"] == built_in["Dark"] and dark[0]["updated_at"] == 0,
-                f"as it came, with its id: later versions of shima update it ({dark})")
+        f.check(w, len(dark) == 1 and dark[0]["id"] == built_in["Dark"] and dark[0].get("built_in") == built_in["Dark"],
+                f"as it came, with its id, linked: later versions of shima update it ({dark})")
         light = [t for t in api.get("/api/themes").json() if t["name"] == "Light"]
-        f.check(w, len(light) == 2 and sum(t["id"] == built_in["Light"] for t in light) == 1,
-                "a changed one, beside it as a copy")
+        f.check(w, len(light) == 2 and sum(t["id"] == built_in["Light"] for t in light) == 1
+                and sorted(str(t.get("built_in")) for t in light) == sorted([built_in["Light"], "None"]),
+                f"a changed one, not linked; beside it, a copy that is ({light})")
         for t in api.get("/api/themes").json():
             if t["name"] == "Light" and t["id"] != built_in["Light"]:
                 api.delete(f"/api/themes/{t['id']}")
