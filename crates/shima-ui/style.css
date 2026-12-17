@@ -749,7 +749,8 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
 .reasoning { padding: var(--sp-1) 10px; border-left: 3px solid var(--border); font-size: 0.9rem; }
 .reasoning summary { color: var(--muted); }
 .msg .reasoning .text { color: var(--muted); margin-top: var(--sp-1); font-size: calc(var(--chat-size) * 0.9); }
-.swipes { display: flex; align-items: center; gap: var(--sp-1); }
+/* At the bottom right of the message. */
+.swipes { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-1); }
 .swipe-count {
   background: transparent; border: 1px solid transparent; color: var(--muted); font-size: 0.85rem; font-weight: 400;
   min-height: var(--control-sm); padding: 0 var(--sp-2); font-variant-numeric: tabular-nums;
