@@ -214,11 +214,10 @@ impl LocationProvider for BrowserUrl {
     fn complete_navigation(&self, loc: &LocationChange) {
         let history = window().history().unwrap();
 
-        let current_path = self
-            .path_stack
-            .read_value()
-            .last()
-            .map(|url| url.to_full_path());
+        // shima: upstream's fix, leptos-rs/leptos#5036 (unreleased as of
+        // 0.9.0-rc2). `path_stack` does not follow forward navigations, so it
+        // cannot say which entry the browser shows
+        let current_path = Self::current().ok().map(|url| url.to_full_path());
         let add_to_stack = current_path.as_ref() != Some(&loc.value);
 
         if loc.replace {
@@ -240,17 +239,9 @@ impl LocationProvider for BrowserUrl {
         // add this URL to the "path stack" for detecting back navigations, and
         // unset "navigating back" state
         if let Ok(url) = Self::current() {
-            let mut stack = self.path_stack.write_value();
-            // shima: a replaced entry takes the last one's place, as in the
-            // browser's history. Pushed, the stack would no longer match it:
-            // a later link to the same address then wouldn't make an entry,
-            // and Back would skip the page it came from.
-            match stack.last_mut() {
-                Some(last) if loc.replace => *last = url,
-                _ if add_to_stack => stack.push(url),
-                _ => {}
+            if add_to_stack {
+                self.path_stack.write_value().push(url);
             }
-            drop(stack);
             self.is_back.set(false);
         }
 

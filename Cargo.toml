@@ -42,9 +42,10 @@ codegen-units = 1
 [profile.release.package.shima-ui]
 opt-level = "z"
 
-# The router, with a fix: a replaced address took a new place in its record of
-# the history instead of the last one's, so a later link to that address made
-# no history entry and Back skipped the page before (vendor/leptos_router,
-# marked "shima:"). Drop this once the router fixes it.
+# The router (0.8.17) with upstream's fix leptos-rs/leptos#5036, not yet
+# released: a link to an address the router wrongly thought the browser was
+# showing made no history entry, so Back skipped the page before (from a
+# character opened in the Cast panel, after changing its tab). The change is
+# marked "shima:" in vendor/leptos_router. Drop this for a release with it.
 [patch.crates-io]
 leptos_router = { path = "vendor/leptos_router" }
