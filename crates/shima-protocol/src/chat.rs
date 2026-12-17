@@ -33,19 +33,61 @@ pub enum Author {
         character_id: Option<CharacterId>,
         name: String,
     },
+    /// Several characters, in one reply written for all of them.
+    Cast {
+        members: Vec<CastAuthor>,
+        /// Their names joined ("Aki and Ren").
+        name: String,
+    },
     System,
 }
 
+/// One of the characters a reply is by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CastAuthor {
+    pub character_id: CharacterId,
+    pub name: String,
+}
+
 impl Author {
+    /// A reply by these characters together.
+    pub fn cast(members: Vec<CastAuthor>) -> Self {
+        let name = join_names(members.iter().map(|m| m.name.as_str()));
+        Author::Cast { members, name }
+    }
+
     pub fn name(&self) -> &str {
         match self {
-            Author::User { name, .. } | Author::Character { name, .. } => name,
+            Author::User { name, .. } | Author::Character { name, .. } | Author::Cast { name, .. } => name,
             Author::System => "System",
         }
     }
 
+    /// By a character, or several.
     pub fn is_character(&self) -> bool {
-        matches!(self, Author::Character { .. })
+        matches!(self, Author::Character { .. } | Author::Cast { .. })
+    }
+
+    /// Rename a character in it; answers whether that changed anything.
+    pub fn rename(&mut self, character_id: CharacterId, new: &str) -> bool {
+        match self {
+            Author::Character { character_id: Some(id), name } if *id == character_id && name != new => {
+                new.clone_into(name);
+                true
+            }
+            Author::Cast { members, name } => {
+                let mut changed = false;
+                for m in members.iter_mut().filter(|m| m.character_id == character_id && m.name != new) {
+                    new.clone_into(&mut m.name);
+                    changed = true;
+                }
+                if changed {
+                    *name = join_names(members.iter().map(|m| m.name.as_str()));
+                }
+                changed
+            }
+            _ => false,
+        }
     }
 }
 
@@ -174,6 +216,24 @@ impl Message {
     }
 }
 
+/// How the characters of a chat with several reply to a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyMode {
+    /// Each in a reply of its own, one after another.
+    #[default]
+    EachCharacter,
+    /// All in one reply, written for all of them at once.
+    AllInOne,
+}
+
+impl ReplyMode {
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_default(&self) -> bool {
+        *self == ReplyMode::EachCharacter
+    }
+}
+
 /// One of a chat's characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CastMember {
@@ -212,6 +272,9 @@ pub struct ChatHeader {
     /// its greetings start the chat and its choices are the chat's defaults.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cast: Vec<CastMember>,
+    /// How several characters reply.
+    #[serde(default, skip_serializing_if = "ReplyMode::is_default")]
+    pub replies: ReplyMode,
     pub title: String,
     pub created_at: u64,
     /// The chat this one was branched from, if any.
@@ -239,6 +302,7 @@ impl ChatHeader {
             id,
             owner,
             cast,
+            replies: ReplyMode::EachCharacter,
             title,
             created_at,
             branched_from: None,
@@ -269,6 +333,8 @@ struct HeaderWire {
     /// Before casts: the chat's one character.
     #[serde(default)]
     character_id: Option<CharacterId>,
+    #[serde(default)]
+    replies: ReplyMode,
     title: String,
     created_at: u64,
     #[serde(default)]
@@ -300,6 +366,7 @@ impl From<HeaderWire> for ChatHeader {
             id: w.id,
             owner: w.owner,
             cast,
+            replies: w.replies,
             title: w.title,
             created_at: w.created_at,
             branched_from: w.branched_from,
@@ -414,6 +481,9 @@ pub enum ChatOp {
     /// The cast changed.
     CastSet {
         cast: Vec<CastMember>,
+    },
+    ReplyModeSet {
+        mode: ReplyMode,
     },
     /// A character was renamed: its messages show the new name.
     CharacterRenamed {
@@ -626,15 +696,12 @@ impl Chat {
             }
             ChatOp::CharacterRenamed { character_id, name } => {
                 for m in &mut self.messages {
-                    if let Author::Character { character_id: Some(id), name: old } = &mut m.author
-                        && *id == character_id
-                        && *old != name
-                    {
-                        old.clone_from(&name);
+                    if m.author.rename(character_id, &name) {
                         m.rev = seq;
                     }
                 }
             }
+            ChatOp::ReplyModeSet { mode } => self.header.replies = mode,
         }
         Ok(())
     }
@@ -807,6 +874,9 @@ pub enum ChatCommand {
     /// reply. Someone must be in it.
     SetCast {
         cast: Vec<CastMember>,
+    },
+    SetReplyMode {
+        mode: ReplyMode,
     },
     /// Add an empty message right before `before`, by the same author.
     InsertBefore {
@@ -1067,19 +1137,29 @@ mod tests {
         let mut c = chat();
         let (alice, bob) = (Uuid::from_u128(5), Uuid::from_u128(6));
         let by = |id, name: &str| Author::Character { character_id: Some(id), name: name.into() };
+        let both = Author::cast(vec![
+            CastAuthor { character_id: alice, name: "Alice".into() },
+            CastAuthor { character_id: bob, name: "Bob".into() },
+        ]);
+        assert_eq!(both.name(), "Alice and Bob");
         for (seq, (id, author)) in
-            [(10, by(alice, "Alice")), (11, by(bob, "Bob")), (12, Author::System)].into_iter().enumerate()
+            [(10, by(alice, "Alice")), (11, by(bob, "Bob")), (12, Author::System), (13, both)]
+                .into_iter()
+                .enumerate()
         {
             let message = Message::new(Uuid::from_u128(id), author, Swipe::new("hi", 0));
             c.apply(ev(seq as u64 + 1, ChatOp::MessageAdded { message })).unwrap();
         }
         let before = c.updated_at;
-        c.apply(ev(4, ChatOp::CharacterRenamed { character_id: alice, name: "Alicia".into() })).unwrap();
+        c.apply(ev(5, ChatOp::CharacterRenamed { character_id: alice, name: "Alicia".into() })).unwrap();
         let names: Vec<_> = c.messages.iter().map(|m| (m.author.name().to_owned(), m.rev)).collect();
-        assert_eq!(names, [("Alicia".into(), 4), ("Bob".into(), 2), ("System".into(), 3)]);
+        assert_eq!(
+            names,
+            [("Alicia".into(), 5), ("Bob".into(), 2), ("System".into(), 3), ("Alicia and Bob".into(), 5)]
+        );
         // Tidying old messages doesn't make the chat recent.
         assert_eq!(c.updated_at, before);
-        assert_eq!(c.seq, 4);
+        assert_eq!(c.seq, 5);
     }
 
     #[test]

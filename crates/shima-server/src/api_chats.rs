@@ -62,7 +62,7 @@ async fn regexes(
     let settings = state.settings.get(user.id).await;
     let lead = chat.lead().map(|c| c.character_id);
     let preset = crate::chats::choice::preset(&state, &settings, lead).await.0;
-    let mut scripts = crate::chats::actor::regex_scripts(&state, &settings, &preset, None).await;
+    let mut scripts = crate::chats::actor::regex_scripts(&state, &settings, &preset, &[]).await;
     let mut character = Vec::new();
     for member in &chat.cast {
         for used in state.characters.regexes(member.character_id).await {

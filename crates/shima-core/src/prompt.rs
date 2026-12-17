@@ -11,6 +11,7 @@ use crate::card::CharacterCard;
 use crate::lorebook::activate::{LoreSource, Placement, ScanInput, activate};
 use crate::macros::{MapEnv, RenderMode, render};
 use crate::tokens::{self, Tokenizer};
+use shima_protocol::chat::join_names;
 
 #[derive(Debug, Clone, Copy)]
 pub struct HistoryEntry<'a> {
@@ -28,6 +29,11 @@ pub struct PromptInput<'a> {
     /// are several (then the history's messages always start with their
     /// writer's name, and the group nudge is sent).
     pub group: &'a [&'a str],
+    /// For a reply written for several characters at once, their cards
+    /// (`card` is the lead's): the character blocks go in once for each,
+    /// `{{char}}` elsewhere is all their names, and cards don't replace the
+    /// main prompt or post-history instructions. Empty otherwise.
+    pub together: &'a [&'a CharacterCard],
     /// `{{user}}`
     pub user_name: &'a str,
     pub persona: &'a str,
@@ -73,7 +79,6 @@ pub fn macro_env(card: &CharacterCard, user_name: &str, persona: &str, seed: u64
 /// The macros for a chat's characters: `{{group}}` (all of them) and
 /// `{{notchar}}` (all but `{{char}}`). Without a group, the character alone.
 pub fn set_group(env: &mut MapEnv, char_name: &str, group: &[&str]) {
-    use shima_protocol::chat::join_names;
     if group.is_empty() {
         env.set("group", char_name);
         env.set("notchar", "");
@@ -105,18 +110,20 @@ fn render_part(template: &str, block: &PromptBlock, env: &mut MapEnv) -> Option<
     (!text.is_empty()).then(|| part(block.role, text.to_owned(), block))
 }
 
-/// What one (non-history) block renders to: usually one part, none if its
-/// source is empty, one per dialogue for examples.
+/// What one (non-history) block renders to for `card`: usually one part,
+/// none if its source is empty, one per dialogue for examples.
 fn render_block(
     block: &PromptBlock,
+    card: &CharacterCard,
     input: &PromptInput<'_>,
     lore: &Lore,
     env: &mut MapEnv,
 ) -> Vec<PromptPart> {
-    let d = &input.card.data;
+    let d = &card.data;
     // A card prompt replaces the block, with {{original}} standing for it.
+    let overrides = input.together.is_empty();
     let with_card_override = |card_text: &str, env: &mut MapEnv| {
-        if block.allow_card_override && !card_text.trim().is_empty() {
+        if block.allow_card_override && overrides && !card_text.trim().is_empty() {
             let original = render(&block.content, env, RenderMode::Prompt);
             env.set("original", original.trim());
             let out = render_part(card_text, block, env);
@@ -257,6 +264,22 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
     let mut lore = scan_lore(input);
     let mut env = macro_env(input.card, input.user_name, input.persona, input.seed);
     set_group(&mut env, input.card.display_name(), input.group);
+    if !input.together.is_empty() {
+        let names: Vec<&str> = input.together.iter().map(|c| c.display_name()).collect();
+        env.set("char", join_names(names.iter().copied()));
+        env.set("notchar", join_names(input.group.iter().copied().filter(|n| !names.contains(n))));
+    }
+    // The blocks a reply for several characters has once for each.
+    let per_card = |kind| {
+        !input.together.is_empty()
+            && matches!(
+                kind,
+                BlockKind::Description
+                    | BlockKind::Personality
+                    | BlockKind::Scenario
+                    | BlockKind::ExampleDialogue
+            )
+    };
     let names = preset.reply.names_in_prompt || input.group.len() > 1;
 
     // Blocks before and after the history, and those injected at a depth.
@@ -271,7 +294,18 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
             has_history = true;
             continue;
         }
-        let parts = render_block(block, input, &lore, &mut env).into_iter().map(|mut part| {
+        let rendered = if per_card(block.kind) {
+            let mut parts = Vec::new();
+            for card in input.together {
+                let mut env = macro_env(card, input.user_name, input.persona, input.seed);
+                set_group(&mut env, card.display_name(), input.group);
+                parts.extend(render_block(block, card, input, &lore, &mut env));
+            }
+            parts
+        } else {
+            render_block(block, input.card, input, &lore, &mut env)
+        };
+        let parts = rendered.into_iter().map(|mut part| {
             part.tokens = message_tokens(tokenizer, &part.content);
             let example = (block.kind == BlockKind::ExampleDialogue).then(|| {
                 examples_total += 1;
@@ -407,6 +441,7 @@ mod tests {
             preset,
             card,
             group: &[],
+            together: &[],
             user_name: "Mo",
             persona: "",
             history,
@@ -480,6 +515,36 @@ mod tests {
         let nudge = t.iter().position(|t| *t == "[Write the next reply only as Aki.]").expect("the nudge");
         assert_eq!(nudge, t.len() - 2, "after the post-history instructions ({t:?})");
         assert_eq!(t.last(), Some(&"Aki with Ren and Mio, in Ren, Aki and Mio."));
+    }
+
+    #[test]
+    fn a_reply_for_several_has_each_card() {
+        let (aki, preset) = (card(), Preset::default_named("Default"));
+        let mut ren = card();
+        ren.data.name = "Ren".into();
+        ren.data.description = "{{char}} is a wolf.".into();
+        ren.data.scenario = String::new();
+        ren.data.mes_example = String::new();
+        let history = [h(Role::User, "Hello")];
+        let out = assemble(&PromptInput {
+            group: &["Aki", "Ren", "Mio"],
+            together: &[&aki, &ren],
+            ..input(&preset, &aki, &history)
+        });
+        assert_eq!(
+            texts(&out),
+            [
+                "Write Aki and Ren's next reply in a fictional chat between Aki and Ren and Mo. Stay in \
+                 character, and write one reply only.",
+                "Aki's description:\nAki is a fox.",
+                "Ren's description:\nRen is a wolf.",
+                "Scenario:\nMo meets Aki.",
+                "Example dialogue:\nMo: hi\nAki: hello",
+                "Ann: Hello",
+                // No card's post-history instructions: each is for one character.
+                "[Write the next reply only as Aki and Ren.]",
+            ]
+        );
     }
 
     #[test]

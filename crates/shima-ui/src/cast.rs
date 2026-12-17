@@ -2,7 +2,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shima_protocol::chat::{CastMember, ChatCommand, NewChat, join_names};
+use shima_protocol::chat::{CastMember, ChatCommand, NewChat, ReplyMode, join_names};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -35,12 +35,12 @@ fn percent(s: &str) -> Result<u8, ()> {
 
 /// Pictures overlapping, the first on top; one alone as it is.
 pub fn stacked(list: Vec<(String, Option<String>)>) -> AnyView {
-    let one = list.len() == 1;
+    let count = list.len().min(3);
     let avatars = list.into_iter().take(3).map(|(name, url)| view! { <Avatar name url /> });
-    if one {
+    if count == 1 {
         return avatars.collect_view().into_any();
     }
-    view! { <span class="avatars">{avatars.collect_view()}</span> }.into_any()
+    view! { <span class="avatars" style:--count=count.to_string()>{avatars.collect_view()}</span> }.into_any()
 }
 
 /// The cast, to change: who's in it and in what order (the first leads),
@@ -48,6 +48,9 @@ pub fn stacked(list: Vec<(String, Option<String>)>) -> AnyView {
 #[component]
 pub fn CastEditor(
     #[prop(into)] members: Signal<Vec<Member>>,
+    /// How the cast replies.
+    #[prop(into)]
+    replies: Signal<ReplyMode>,
     run: Callback<ChatCommand>,
     /// A reply is being written.
     #[prop(into)]
@@ -185,8 +188,28 @@ pub fn CastEditor(
         }
     };
 
+    let modes = [
+        (ReplyMode::EachCharacter, "One each", "Each character replies in a message of its own"),
+        (
+            ReplyMode::AllInOne,
+            "All in one",
+            "One message has every reply, written from all their cards at once",
+        ),
+    ];
     view! {
         <div class="stack tight cast-editor">
+            {move || group().then(|| view! {
+                <div class="row cast-replies">
+                    <span class="grow">"Replies"</span>
+                    <div class="segmented" role="group" aria-label="Replies">
+                        {modes.map(|(mode, text, hint)| view! {
+                            <button type="button" class="small" title=hint
+                                aria-pressed=move || (replies.get() == mode).to_string()
+                                on:click=move |_| run.run(ChatCommand::SetReplyMode { mode })>{text}</button>
+                        })}
+                    </div>
+                </div>
+            })}
             <ul class="cast-list" node_ref=reorder.list()>
                 {move || reorder.arrange(members.get(), |m| m.id).into_iter().map(row).collect_view()}
             </ul>

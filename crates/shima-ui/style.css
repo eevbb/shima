@@ -453,6 +453,8 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 .avatars > .avatar:nth-child(1) { z-index: 3; }
 .avatars > .avatar:nth-child(2) { z-index: 2; }
 .avatars > .avatar:nth-child(3) { z-index: 1; }
+/* Beside a message, as wide together as one picture. */
+.msg-side .avatars > .avatar { --avatar: calc(var(--chat-avatar) / (1 + 0.6 * (var(--count) - 1))); }
 
 /* Saving as you go (autosave.rs): Revert changes, Checkpoint, and the
    status, wide enough for "Saving…" so the buttons stay put. */

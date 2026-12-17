@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use shima_protocol::UserInfo;
 use shima_protocol::characters::CharacterFields;
-use shima_protocol::chat::{Author, CastMember, ChatCommand, ChatOp, GenerationOutcome};
+use shima_protocol::chat::{Author, CastMember, ChatCommand, ChatOp, GenerationOutcome, ReplyMode};
 use shima_protocol::connections::{AuthHeader, ConnectionInput, ProviderKind};
 use shima_protocol::settings::{Persona, UserSettings};
 use shima_protocol::ws::{ChatSync, ServerMsg};
@@ -575,5 +575,65 @@ async fn a_cast_replies_in_turn_each_as_itself() {
         _ => None,
     });
     assert!(error.await.is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_cast_can_reply_all_in_one() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(sse(&["Aki: Sure.", "\nRen: Me too", "\nMo: And me"]), "text/event-stream"),
+        )
+        .mount(&mock)
+        .await;
+    let (state, user, dir) = setup(&mock.uri()).await;
+    let new = |name: &str| CharacterFields {
+        name: name.into(),
+        description: format!("{name} is here."),
+        first_mes: format!("{name} waves."),
+        ..Default::default()
+    };
+    let aki = state.characters.create(new("Aki")).await.unwrap();
+    let ren = state.characters.create(new("Ren")).await.unwrap();
+    let chat = state.chats.create(&state, &user, vec![aki, ren], None).await.unwrap();
+
+    let mut c = Client::new();
+    let subscribe = ActorMsg::Subscribe { conn: c.id, user: user.clone(), since: None, outbox: c.tx.clone() };
+    state.chats.send(&state, chat.id, subscribe).ok().unwrap();
+    let command = |request_id, command| ActorMsg::Command {
+        user: user.clone(),
+        request_id,
+        command,
+        outbox: c.tx.clone(),
+    };
+    let mode = ChatCommand::SetReplyMode { mode: ReplyMode::AllInOne };
+    state.chats.send(&state, chat.id, command(1, mode)).ok().unwrap();
+    let send = ChatCommand::Send { text: "Hi all".into(), as_character: None, reply_as: None };
+    state.chats.send(&state, chat.id, command(2, send)).ok().unwrap();
+    let outcome =
+        c.until(|m| if let ServerMsg::GenerationEnded { outcome, .. } = m { Some(outcome) } else { None });
+    assert_eq!(outcome.await, GenerationOutcome::Done);
+
+    // One reply, by both, cut only where you'd speak.
+    let chat_now = state.chats.snapshot(&state, chat.id).await.unwrap();
+    assert_eq!(chat_now.header.replies, ReplyMode::AllInOne);
+    assert_eq!(chat_now.messages.len(), 3);
+    let last = chat_now.messages.last().unwrap();
+    assert_eq!(last.text(), "Aki: Sure.\nRen: Me too");
+    let Author::Cast { members, name } = &last.author else { panic!("{:?}", last.author) };
+    assert_eq!(name, "Aki and Ren");
+    assert_eq!(members.iter().map(|m| m.character_id).collect::<Vec<_>>(), [aki, ren]);
+
+    // Both cards, and the nudge for both.
+    let requests = mock.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    let texts: Vec<&str> =
+        body["messages"].as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap()).collect();
+    let all = texts.join("\n");
+    assert!(all.contains("Aki is here.") && all.contains("Ren is here."), "{texts:?}");
+    assert_eq!(*texts.last().unwrap(), "[Write the next reply only as Aki and Ren.]");
     std::fs::remove_dir_all(dir).unwrap();
 }

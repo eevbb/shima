@@ -19,8 +19,8 @@ use shima_core::lorebook::activate::LoreSource;
 use shima_core::prompt::{HistoryEntry, PromptInput};
 use shima_protocol::characters::card_lorebook_name;
 use shima_protocol::chat::{
-    Author, AuthorChoice, CharacterId, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary, GenInfo,
-    Generation, GenerationKind, GenerationOutcome, Message, MessageId, Swipe,
+    Author, AuthorChoice, CastAuthor, CharacterId, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary,
+    GenInfo, Generation, GenerationKind, GenerationOutcome, Message, MessageId, ReplyMode, Swipe,
 };
 use shima_protocol::connections::ProviderKind;
 use shima_protocol::logs::{LogState, LogWhat};
@@ -142,18 +142,22 @@ pub fn playing(user: &UserInfo, settings: &UserSettings, chosen: Option<Uuid>) -
 }
 
 /// A chat's regex scripts that are switched on, in the order they run:
-/// the user's global ones, the preset's, then the character's.
+/// the user's global ones, the preset's, then these characters' (each once).
 pub async fn regex_scripts(
     state: &AppState,
     settings: &UserSettings,
     preset: &Preset,
-    character_id: Option<Uuid>,
+    characters: &[CharacterId],
 ) -> Vec<RegexScript> {
     let regexes = &state.regexes;
     let mut scripts = regexes.enabled(&settings.regexes).await;
     scripts.extend(regexes.enabled(&preset.regexes).await);
-    if let Some(id) = character_id {
-        scripts.extend(regexes.enabled(&state.characters.regexes(id).await).await);
+    for id in characters {
+        for script in regexes.enabled(&state.characters.regexes(*id).await).await {
+            if !scripts.iter().any(|s| s.id == script.id) {
+                scripts.push(script);
+            }
+        }
     }
     scripts
 }
@@ -199,17 +203,27 @@ struct Prepared {
     prompt: PromptContext,
 }
 
+/// Who a reply is by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Speaker {
+    One(CharacterId),
+    /// The cast at once: those not muted.
+    All,
+}
+
 /// Replies still to write, one after another, after the one being written.
 struct Queue {
     user: UserInfo,
-    speakers: VecDeque<CharacterId>,
+    speakers: VecDeque<Speaker>,
 }
 
 /// What the prompt is built from.
 struct PromptContext {
-    /// The character replying, and its card.
-    speaker: CharacterId,
+    speaker: Speaker,
+    /// The card of the character replying (the lead's, for a reply by all).
     card: Arc<CharacterCard>,
+    /// For a reply by all, the characters it's by.
+    together: Vec<(CharacterId, Arc<CharacterCard>)>,
     /// The names of the chat's characters, when there are several.
     group: Vec<String>,
     tokenizer: Tokenizer,
@@ -235,13 +249,36 @@ impl PromptContext {
         self.group.iter().map(String::as_str).collect()
     }
 
+    /// The names of the characters the reply is by.
+    fn names(&self) -> Vec<&str> {
+        match self.speaker {
+            Speaker::One(_) => vec![self.card.display_name()],
+            Speaker::All => self.together.iter().map(|(_, c)| c.display_name()).collect(),
+        }
+    }
+
     /// Where the reply ends: where someone else's line starts, in a group
     /// (where the history has names).
     fn stop(&self) -> StopAt {
-        let me = self.card.display_name();
-        let others = self.group.iter().map(String::as_str).filter(|n| *n != me);
+        let mine = self.names();
+        let others = self.group.iter().map(String::as_str).filter(|n| !mine.contains(n));
         let you = std::iter::once(self.playing.name.as_str());
         StopAt::new(others.chain(you).filter(|_| !self.group.is_empty()))
+    }
+
+    /// Who the reply is by.
+    fn author(&self) -> Author {
+        match self.speaker {
+            Speaker::One(id) => {
+                Author::Character { character_id: Some(id), name: self.card.data.name.clone() }
+            }
+            Speaker::All => Author::cast(
+                self.together
+                    .iter()
+                    .map(|(id, c)| CastAuthor { character_id: *id, name: c.data.name.clone() })
+                    .collect(),
+            ),
+        }
     }
 }
 
@@ -315,7 +352,7 @@ async fn next_gen_msg(running: &mut Option<Running>) -> GenMsg {
 fn role_of(author: &Author) -> Role {
     match author {
         Author::User { .. } => Role::User,
-        Author::Character { .. } => Role::Assistant,
+        Author::Character { .. } | Author::Cast { .. } => Role::Assistant,
         Author::System => Role::System,
     }
 }
@@ -357,9 +394,7 @@ impl Actor {
             }
             ActorMsg::Preview { user, preset, reply } => {
                 let result = if self.chat.header.owner == user.id {
-                    let header = &self.chat.header;
-                    let speaker = super::cast::next(&header.cast, self.last_character()).or(header.lead());
-                    match speaker {
+                    match self.next_speaker() {
                         Some(speaker) => self.prompt_context(&user, preset.map(|p| *p), speaker).await,
                         None => Err("This chat has no character.".to_owned()),
                     }
@@ -372,19 +407,14 @@ impl Actor {
             ActorMsg::RenameCharacter { user, character_id, name, reply } => {
                 let owner = self.chat.header.owner == user.id;
                 // A reply being written lands with the new name too.
-                if let Some(Author::Character { character_id: Some(id), name: old }) =
-                    self.running.as_mut().map(|r| &mut r.generation.author)
+                if let Some(running) = self.running.as_mut()
                     && owner
-                    && *id == character_id
                 {
-                    old.clone_from(&name);
+                    running.generation.author.rename(character_id, &name);
                 }
                 let result = if !owner {
                     Err("You can't change this chat.".to_owned())
-                } else if self.chat.messages.iter().any(|m| {
-                    matches!(&m.author, Author::Character { character_id: Some(id), name: old }
-                        if *id == character_id && *old != name)
-                }) {
+                } else if self.chat.messages.iter().any(|m| m.author.clone().rename(character_id, &name)) {
                     let op = ChatOp::CharacterRenamed { character_id, name };
                     self.commit(vec![op], Some(user.id)).await.map(|()| true)
                 } else {
@@ -537,7 +567,7 @@ impl Actor {
                 self.check_idle()?;
                 // Another swipe is by the same character. After a user
                 // message there is nothing to swipe: new replies.
-                match self.last_character() {
+                match self.last_speaker() {
                     Some(speaker) => {
                         let prepared = self.prepare(user, speaker).await?;
                         self.start(prepared, user, GenerationKind::Swipe);
@@ -549,7 +579,7 @@ impl Actor {
             ChatCommand::Continue => {
                 self.check_idle()?;
                 let speaker =
-                    self.last_character().ok_or("Only a character's last message can be continued.")?;
+                    self.last_speaker().ok_or("Only a character's last message can be continued.")?;
                 let prepared = self.prepare(user, speaker).await?;
                 self.start(prepared, user, GenerationKind::Continue);
                 Ok(())
@@ -708,6 +738,12 @@ impl Actor {
                 }
                 self.commit(vec![ChatOp::CastSet { cast }], by).await
             }
+            ChatCommand::SetReplyMode { mode } => {
+                if mode == self.chat.header.replies {
+                    return Ok(());
+                }
+                self.commit(vec![ChatOp::ReplyModeSet { mode }], by).await
+            }
         }
     }
 
@@ -719,22 +755,47 @@ impl Actor {
         playing
     }
 
-    /// The character the last message is by, if it's a character's (the
+    /// The character the last message is by, if it's one character's (the
     /// lead, for one that doesn't say which).
     fn last_character(&self) -> Option<CharacterId> {
+        match self.last_speaker()? {
+            Speaker::One(id) => Some(id),
+            Speaker::All => None,
+        }
+    }
+
+    /// Who the last message is by, if by characters.
+    fn last_speaker(&self) -> Option<Speaker> {
         match &self.chat.messages.last()?.author {
-            Author::Character { character_id, .. } => character_id.or(self.chat.header.lead()),
+            Author::Character { character_id, .. } => {
+                character_id.or(self.chat.header.lead()).map(Speaker::One)
+            }
+            Author::Cast { .. } => Some(Speaker::All),
             _ => None,
         }
     }
 
-    /// The characters that reply now: `reply_as` alone, or as the cast
-    /// decides.
+    /// Whether the cast replies all at once.
+    fn together(&self) -> bool {
+        let header = &self.chat.header;
+        header.replies == ReplyMode::AllInOne && header.cast.len() > 1
+    }
+
+    /// Who the next reply would be by if every chance came up, for previews.
+    fn next_speaker(&self) -> Option<Speaker> {
+        let header = &self.chat.header;
+        if self.together() {
+            return Some(Speaker::All);
+        }
+        super::cast::next(&header.cast, self.last_character()).or(header.lead()).map(Speaker::One)
+    }
+
+    /// Who replies now: `reply_as` alone, or as the cast decides.
     fn speakers(
         &self,
         reply_as: Option<CharacterId>,
         last: Option<CharacterId>,
-    ) -> Result<VecDeque<CharacterId>, String> {
+    ) -> Result<VecDeque<Speaker>, String> {
         let header = &self.chat.header;
         if header.cast.is_empty() {
             return Err("This chat has no character.".into());
@@ -743,10 +804,14 @@ impl Actor {
             if !header.in_cast(id) {
                 return Err("That character isn't in this chat.".into());
             }
-            return Ok(VecDeque::from([id]));
+            return Ok(VecDeque::from([Speaker::One(id)]));
+        }
+        if self.together() {
+            let anyone = header.cast.iter().any(|m| !m.muted);
+            return Ok(anyone.then_some(Speaker::All).into_iter().collect());
         }
         let rolls = super::cast::rolls(Uuid::new_v4().as_u64_pair().0);
-        Ok(super::cast::speakers(&header.cast, last, rolls).into())
+        Ok(super::cast::speakers(&header.cast, last, rolls).into_iter().map(Speaker::One).collect())
     }
 
     /// New replies at the end.
@@ -759,7 +824,7 @@ impl Actor {
     }
 
     /// Write a reply, then one by each of `then`, in turn.
-    fn reply(&mut self, user: &UserInfo, first: Prepared, then: VecDeque<CharacterId>) {
+    fn reply(&mut self, user: &UserInfo, first: Prepared, then: VecDeque<Speaker>) {
         self.start(first, user, GenerationKind::New);
         self.queue = (!then.is_empty()).then(|| Queue { user: user.clone(), speakers: then });
     }
@@ -775,7 +840,9 @@ impl Actor {
                 self.queue = Some(queue);
             }
             let header = &self.chat.header;
-            if !header.cast.iter().any(|m| m.character_id == speaker && !m.muted) {
+            if let Speaker::One(id) = speaker
+                && !header.cast.iter().any(|m| m.character_id == id && !m.muted)
+            {
                 continue;
             }
             match self.prepare(&user, speaker).await {
@@ -804,18 +871,45 @@ impl Actor {
         Ok(Author::Character { character_id: Some(id), name })
     }
 
-    /// What a reply by `speaker` is written from: its card, lorebooks and
+    /// What a reply by `speaker` is written from: its cards, lorebooks and
     /// regex scripts, with the chat's preset (the lead's choice).
     async fn prompt_context(
         &self,
         user: &UserInfo,
         preset: Option<Preset>,
-        speaker: CharacterId,
+        speaker: Speaker,
     ) -> Result<PromptContext, String> {
         let state = &self.state;
         let settings = state.settings.get(user.id).await;
         let header = &self.chat.header;
-        let card = state.characters.card(speaker).await.ok_or(if header.cast.len() > 1 {
+        // Those it's by: all but the muted, for all (all, if everyone is).
+        let ids: Vec<CharacterId> = match speaker {
+            Speaker::One(id) => vec![id],
+            Speaker::All => {
+                let unmuted = header.cast.iter().filter(|m| !m.muted).map(|m| m.character_id);
+                let unmuted: Vec<_> = unmuted.collect();
+                if unmuted.is_empty() {
+                    header.cast.iter().map(|m| m.character_id).collect()
+                } else {
+                    unmuted
+                }
+            }
+        };
+        let mut cards = Vec::new();
+        for id in ids {
+            if let Some(card) = state.characters.card(id).await {
+                cards.push((id, card));
+            }
+        }
+        let card = match speaker {
+            Speaker::One(_) => cards.first().map(|(_, c)| c.clone()),
+            Speaker::All => match header.lead() {
+                Some(lead) => state.characters.card(lead).await,
+                None => None,
+            }
+            .or_else(|| cards.first().map(|(_, c)| c.clone())),
+        };
+        let card = card.ok_or(if header.cast.len() > 1 {
             "That character was deleted, so it can't reply."
         } else {
             "This chat's character was deleted, so it can't reply."
@@ -834,11 +928,6 @@ impl Actor {
         }
 
         // Ties in the lorebook budget go to the earlier book.
-        let embedded =
-            card.data.character_book.as_ref().filter(|_| !header.cards_lorebook_off.contains(&speaker)).map(
-                |book| (card_lorebook_name(&card.data.name, book.name.as_deref()), Arc::new(book.clone())),
-            );
-        let linked = state.characters.linked_lorebooks(speaker).await;
         let chat_books = &self.chat.header.lorebooks;
         let mut books = Vec::new();
         // Left out of the chat: as if already added.
@@ -855,17 +944,28 @@ impl Actor {
             }
         };
         add_books(chat_books, &mut books).await;
-        books.extend(embedded);
-        add_books(&linked, &mut books).await;
+        // Each character's: its card's (unless left out), then linked ones.
+        for (id, card) in &cards {
+            if let Some(book) =
+                card.data.character_book.as_ref().filter(|_| !header.cards_lorebook_off.contains(id))
+            {
+                let name = card_lorebook_name(&card.data.name, book.name.as_deref());
+                books.push((name, Arc::new(book.clone())));
+            }
+            add_books(&state.characters.linked_lorebooks(*id).await, &mut books).await;
+        }
         add_books(&settings.lorebook_ids, &mut books).await;
         let playing = playing(user, &settings, header.persona_id);
         let tokenizer = super::choice::tokenizer(state, &settings).await;
-        let scripts = regex_scripts(state, &settings, &preset, Some(speaker)).await;
-        Ok(PromptContext { speaker, card, group, tokenizer, playing, preset, books, scripts })
+        let ids: Vec<CharacterId> = cards.iter().map(|(id, _)| *id).collect();
+        let scripts = regex_scripts(state, &settings, &preset, &ids).await;
+        let together = if speaker == Speaker::All { cards } else { Vec::new() };
+        Ok(PromptContext { speaker, card, together, group, tokenizer, playing, preset, books, scripts })
     }
 
     async fn regex_scripts(&self, settings: &UserSettings, preset: &Preset) -> Vec<RegexScript> {
-        regex_scripts(&self.state, settings, preset, self.chat.header.lead()).await
+        let lead: Vec<CharacterId> = self.chat.header.lead().into_iter().collect();
+        regex_scripts(&self.state, settings, preset, &lead).await
     }
 
     /// `text` as the regex scripts that rewrite messages leave it, for a
@@ -897,7 +997,7 @@ impl Actor {
     }
 
     /// Everything for a reply by `speaker`.
-    async fn prepare(&self, user: &UserInfo, speaker: CharacterId) -> Result<Prepared, String> {
+    async fn prepare(&self, user: &UserInfo, speaker: Speaker) -> Result<Prepared, String> {
         let state = &self.state;
         let settings = state.settings.get(user.id).await;
         let connections = state.connections.list().await;
@@ -942,7 +1042,11 @@ impl Actor {
         let history: Vec<HistoryEntry<'_>> = messages[..history_len]
             .iter()
             .zip(&texts)
-            .map(|(m, text)| HistoryEntry { role: role_of(&m.author), name: m.author.name(), text })
+            .map(|(m, text)| {
+                // A reply by several has their names in it already.
+                let name = if matches!(m.author, Author::Cast { .. }) { "" } else { m.author.name() };
+                HistoryEntry { role: role_of(&m.author), name, text }
+            })
             .collect();
         let lore: Vec<LoreSource<'_>> =
             ctx.books.iter().map(|(name, book)| LoreSource { name, book }).collect();
@@ -951,10 +1055,12 @@ impl Actor {
             .first()
             .filter(|m| matches!(m.author, Author::Character { .. }))
             .map(|m| m.active);
+        let together: Vec<&CharacterCard> = ctx.together.iter().map(|(_, c)| c.as_ref()).collect();
         shima_core::prompt::assemble(&PromptInput {
             preset: &ctx.preset,
             card: &ctx.card,
             group: &ctx.group_names(),
+            together: &together,
             user_name: &ctx.playing.name,
             persona: &ctx.playing.description,
             history: &history,
@@ -1019,10 +1125,7 @@ impl Actor {
             id: Uuid::new_v4(),
             kind,
             target: target.map(|m| m.id),
-            author: Author::Character {
-                character_id: Some(p.prompt.speaker),
-                name: p.prompt.card.data.name.clone(),
-            },
+            author: p.prompt.author(),
             started_at: now_ms(),
             by: Some(user.id),
             text: String::new(),
@@ -1062,9 +1165,10 @@ impl Actor {
             base_reasoning,
             base_reasoning_ms,
             // A continued reply already has its start.
+            // A reply by several has their names in it.
             strip: NameStrip::new(
                 &p.prompt.card.data.name,
-                reply.strip_char_name && kind != GenerationKind::Continue,
+                reply.strip_char_name && kind != GenerationKind::Continue && p.prompt.speaker != Speaker::All,
             ),
             stop: p.prompt.stop(),
             keep_reasoning: reply.show_reasoning,

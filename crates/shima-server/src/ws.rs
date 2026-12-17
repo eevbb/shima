@@ -76,7 +76,7 @@ impl Conn {
                 };
                 if let Err(msg) = state.chats.send(state, chat_id, msg) {
                     self.watching.remove(&chat_id);
-                    actor::reject(chat_id, msg, "There is no such chat.");
+                    actor::reject(chat_id, *msg, "There is no such chat.");
                 }
             }
             ClientMsg::Unsubscribe { chat_id } => {
@@ -92,7 +92,7 @@ impl Conn {
                     outbox: self.outbox.clone(),
                 };
                 if let Err(msg) = state.chats.send(state, chat_id, msg) {
-                    actor::reject(chat_id, msg, "There is no such chat.");
+                    actor::reject(chat_id, *msg, "There is no such chat.");
                 }
             }
         }

@@ -183,7 +183,7 @@ pub fn ChatsPage() -> impl IntoView {
             }
         });
     };
-    let picker = move || {
+    let pick_list = move || {
         picking.get().then(|| {
             view! {
                 <section class="card">
@@ -193,7 +193,7 @@ pub fn ChatsPage() -> impl IntoView {
                         {move || grouping.get().then(|| view! {
                             <button
                                 title="The first picked leads: its greetings start the chat"
-                                disabled=move || picked.with(|p| p.len() < 2)
+                                disabled={move || picked.with(|p| p.len() < 2)}
                                 on:click=start_group
                             >
                                 "Start"
@@ -298,7 +298,7 @@ pub fn ChatsPage() -> impl IntoView {
                 </Actions>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
-            {picker}
+            {pick_list}
             <div class="row">
                 <Choose
                     label="Show chats with"

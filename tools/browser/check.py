@@ -2961,6 +2961,19 @@ def check_group_chat(s, ids):
     cast_panel(True)
     page.locator(".cast-editor button", has_text="Unmute all").click()
     page.wait_for_function("document.querySelectorAll('.cast-member.muted').length === 0", timeout=5000)
+    # All in one: one reply, by both.
+    page.locator(".cast-replies button", has_text="All in one").click()
+    page.locator(".cast-replies button[aria-pressed=true]", has_text="All in one").wait_for(timeout=5000)
+    cast_panel(False)
+    page.locator(".composer textarea").fill("Together now.")
+    page.locator(".composer button[type=submit]").click()
+    settled(9)
+    page.wait_for_timeout(500)
+    last = page.locator("article.msg").last
+    f.check(w, page.locator("article.msg").count() == 9 and last_name().startswith("Aki and Brannoch"),
+            f"all in one: one reply, by both ({last_name()})")
+    f.check(w, last.locator(".msg-side .avatars .avatar").count() == 2, "with both pictures")
+    s.shot("group-together", whole=False)
 
     # The chats list shows both, and either character's filter finds it.
     for who in (ids["aki"], bran):

@@ -105,9 +105,9 @@ impl ChatHub {
 
     /// Deliver a message to a chat's actor, starting it if needed. Gives the
     /// message back if there is no such chat.
-    pub fn send(&self, state: &AppState, id: ChatId, msg: ActorMsg) -> Result<(), ActorMsg> {
+    pub fn send(&self, state: &AppState, id: ChatId, msg: ActorMsg) -> Result<(), Box<ActorMsg>> {
         if !self.index.read().unwrap_or_else(PoisonError::into_inner).contains_key(&id) {
-            return Err(msg);
+            return Err(Box::new(msg));
         }
         // Holding the lock while sending means an actor that is retiring
         // (which takes the same lock) either sees this message or is gone.

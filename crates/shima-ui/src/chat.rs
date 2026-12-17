@@ -169,6 +169,19 @@ impl Ctx {
         }
     }
 
+    /// The pictures of the characters a reply is by.
+    fn character_pictures(self, author: &Author) -> AnyView {
+        match author {
+            Author::Cast { members, .. } => stacked(
+                members.iter().map(|m| (m.name.clone(), self.picture(Some(m.character_id)))).collect(),
+            ),
+            Author::Character { character_id, name } => {
+                view! { <Avatar name=name.clone() url=self.picture(*character_id) /> }.into_any()
+            }
+            other => view! { <Avatar name=other.name().to_owned() url=None /> }.into_any(),
+        }
+    }
+
     /// The characters, to pick as a message's author.
     fn character_picks(self) -> Vec<Pick> {
         self.members.with(|members| {
@@ -1053,6 +1066,7 @@ fn CastSection(ctx: Ctx) -> impl IntoView {
     view! {
         <CastEditor
             members=ctx.members
+            replies=Signal::derive(move || ctx.view.chat.with(|c| c.as_ref().map(|c| c.header.replies).unwrap_or_default()))
             run=Callback::new(move |command| ctx.run(command))
             busy=Signal::derive(move || ctx.view.generation.with(Option::is_some))
             error=ctx.error
@@ -1182,10 +1196,7 @@ fn StreamingMessage(view: ChatView, ctx: Ctx) -> impl IntoView {
     let name = view
         .generation
         .with_untracked(|g| g.as_ref().map(|g| g.author.name().to_owned()).unwrap_or_default());
-    let character_id = view.generation.with_untracked(|g| match g.as_ref().map(|g| &g.author) {
-        Some(Author::Character { character_id, .. }) => *character_id,
-        _ => None,
-    });
+    let author = view.generation.with_untracked(|g| g.as_ref().map(|g| g.author.clone()));
     let text =
         Memo::new(move |_| view.generation.with(|g| g.as_ref().map(|g| g.text.clone()).unwrap_or_default()));
     let reasoning = Memo::new(move |_| {
@@ -1202,10 +1213,7 @@ fn StreamingMessage(view: ChatView, ctx: Ctx) -> impl IntoView {
     view! {
         <article class="msg char streaming">
             <div class="msg-side">
-            {
-                let name = name.clone();
-                move || view! { <Avatar name=name.clone() url=ctx.picture(character_id) /> }
-            }
+            {move || author.as_ref().map(|a| ctx.character_pictures(a))}
             {move || ctx.details_beside.get().then(stats)}
             </div>
             <div class="body">
@@ -1245,10 +1253,14 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         Author::User { persona_id, .. } => *persona_id,
         _ => None,
     };
-    let character_id = match &message.author {
-        Author::Character { character_id, .. } => *character_id,
+    // Who to show as its author when it's edited: none, for a reply by several.
+    let author_character = match &message.author {
+        Author::Character { character_id, .. } => {
+            character_id.or_else(|| ctx.members.with_untracked(|m| m.first().map(|m| m.id)))
+        }
         _ => None,
     };
+    let author = message.author.clone();
     let name = message.author.name().to_owned();
     let editing = Memo::new(move |_| ctx.drafts.with(|d| d.contains_key(&id)));
     let swipe = message.current().clone();
@@ -1537,11 +1549,8 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         }));
         items
     });
-    let author_key = if is_character {
-        character_id.or_else(|| ctx.members.with_untracked(|m| m.first().map(|m| m.id))).map(character_key)
-    } else {
-        persona_id.map(|p| p.to_string())
-    };
+    let author_key =
+        if is_character { author_character.map(character_key) } else { persona_id.map(|p| p.to_string()) };
     let set_author = move |key: String| {
         let author = if let Some(character_id) = key_character(&key) {
             AuthorChoice::Character { character_id }
@@ -1613,15 +1622,14 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             {
                 let name = name.clone();
                 move || {
-                    let url = if is_character {
-                        ctx.picture(character_id)
-                    } else {
-                        ctx.settings.with(|s| {
-                            let p = s.as_ref()?.personas.iter().find(|p| Some(p.id) == persona_id)?;
-                            api::persona_avatar_url(p)
-                        })
-                    };
-                    view! { <Avatar name=name.clone() url /> }
+                    if is_character {
+                        return ctx.character_pictures(&author);
+                    }
+                    let url = ctx.settings.with(|s| {
+                        let p = s.as_ref()?.personas.iter().find(|p| Some(p.id) == persona_id)?;
+                        api::persona_avatar_url(p)
+                    });
+                    view! { <Avatar name=name.clone() url /> }.into_any()
                 }
             }
             {move || ctx.details_beside.get().then(stats)}
@@ -1932,7 +1940,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         if members.len() > 1 {
             items.extend(members.into_iter().map(|m| {
                 MenuItem::new(format!("Only {} replies", m.name), Ic::Send, move || {
-                    submit(Submit::SendTo(m.id))
+                    submit(Submit::SendTo(m.id));
                 })
             }));
         }
