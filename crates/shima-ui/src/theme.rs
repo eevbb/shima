@@ -235,10 +235,10 @@ fn StyleCard(theme: RwSignal<Theme>) -> impl IntoView {
                         edit(&|s| s.round_corners = on);
                     } />
             </label>
-            <NumberSetting label="Blur strength" hint="For the colors set to blur"
+            <NumberSetting label="Blur strength"
                 value=get(|s| s.blur_strength) unit="px" min=BLUR.0 max=BLUR.1
                 on_change=move |n| edit(&|s| s.blur_strength = n) />
-            <NumberSetting label="The character's picture" hint="Behind the chat; 0 hides it"
+            <NumberSetting label="Character avatar chat background"
                 value=get(|s| s.character_picture) unit="%" min=0 max=100
                 on_change=move |n| edit(&|s| s.character_picture = n) />
         </section>

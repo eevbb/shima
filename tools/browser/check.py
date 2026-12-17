@@ -3052,8 +3052,8 @@ def check_themes(s, ids):
         f.check(w, page.wait_for_function("document.documentElement.classList.contains('blurred')", timeout=3000) is not None
                 and page.locator(".card").first.evaluate("e => getComputedStyle(e, '::before').backdropFilter") == "blur(12px)",
                 "panels set to blur blur what's behind them")
-        num_of("The character's picture").fill("40")
-        num_of("The character's picture").press("Enter")
+        num_of("Character avatar chat background").fill("40")
+        num_of("Character avatar chat background").press("Enter")
         f.check(w, wait_var(page, "--character-picture", "0.4"), "the character's picture can be shown behind the chat")
 
         page.locator(".title-input").fill("Mine")

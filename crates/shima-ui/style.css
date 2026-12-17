@@ -655,8 +655,9 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 .chat-title .icon:hover { opacity: 1; }
 .chat-head .rename { min-width: 0; }
 .chat-head .rename input { min-width: 0; height: var(--control-sm); }
+.chat { --messages-pad: var(--sp-3); }
 .messages {
-  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--sp-2) var(--sp-3) var(--sp-4);
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--sp-2) var(--messages-pad) var(--sp-4);
   overscroll-behavior: contain; overflow-anchor: none; position: relative;
 }
 .creator-notes { margin-bottom: var(--message-gap); padding: var(--sp-2) var(--sp-3); background: var(--panel); }
@@ -678,6 +679,10 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 .msg { display: flex; gap: 10px; padding: 10px var(--sp-1); }
 /* The space between messages (a layout's). */
 .msg + .msg { margin-top: var(--message-gap); }
+/* Rows reach the chat's edges; what's in them stays where it'd be. */
+html:not(.bubbles) .messages { padding: 0; }
+html:not(.bubbles) .msg { padding-inline: calc(var(--messages-pad) + var(--sp-1)); }
+html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + var(--sp-3)); }
 .msg .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
 .msg-content { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
 /* The picture, and under it the message's place, size and writing time. */
@@ -917,7 +922,8 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
   .page-head { padding-top: var(--sp-3); flex-wrap: wrap; }
   .card { padding: var(--sp-4); }
   .chat { --chat-avatar: 48px; }
-  .messages { padding: var(--sp-1) var(--sp-2) var(--sp-3); }
+  .chat { --messages-pad: var(--sp-2); }
+  .messages { padding: var(--sp-1) var(--messages-pad) var(--sp-3); }
   .composer-wrap { padding-left: var(--sp-2); padding-right: var(--sp-2); }
   .character-head { flex-direction: column; align-items: center; }
   .search { width: 100%; order: 5; }

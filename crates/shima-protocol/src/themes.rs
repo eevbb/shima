@@ -293,14 +293,8 @@ pub const COLORS: [Color; 20] = [
         underline,
         Unset::Own("As the text around it", "--text")
     ),
-    optional!("Your messages", "Their text", "--user-text", user_text, Unset::Like("--text")),
-    optional!(
-        "Character's messages",
-        "Their text",
-        "--character-text",
-        character_text,
-        Unset::Like("--text")
-    ),
+    optional!("Your messages", "", "--user-text", user_text, Unset::Like("--text")),
+    optional!("Character's messages", "", "--character-text", character_text, Unset::Like("--text")),
     optional!("Behind your messages", "", "--user-bg", user_background, Unset::Own("None", "--panel")),
     optional!(
         "Behind the character's messages",
