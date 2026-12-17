@@ -2867,6 +2867,7 @@ def check_themes(s, ids):
         s.goto("/themes")
         row = lambda name: page.locator(f".looks .list-item[data-look='{name}']")
         f.check(w, row("Dark").count() == 1 and row("Light").count() == 1, "Dark and Light come with shima")
+        f.check(w, row("Dark").locator(".look-text", has_text="Built in").count() == 1, "and say they're built in")
         f.check(w, row("Dark").locator(".tag", has_text="in use").count() == 1, "Dark is in use to begin with")
         row("Light").locator("button", has_text="Use").click()
         f.check(w, wait_var(page, "--bg", "#f4f4f6"), "Use applies a theme")
@@ -3039,14 +3040,18 @@ def check_themes(s, ids):
         num_of("Message text size").fill("20")
         num_of("Message text size").press("Enter")
         f.check(w, wait_var(page, "--chat-size", "20px"), "the message text size can be set")
-        num_of("Transparent panel blur").fill("12")
-        num_of("Transparent panel blur").press("Enter")
+        num_of("Blur strength").fill("12")
+        num_of("Blur strength").press("Enter")
+        page.locator("input[aria-label='Blur behind Panels']").check()
+        xs = page.locator(".blur-toggle").evaluate_all("es => es.map(e => Math.round(e.getBoundingClientRect().left))")
+        f.check(w, len(xs) == 6 and len(set(xs)) == 1, f"the fills can blur, their toggles in line ({xs})")
         page.locator("label.look-setting", has_text="Round corners").locator("input[type=checkbox]").uncheck()
         f.check(w, wait_var(page, "--radius", "0px"), "corners can be square")
         page.locator("label.look-setting", has_text="Round corners").locator("input[type=checkbox]").check()
         f.check(w, wait_var(page, "--radius", "8px"), "or round")
-        f.check(w, page.wait_for_function("document.documentElement.classList.contains('blurred')", timeout=3000) is not None,
-                "with blur, panels blur what's behind them")
+        f.check(w, page.wait_for_function("document.documentElement.classList.contains('blurred')", timeout=3000) is not None
+                and page.locator(".card").first.evaluate("e => getComputedStyle(e, '::before').backdropFilter") == "blur(12px)",
+                "panels set to blur blur what's behind them")
         num_of("The character's picture").fill("40")
         num_of("The character's picture").press("Enter")
         f.check(w, wait_var(page, "--character-picture", "0.4"), "the character's picture can be shown behind the chat")
@@ -3056,6 +3061,7 @@ def check_themes(s, ids):
         mine = page.url.rsplit("/", 1)[1]
         saved = api.get(f"/api/themes/{mine}").json()
         f.check(w, saved["name"] == "Mine" and saved["colors"]["accent"] == "#1c1d22", "the theme is saved as it's edited")
+        f.check(w, saved["colors"]["blurred"] == ["--panel"] and saved["style"]["blur_strength"] == 12, f"and which blur ({saved['colors']['blurred']})")
         f.check(w, saved["colors"]["muted"] is None and saved["style"]["text_size"] == 20 and saved["colors"]["chat_background"] == "#102030",
                 f"unset colors and the style too ({saved['colors']['muted']}, {saved['style']})")
         f.check(w, page.locator(".look-use").count() == 1, "it says it's only shown while edited")
@@ -3117,6 +3123,7 @@ def check_layouts(s, ids):
     try:
         s.goto("/layouts")
         row = lambda name: page.locator(f".looks .list-item[data-look='{name}']")
+        f.check(w, row("Rows").locator(".look-text", has_text="Built in").count() == 1, "built-in ones say so")
         f.check(w, row("Rows").locator(".tag", has_text="in use").count() == 1 and row("Bubbles").count() == 1,
                 "Rows and Bubbles come with shima, Rows in use")
         row("Bubbles").locator("button", has_text="Use").click()
@@ -3139,6 +3146,14 @@ def check_layouts(s, ids):
         avatar = page.locator("article.msg .avatar").first.bounding_box()
         f.check(w, round(avatar["width"]) == 48 and round(avatar["height"]) == 48, f"with square avatars ({avatar})")
         s.shot("chat-bubbles", whole=False)
+        # Rows with borders and no space between: the lines overlap into one.
+        rows = page.evaluate("""() => { const h = document.documentElement;
+            h.classList.remove('bubbles'); h.style.setProperty('--message-gap', '0px');
+            const [a, b] = [...document.querySelectorAll('article.msg')].slice(-2).map(e => e.getBoundingClientRect());
+            const shadow = getComputedStyle(document.querySelector('article.msg')).boxShadow;
+            h.classList.add('bubbles'); h.style.removeProperty('--message-gap');
+            return [Math.round(b.top - a.bottom), shadow]; }""")
+        f.check(w, rows[0] == -1 and rows[1].count("inset") == 2, f"rows' borders are above and below, one line where they meet ({rows})")
 
         # A copy, changed: shown while it's edited.
         s.goto("/layouts")
@@ -3172,6 +3187,7 @@ def check_layouts(s, ids):
         page.locator(".page-head a[title=Back]").click()
         f.check(w, page.wait_for_function("document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,
                 "leaving it goes back to the one in use")
+        f.check(w, row("Bubbles (copy)").locator(".look-text", has_text="Built in").count() == 0, "changed ones don't")
         s.shot("layouts", whole=False)
         s.no_errors("layouts")
     finally:

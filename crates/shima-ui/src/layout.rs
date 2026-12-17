@@ -60,7 +60,7 @@ impl Look for Layout {
         let class = format!("layout-sketch {}", classes.join(" "));
         let round = format!("border-radius: {}%", self.avatar_corners);
         // The space between, at about the sketch's scale.
-        let gap = format!("gap: {}px", 1 + self.message_gap / 4);
+        let gap = format!("--message-gap: {}px", self.message_gap.div_ceil(4));
         view! {
             <span class=class style=gap aria-hidden="true">
                 {["char", "user"].map(|who| view! {

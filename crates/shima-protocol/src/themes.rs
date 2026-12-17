@@ -1,5 +1,7 @@
 //! Themes: the app's colors and fonts.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -65,6 +67,9 @@ pub struct Palette {
     pub character_text: Option<String>,
     pub user_background: Option<String>,
     pub character_background: Option<String>,
+    /// The fills (by their variables, of [`FILLS`]) that blur what's behind
+    /// them.
+    pub blurred: BTreeSet<String>,
 }
 
 fn c(s: &str) -> String {
@@ -95,6 +100,7 @@ impl Default for Palette {
             character_text: None,
             user_background: None,
             character_background: None,
+            blurred: BTreeSet::new(),
         }
     }
 }
@@ -132,9 +138,8 @@ pub struct Style {
     pub text_size: u32,
     /// Whether corners are round.
     pub round_corners: bool,
-    /// How much what's behind panels is blurred, in px (seen where a
-    /// panel's color is see-through).
-    pub blur: u32,
+    /// How much what's behind a blurring fill is blurred, in px.
+    pub blur_strength: u32,
     /// How opaque the chat's character's picture is behind the chat, in
     /// percent; 0 = not shown.
     pub character_picture: u32,
@@ -147,7 +152,7 @@ impl Default for Style {
             chat_font: String::new(),
             text_size: 16,
             round_corners: true,
-            blur: 0,
+            blur_strength: 10,
             character_picture: 0,
         }
     }
@@ -155,7 +160,7 @@ impl Default for Style {
 
 /// The limits of [`Style`]'s numbers.
 pub const TEXT_SIZES: (u32, u32) = (11, 28);
-pub const BLUR: (u32, u32) = (0, 40);
+pub const BLUR: (u32, u32) = (1, 40);
 
 /// Whether `s` can be a font name or list (as CSS's `font-family`): no
 /// characters that would end it.
@@ -168,7 +173,7 @@ impl Style {
     #[must_use]
     pub fn clamped(mut self) -> Self {
         self.text_size = self.text_size.clamp(TEXT_SIZES.0, TEXT_SIZES.1);
-        self.blur = self.blur.clamp(BLUR.0, BLUR.1);
+        self.blur_strength = self.blur_strength.clamp(BLUR.0, BLUR.1);
         self.character_picture = self.character_picture.min(100);
         self
     }
@@ -188,7 +193,7 @@ impl Style {
             self.text_size,
             if self.round_corners { 8 } else { 0 },
             if self.round_corners { 12 } else { 0 },
-            self.blur,
+            self.blur_strength,
             f64::from(self.character_picture) / 100.0,
         )
     }
@@ -322,6 +327,9 @@ impl Color {
     }
 }
 
+/// The colors that fill something with more behind it, so can blur it.
+pub const FILLS: [&str; 6] = ["--bg", "--chat-bg", "--panel", "--panel-2", "--user-bg", "--character-bg"];
+
 /// The color whose variable is `var`.
 pub fn color(var: &str) -> Option<&'static Color> {
     COLORS.iter().find(|c| c.var == var)
@@ -361,6 +369,12 @@ impl Palette {
             .unwrap_or_else(|| "#000000".into())
     }
 
+    /// Whether the fill `var` blurs what's behind it: it's set to, and
+    /// it's there.
+    pub fn blurs(&self, var: &str) -> bool {
+        FILLS.contains(&var) && self.blurred.contains(var) && self.shown(var).is_some()
+    }
+
     /// Whether the background is light (for the browser's own controls).
     pub fn is_light(&self) -> bool {
         let hex =
@@ -379,6 +393,10 @@ impl Palette {
                 (None, _) => None,
             })
             .collect();
+        // Each blurring fill's blur, for what it fills (`--blur-panel`).
+        out.extend(
+            FILLS.iter().filter(|v| self.blurs(v)).map(|v| format!("--blur-{}: blur(var(--blur));", &v[2..])),
+        );
         out.push(if self.is_light() { "color-scheme: light;".into() } else { "color-scheme: dark;".into() });
         out.join(" ")
     }
@@ -401,6 +419,17 @@ mod tests {
         p.accent = "blue".into();
         assert_eq!(p.invalid(), Some("Accent"));
         assert!(p.css().starts_with("--bg: #fafafa80; --panel: #1f2026;"));
+    }
+
+    #[test]
+    fn blurring_fills() {
+        let p = Palette {
+            blurred: ["--panel", "--chat-bg", "--text"].map(String::from).into(),
+            ..Palette::default()
+        };
+        // Not the chat's while it has none, nor text.
+        assert!(p.blurs("--panel") && !p.blurs("--chat-bg") && !p.blurs("--text"));
+        assert!(p.css().contains("--blur-panel: blur(var(--blur));") && !p.css().contains("--blur-chat"));
     }
 
     #[test]
@@ -440,8 +469,8 @@ mod tests {
     fn style() {
         assert!(is_font("\"Fira Sans\", Georgia, serif"));
         assert!(!is_font("x; } body { display: none"));
-        let s = Style { text_size: 99, blur: 1000, ..Style::default() }.clamped();
-        assert_eq!((s.text_size, s.blur), (TEXT_SIZES.1, BLUR.1));
+        let s = Style { text_size: 99, blur_strength: 1000, ..Style::default() }.clamped();
+        assert_eq!((s.text_size, s.blur_strength), (TEXT_SIZES.1, BLUR.1));
         let css = Style { font: "Georgia".into(), ..Style::default() }.css();
         assert!(css.contains("--font: Georgia, system-ui"));
         assert!(css.contains("--chat-font: var(--font);"));

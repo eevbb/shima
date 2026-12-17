@@ -3,7 +3,7 @@
 
 use leptos::prelude::*;
 use shima_protocol::settings::UserSettings;
-use shima_protocol::themes::{self, BLUR, COLORS, Color, DEFAULT_THEME, Style, TEXT_SIZES, Theme};
+use shima_protocol::themes::{self, BLUR, COLORS, Color, DEFAULT_THEME, FILLS, Style, TEXT_SIZES, Theme};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -46,10 +46,10 @@ impl Look for Theme {
     fn css(&self) -> String {
         Theme::css(self)
     }
-    /// Blurring costs something: panels only do it when there's blur.
+    /// Blurring costs something: only done when some fill blurs.
     const CLASSES: &'static [&'static str] = &["blurred"];
     fn classes(&self) -> Vec<&'static str> {
-        if self.style.blur > 0 { vec!["blurred"] } else { Vec::new() }
+        if FILLS.iter().any(|v| self.colors.blurs(v)) { vec!["blurred"] } else { Vec::new() }
     }
     /// The browser's own controls (scrollbars, date pickers) to match.
     fn applied(&self) {
@@ -114,7 +114,27 @@ fn ColorRow(c: &'static Color, theme: RwSignal<Theme>) -> impl IntoView {
                 <span>{c.label}</span>
                 {(!c.hint.is_empty()).then(|| view! { <span class="muted small">{c.hint}</span> })}
             </span>
-            // Before the box, so the boxes line up whether there's one or not.
+            {FILLS.contains(&c.var).then(|| view! {
+                <label class="blur-toggle" title="Blur what's behind it"
+                    class:off=move || theme.with(|t| t.colors.shown(c.var).is_none())>
+                    <input type="checkbox" aria-label=format!("Blur behind {}", c.label)
+                        prop:checked=move || theme.with(|t| t.colors.blurred.contains(c.var))
+                        on:change=move |ev| {
+                            let on = event_target_checked(&ev);
+                            theme.update(|t| {
+                                if on {
+                                    t.colors.blurred.insert(c.var.to_owned());
+                                } else {
+                                    t.colors.blurred.remove(c.var);
+                                }
+                            });
+                        } />
+                    "Blur"
+                </label>
+            })}
+            // Before the box, so the boxes line up whether there's one or not;
+            // where there isn't, the blur toggles line up with a space.
+            {(!optional && FILLS.contains(&c.var)).then(|| view! { <span class="unset-space" /> })}
             {optional.then(|| view! {
                 <button class="icon small" title="Unset" aria-label=format!("Unset {}", c.label)
                     disabled=move || own().is_none()
@@ -215,9 +235,9 @@ fn StyleCard(theme: RwSignal<Theme>) -> impl IntoView {
                         edit(&|s| s.round_corners = on);
                     } />
             </label>
-            <NumberSetting label="Transparent panel blur"
-                value=get(|s| s.blur) unit="px" min=BLUR.0 max=BLUR.1
-                on_change=move |n| edit(&|s| s.blur = n) />
+            <NumberSetting label="Blur strength" hint="For the colors set to blur"
+                value=get(|s| s.blur_strength) unit="px" min=BLUR.0 max=BLUR.1
+                on_change=move |n| edit(&|s| s.blur_strength = n) />
             <NumberSetting label="The character's picture" hint="Behind the chat; 0 hides it"
                 value=get(|s| s.character_picture) unit="%" min=0 max=100
                 on_change=move |n| edit(&|s| s.character_picture = n) />

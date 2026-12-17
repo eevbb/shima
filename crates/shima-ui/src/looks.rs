@@ -46,6 +46,10 @@ pub trait Look: api::Library + PartialEq + Send + Sync {
     fn built_in() -> Vec<Self>;
     /// Whether `other` looks the same, its name aside.
     fn looks_like(&self, other: &Self) -> bool;
+    /// Whether this is one of the built-in ones, as it came.
+    fn is_built_in(&self) -> bool {
+        Self::built_in().iter().any(|b| b.name() == self.name() && b.looks_like(self))
+    }
     fn chosen(settings: &UserSettings) -> Option<Uuid>;
     fn choose(settings: &mut UserSettings, id: Option<Uuid>);
     /// The stylesheet's variables it sets.
@@ -243,6 +247,7 @@ pub fn looks_page<T: Look>() -> impl IntoView {
                         {list.into_iter().map(|t| {
                             let id = t.id();
                             let name = t.name().to_owned();
+                            let built_in = t.is_built_in();
                             let copy_it = {
                                 let name = name.clone();
                                 move |_| copy(id, format!("{name} (copy)"))
@@ -261,9 +266,12 @@ pub fn looks_page<T: Look>() -> impl IntoView {
                                     <div class="list-item" data-look=name.clone()>
                                         <a class="grow row look-name" href=links.to(&format!("{}/{id}", T::PAGE))>
                                             {t.preview()}
-                                            <span class="grow row tight look-text">
-                                                <strong class="clamp">{name.clone()}</strong>
-                                                {(Some(id) == in_use).then(|| view! { <span class="tag">"in use"</span> })}
+                                            <span class="grow look-text">
+                                                <span class="row tight look-title">
+                                                    <strong class="clamp">{name.clone()}</strong>
+                                                    {(Some(id) == in_use).then(|| view! { <span class="tag">"in use"</span> })}
+                                                </span>
+                                                {built_in.then(|| view! { <span class="muted small">"Built in"</span> })}
                                             </span>
                                         </a>
                                         {(Some(id) != in_use).then(|| view! {

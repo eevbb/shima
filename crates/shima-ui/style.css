@@ -662,11 +662,15 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 .creator-notes { margin-bottom: var(--message-gap); padding: var(--sp-2) var(--sp-3); background: var(--panel); }
 /* In bubbles, a bubble too. */
 .bubbles .creator-notes { border-radius: var(--radius-lg); }
-/* Borders (a layout's): a line inside each message and the creator's notes,
-   so turning them on moves nothing. */
-.message-borders :is(.creator-notes, .msg:not(.bubbles *), .bubbles .msg .body, .bubbles .msg-side) {
-  box-shadow: inset 0 0 0 1px var(--border);
-}
+/* Borders (a layout's): lines inside each message and the creator's notes,
+   so turning them on moves nothing. Bubbles have them all round; rows above
+   and below, and with no space between rows, theirs overlap into one. */
+.message-borders.bubbles :is(.creator-notes, .msg .body, .msg-side) { box-shadow: inset 0 0 0 1px var(--border); }
+.message-borders:not(.bubbles) :is(.creator-notes, .msg) { box-shadow: inset 0 1px var(--border), inset 0 -1px var(--border); }
+/* The gap, or -1px when there's none (the app's, or a layout's sketch's). */
+.message-borders:not(.bubbles) { --row-gap: calc(var(--message-gap) - 1px + min(var(--message-gap), 1px)); }
+.message-borders:not(.bubbles) .creator-notes { margin-bottom: var(--row-gap); }
+.message-borders:not(.bubbles) .msg + .msg { margin-top: var(--row-gap); }
 .creator-notes summary { font-size: 0.85rem; padding: var(--sp-1) 0; }
 .creator-notes .text { margin-top: var(--sp-1); font-size: 0.92rem; }
 /* Avatars in the chat: the messages' and the one beside the message box. */
@@ -921,7 +925,8 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
 
 /* Themes and layouts (looks.rs). */
 .list-item .look-name, .list-item a.look-name { flex-direction: row; align-items: center; gap: var(--sp-3); color: var(--text); min-width: 0; }
-.list-item .look-text { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: var(--sp-2); min-width: 0; }
+.list-item .look-text { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.list-item .look-title { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; max-width: 100%; }
 .look-setting { display: flex; flex-direction: row; align-items: center; gap: var(--sp-3); }
 .look-setting .option-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
 .look-setting input[type=range] { flex: 0 1 180px; min-width: 80px; width: auto; min-height: 0; padding: 0; }
@@ -939,7 +944,7 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
 }
 /* A layout, drawn small: two messages. */
 .layout-sketch {
-  display: inline-flex; flex-direction: column; gap: 3px; width: 52px; padding: 4px; flex-shrink: 0;
+  display: inline-flex; flex-direction: column; width: 52px; padding: 4px; flex-shrink: 0;
   border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg);
 }
 .sketch-msg { display: flex; gap: 3px; align-items: flex-start; }
@@ -950,7 +955,10 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
 .layout-sketch:not(.bubbles) .sketch-msg { margin: 0 -4px; padding: 1px 4px; background: var(--panel-2); }
 .layout-sketch:not(.bubbles) .sketch-text { display: none; }
 .layout-sketch.bubbles .sketch-text { flex: 1; height: 9px; border-radius: 4px; background: var(--panel-2); }
-.layout-sketch.message-borders:not(.bubbles) .sketch-msg, .layout-sketch.message-borders.bubbles .sketch-text { box-shadow: inset 0 0 0 1px var(--muted); }
+.layout-sketch .sketch-msg + .sketch-msg { margin-top: var(--message-gap); }
+.layout-sketch.message-borders:not(.bubbles) .sketch-msg + .sketch-msg { margin-top: var(--row-gap); }
+.layout-sketch.message-borders:not(.bubbles) .sketch-msg { box-shadow: inset 0 1px var(--muted), inset 0 -1px var(--muted); }
+.layout-sketch.message-borders.bubbles .sketch-text { box-shadow: inset 0 0 0 1px var(--muted); }
 .layout-sketch.bubbles:not(.wide-bubbles) .sketch-msg.user .sketch-text { flex: 0 1 60%; }
 .layout-sketch.user-right .sketch-msg.user { flex-direction: row-reverse; }
 .theme-swatches {
@@ -1033,17 +1041,27 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
 .theme-hex::placeholder { font-family: var(--font); font-size: 0.75rem; }
 .theme-color .option-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
 .theme-color button.icon.small { flex-shrink: 0; }
+.theme-color .unset-space { width: var(--control-sm); flex-shrink: 0; }
+.blur-toggle { display: flex; flex-direction: row; align-items: center; gap: 4px; flex-shrink: 0; font-size: 0.85rem; color: var(--muted); cursor: pointer; }
+.blur-toggle.off { opacity: 0.5; }
 
 /* Blur behind panels (a theme's), where their color lets it show. On a
    layer of its own: on the panel itself it would also move pop-ups inside
    it, which are placed on the page. */
 /* With no weight, so where a panel is placed otherwise (the phone's drawer,
    the side panel over the chat) that wins. */
-:where(.blurred) :where(.sidebar, .phone-bar, .chat, .chat-head, .composer-wrap, .card, .side-panel.open, .creator-notes, .msg, .bubbles .msg .body, .bubbles .msg-side) { position: relative; }
-/* Everything filled with a theme's color, which may be see-through. */
+:where(.blurred) :where(.sidebar, .phone-bar, .chat, .chat-head, .composer-wrap, .card, .side-panel.open, .creator-notes, .msg, .bubbles .msg .body, .bubbles .msg-side) { position: relative; --behind: none; }
+/* What each is filled with, and so whether it blurs (the theme's
+   `--blur-panel` and so on, set for the colors set to blur). */
+.blurred :is(.sidebar, .phone-bar, .chat-head, .composer-wrap, .card, .action-menu, .creator-notes) { --behind: var(--blur-panel, none); }
+.blurred :is(.search-pop, .menu-items, .color-pop) { --behind: var(--blur-panel-2, none); }
+.blurred .side-panel.open { --behind: var(--blur-bg, none); }
+.blurred .chat { --behind: var(--blur-chat-bg, none); }
+.blurred .msg.char:not(.bubbles *), .blurred.bubbles .msg.char :is(.body, .msg-side) { --behind: var(--blur-character-bg, none); }
+.blurred .msg.user:not(.bubbles *), .blurred.bubbles .msg.user :is(.body, .msg-side) { --behind: var(--blur-user-bg, none); }
 .blurred :is(.sidebar, .phone-bar, .chat, .chat-head, .composer-wrap, .card, .side-panel.open, .action-menu, .search-pop, .menu-items, .color-pop, .creator-notes, .msg:not(.bubbles *), .bubbles .msg .body, .bubbles .msg-side)::before {
   content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
-  border-radius: inherit; backdrop-filter: blur(var(--blur)); -webkit-backdrop-filter: blur(var(--blur));
+  border-radius: inherit; backdrop-filter: var(--behind); -webkit-backdrop-filter: var(--behind);
 }
 
 /* Motion. Only for those who haven't asked their system for less. */
