@@ -3,7 +3,8 @@
 
 use leptos::prelude::*;
 use shima_protocol::layouts::{
-    self, AVATAR_SIZES, AvatarShape, BubbleWidth, CHAT_WIDTHS, DEFAULT_LAYOUT, Layout, MESSAGE_GAPS,
+    self, AVATAR_SIZES, AvatarShape, BubbleHeight, BubbleWidth, CHAT_WIDTHS, DEFAULT_LAYOUT, Layout,
+    MESSAGE_GAPS,
 };
 use shima_protocol::settings::UserSettings;
 use shima_protocol::ws::Resource;
@@ -32,7 +33,7 @@ impl Look for Layout {
         Layout { name: name.into(), ..Layout::default() }
     }
     fn built_in() -> Vec<Self> {
-        layouts::built_in().into()
+        layouts::built_in()
     }
     fn looks_like(&self, other: &Self) -> bool {
         Layout::looks_like(self, other)
@@ -47,7 +48,7 @@ impl Look for Layout {
         Layout::css(self)
     }
     const CLASSES: &'static [&'static str] =
-        &["bubbles", "wide-bubbles", "message-borders", "user-right", "hide-avatar"];
+        &["bubbles", "wide-bubbles", "short-bubbles", "message-borders", "user-right", "hide-avatar"];
     fn classes(&self) -> Vec<&'static str> {
         Layout::classes(self)
     }
@@ -101,7 +102,7 @@ impl Look for Layout {
                         on_change=move |n| edit(&|l| l.avatar_size = n) />
                 })}
                 <div class="look-setting">
-                    <span class="grow">"Shape"</span>
+                    <span class="grow option-text">"Shape"</span>
                     <div class="segmented" role="group" aria-label="Shape">
                         {[(AvatarShape::Portrait, "Portrait"), (AvatarShape::Square, "Square")].map(|(s, text)| view! {
                             <button type="button" class="small" aria-pressed=move || (shape() == s).to_string()
@@ -116,7 +117,7 @@ impl Look for Layout {
             <section class="card stack">
                 <h2>"Messages"</h2>
                 <div class="look-setting">
-                    <span class="grow">"Style"</span>
+                    <span class="grow option-text">"Style"</span>
                     <div class="segmented" role="group" aria-label="Message style">
                         {[(false, "Rows"), (true, "Bubbles")].map(|(on, text)| view! {
                             <button type="button" class="small" aria-pressed=move || (bubbles.get() == on).to_string()
@@ -127,12 +128,22 @@ impl Look for Layout {
                 {move || bubbles.get().then(|| {
                     view! {
                         <div class="look-setting">
-                            <span class="grow">"Bubbles' width"</span>
+                            <span class="grow option-text">"Bubbles' width"</span>
                             <div class="segmented" role="group" aria-label="Bubbles' width">
                                 {[(BubbleWidth::Text, "Fit text"), (BubbleWidth::Full, "Full")].map(|(w, text)| view! {
                                     <button type="button" class="small"
                                         aria-pressed=move || (layout.with(|l| l.bubble_width) == w).to_string()
                                         on:click=move |_| edit(&|l| l.bubble_width = w)>{text}</button>
+                                })}
+                            </div>
+                        </div>
+                        <div class="look-setting">
+                            <span class="grow option-text">"Bubbles' height"</span>
+                            <div class="segmented" role="group" aria-label="Bubbles' height">
+                                {[(BubbleHeight::Avatar, "Avatar"), (BubbleHeight::Text, "Fit text")].map(|(h, text)| view! {
+                                    <button type="button" class="small"
+                                        aria-pressed=move || (layout.with(|l| l.bubble_height) == h).to_string()
+                                        on:click=move |_| edit(&|l| l.bubble_height = h)>{text}</button>
                                 })}
                             </div>
                         </div>

@@ -221,7 +221,7 @@ pub fn Shell(children: Children) -> impl IntoView {
         <div class="shell" class:drawer-open=drawer>
             <nav class="sidebar" class:collapsed=collapsed aria-label="Sections">
                 <div class="sidebar-top">
-                    <a class="brand" href="/" aria-label="shima"><Mark /><span class="label">"shima"</span></a>
+                    <div class="brand" aria-label="shima"><Mark /><span class="label">"shima"</span></div>
                     <button
                         type="button"
                         class="icon sidebar-toggle"

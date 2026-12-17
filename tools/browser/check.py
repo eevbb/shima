@@ -1911,6 +1911,7 @@ def check_sidebar(s, ids):
     narrow = side.bounding_box()["width"]
     f.check(w, narrow < 70 < wide and side.locator(".label").first.is_hidden(), f"collapsing leaves icons ({wide} → {narrow})")
     f.check(w, side.locator(".brand .mark").is_visible(), "and the mark")
+    f.check(w, side.locator(".brand").evaluate("e => e.closest('a') === null"), "which isn't a link: a stray click doesn't leave the chat")
     f.check(w, page.evaluate("() => document.querySelector('link[rel=icon]').href").startswith("data:image/svg+xml"),
             "the page's icon is in the theme's colors")
     s.shot("sidebar-collapsed", whole=False)
@@ -3148,6 +3149,15 @@ def check_layouts(s, ids):
         avatar = page.locator("article.msg .avatar").first.bounding_box()
         f.check(w, round(avatar["width"]) == 48 and round(avatar["height"]) == 48, f"with square avatars ({avatar})")
         s.shot("chat-bubbles", whole=False)
+        # Bubbles as tall as the avatar beside them, or as their text.
+        heights = page.locator("article.msg.user").first.evaluate("""e => {
+            const h = document.documentElement, measure = () =>
+                [e.querySelector('.body'), e.querySelector('.msg-side')].map(x => Math.round(x.getBoundingClientRect().height));
+            const tall = measure(); h.classList.add('short-bubbles'); const short = measure(); h.classList.remove('short-bubbles');
+            return [tall, short]; }""")
+        (tall_body, tall_side), (short_body, short_side) = heights
+        f.check(w, tall_body == tall_side and short_body < short_side,
+                f"bubbles are as tall as the avatar, or as their text ({heights})")
         # Rows with borders and no space between: the lines overlap into one.
         rows = page.evaluate("""() => { const h = document.documentElement;
             h.classList.remove('bubbles'); h.style.setProperty('--message-gap', '0px');
@@ -3165,6 +3175,12 @@ def check_layouts(s, ids):
         page.locator(".segmented[aria-label=\"Bubbles' width\"] button", has_text="Full").click()
         f.check(w, page.wait_for_function("document.documentElement.classList.contains('wide-bubbles')", timeout=3000) is not None,
                 "bubbles can be as wide as there's room")
+        page.locator(".segmented[aria-label=\"Bubbles' height\"] button", has_text="Fit text").click()
+        f.check(w, page.wait_for_function("document.documentElement.classList.contains('short-bubbles')", timeout=3000) is not None,
+                "and as tall as their text")
+        names = page.evaluate("""() => [...document.querySelectorAll('.look-setting .option-text')].map(e => {
+            const c = getComputedStyle(e.firstElementChild || e); return c.fontSize + ' ' + c.color; })""")
+        f.check(w, len(set(names)) == 1, f"every setting's name looks the same, whatever its control ({set(names)})")
         page.locator(".segmented[aria-label='Message style'] button", has_text="Rows").click()
         f.check(w, page.wait_for_function("!document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,
                 "a layout is shown while it's edited")
@@ -3190,7 +3206,8 @@ def check_layouts(s, ids):
         mine = page.url.rsplit("/", 1)[1]
         saved = api.get(f"/api/layouts/{mine}").json()
         f.check(w, not saved["bubbles"] and saved["chat_width"] is None and saved["avatar_size"] == 64
-                and saved["message_gap"] == 20 and saved["bubble_width"] == "full" and not saved["borders"]
+                and saved["message_gap"] == 20 and saved["bubble_width"] == "full" and saved["bubble_height"] == "text"
+                and not saved["borders"]
                 and not saved["chat_avatars"], f"it's saved as it's edited ({saved})")
         s.shot("layout-editor")
         page.locator(".page-head a[title=Back]").click()
@@ -3341,6 +3358,27 @@ def check_theme_gallery(s, ids):
     finally:
         settings = api.get("/api/settings").json()
         api.put("/api/settings", data={**settings, "theme_id": None, "layout_id": None})
+
+
+def check_layout_gallery(s, ids):
+    """A chat in each built-in layout, to look at."""
+    print(f"- {s.name} layout gallery")
+    page, f, w = s.page, s.failures, s.where("layout gallery")
+    api = s.context.request
+    try:
+        layouts = api.get("/api/layouts").json()
+        f.check(w, len(layouts) >= 9, f"shima comes with its layouts ({len(layouts)})")
+        for l in sorted(layouts, key=lambda l: l["id"]):
+            settings = api.get("/api/settings").json()
+            api.put("/api/settings", data={**settings, "layout_id": l["id"]})
+            s.goto(f"/chat/{ids['chat']}")
+            page.wait_for_selector("article.msg")
+            page.wait_for_timeout(300)
+            s.shot("layout-" + l["name"].lower().replace(" ", "-"), whole=False)
+        s.no_errors("layout gallery")
+    finally:
+        settings = api.get("/api/settings").json()
+        api.put("/api/settings", data={**settings, "layout_id": None})
 
 
 def check_clock_skew(s, ids):
@@ -3516,7 +3554,7 @@ CHECKS = [
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info,
-    check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_theme_gallery, check_layouts, check_message_settings, check_reasoning,
+    check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_theme_gallery, check_layout_gallery, check_layouts, check_message_settings, check_reasoning,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

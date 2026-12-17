@@ -228,7 +228,7 @@ impl Item for Layout {
         self.updated_at = at;
     }
     fn built_in() -> Vec<Self> {
-        shima_protocol::layouts::built_in().into()
+        shima_protocol::layouts::built_in()
     }
     fn tidy(self) -> Result<Self, String> {
         Ok(self.clamped())

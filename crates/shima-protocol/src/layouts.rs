@@ -22,6 +22,7 @@ pub struct Layout {
     /// Each message in a bubble (else in a row).
     pub bubbles: bool,
     pub bubble_width: BubbleWidth,
+    pub bubble_height: BubbleHeight,
     /// A line around each message (and the creator's notes).
     pub borders: bool,
     /// The space between messages, in px.
@@ -53,6 +54,17 @@ pub enum BubbleWidth {
     Full,
 }
 
+/// How tall bubbles are at least.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BubbleHeight {
+    /// As the avatar beside them.
+    #[default]
+    Avatar,
+    /// As their text.
+    Text,
+}
+
 impl Default for Layout {
     /// shima's own layout.
     fn default() -> Self {
@@ -65,6 +77,7 @@ impl Default for Layout {
             avatar_corners: 16,
             bubbles: false,
             bubble_width: BubbleWidth::Text,
+            bubble_height: BubbleHeight::Avatar,
             borders: false,
             message_gap: 8,
             user_right: false,
@@ -84,20 +97,104 @@ pub const DEFAULT_LAYOUT: Uuid = Uuid::nil();
 pub const BUBBLES_LAYOUT: Uuid = Uuid::from_u128(1);
 
 /// The layouts that come with shima: added once, then like any other.
-pub fn built_in() -> [Layout; 2] {
-    [
-        Layout { id: DEFAULT_LAYOUT, name: "Rows".into(), ..Layout::default() },
-        Layout {
-            id: BUBBLES_LAYOUT,
-            name: "Bubbles".into(),
-            avatar_size: 48,
-            avatar_shape: AvatarShape::Square,
-            avatar_corners: 50,
-            bubbles: true,
-            borders: true,
-            user_right: true,
-            ..Layout::default()
-        },
+pub fn built_in() -> Vec<Layout> {
+    let layout = |n: u128, name: &str, l: Layout| Layout { id: Uuid::from_u128(n), name: name.into(), ..l };
+    let bubbles = Layout {
+        avatar_size: 48,
+        avatar_shape: AvatarShape::Square,
+        avatar_corners: 50,
+        bubbles: true,
+        borders: true,
+        user_right: true,
+        ..Layout::default()
+    };
+    vec![
+        layout(0, "Rows", Layout::default()),
+        layout(1, "Bubbles", bubbles.clone()),
+        // A phone's chat: small round faces, short bubbles close together.
+        layout(
+            2,
+            "Chat App",
+            Layout {
+                avatar_size: 36,
+                borders: false,
+                bubble_height: BubbleHeight::Text,
+                message_gap: 4,
+                chat_width: Some(760),
+                ..bubbles.clone()
+            },
+        ),
+        // As many messages on screen as fit.
+        layout(
+            3,
+            "Compact",
+            Layout {
+                avatar_size: 40,
+                avatar_shape: AvatarShape::Square,
+                avatar_corners: 20,
+                borders: true,
+                message_gap: 0,
+                chat_width: Some(1100),
+                ..Layout::default()
+            },
+        ),
+        // Lines in a play: no faces, each message a band.
+        layout(
+            4,
+            "Script",
+            Layout {
+                chat_avatars: false,
+                borders: true,
+                message_gap: 0,
+                chat_width: Some(760),
+                ..Layout::default()
+            },
+        ),
+        // A page of a book: a narrow column, space between.
+        layout(
+            5,
+            "Book",
+            Layout { chat_avatars: false, message_gap: 24, chat_width: Some(680), ..Layout::default() },
+        ),
+        // The characters' cards large beside what they say.
+        layout(
+            6,
+            "Portraits",
+            Layout {
+                avatar_size: 160,
+                avatar_corners: 6,
+                message_gap: 16,
+                chat_width: None,
+                ..Layout::default()
+            },
+        ),
+        // Bubbles across the chat, everyone on the left.
+        layout(
+            7,
+            "Wide Bubbles",
+            Layout {
+                avatar_size: 64,
+                avatar_shape: AvatarShape::Portrait,
+                avatar_corners: 12,
+                bubble_width: BubbleWidth::Full,
+                user_right: false,
+                message_gap: 12,
+                chat_width: Some(1000),
+                ..bubbles.clone()
+            },
+        ),
+        // Large round faces with short bubbles beside them.
+        layout(
+            8,
+            "Circles",
+            Layout {
+                avatar_size: 72,
+                borders: false,
+                bubble_height: BubbleHeight::Text,
+                message_gap: 12,
+                ..bubbles
+            },
+        ),
     ]
 }
 
@@ -140,8 +237,11 @@ impl Layout {
         if self.bubbles {
             out.push("bubbles");
         }
-        if self.bubble_width == BubbleWidth::Full {
+        if self.bubbles && self.bubble_width == BubbleWidth::Full {
             out.push("wide-bubbles");
+        }
+        if self.bubbles && self.bubble_height == BubbleHeight::Text {
+            out.push("short-bubbles");
         }
         if self.borders {
             out.push("message-borders");
@@ -172,15 +272,34 @@ mod tests {
         assert_eq!(built_in()[1].classes(), ["bubbles", "message-borders", "user-right"]);
         let plain = Layout {
             bubble_width: BubbleWidth::Full,
+            bubble_height: BubbleHeight::Text,
             message_gap: 99,
             chat_avatars: false,
             ..Layout::default()
         };
-        assert_eq!(plain.classes(), ["wide-bubbles", "hide-avatar"]);
+        // Bubbles' own options are no class without bubbles.
+        assert_eq!(plain.classes(), ["hide-avatar"]);
+        let bubbles = Layout { bubbles: true, ..plain.clone() };
+        assert_eq!(bubbles.classes(), ["bubbles", "wide-bubbles", "short-bubbles", "hide-avatar"]);
         assert_eq!(plain.clamped().message_gap, MESSAGE_GAPS.1);
         let wide = Layout { chat_width: None, avatar_size: 1, ..Layout::default() }.clamped();
         assert!(wide.css().contains("--chat-width: none;"));
         assert_eq!(wide.avatar_size, AVATAR_SIZES.0);
         assert!(rows.looks_like(&Layout { name: "Other".into(), ..rows.clone() }));
+    }
+
+    #[test]
+    fn built_ins_are_unique_and_within_limits() {
+        let all = built_in();
+        assert_eq!(all[0].id, DEFAULT_LAYOUT);
+        assert_eq!(all[1].id, BUBBLES_LAYOUT);
+        for (i, l) in all.iter().enumerate() {
+            assert_eq!(l.clone().clamped(), *l, "{}", l.name);
+            assert!(
+                all[..i].iter().all(|o| o.id != l.id && o.name != l.name && !o.looks_like(l)),
+                "{}",
+                l.name
+            );
+        }
     }
 }

@@ -235,8 +235,8 @@ pub fn built_in() -> Vec<Theme> {
                 accent: c("#9ab8ff"),
                 on_accent: s("#0b0e14"),
                 quote: s("#f2c98a"),
-                user_background: s("#9ab8ff29"),
-                character_background: s("#ffffff14"),
+                user_background: s("#20242c99"),
+                character_background: s("#05070a8c"),
                 blurred: blurred(&["--chat-bg", "--panel", "--panel-2", "--user-bg", "--character-bg"]),
                 ..Palette::default()
             },
@@ -259,8 +259,8 @@ pub fn built_in() -> Vec<Theme> {
                 ok: c("#2b8049"),
                 warn: c("#996500"),
                 quote: s("#8a5713"),
-                user_background: s("#3767d624"),
-                character_background: s("#ffffff8c"),
+                user_background: s("#e8ecf2b3"),
+                character_background: s("#ffffffbf"),
                 blurred: blurred(&["--chat-bg", "--panel", "--panel-2", "--user-bg", "--character-bg"]),
                 ..Palette::default()
             },
@@ -311,7 +311,7 @@ pub fn built_in() -> Vec<Theme> {
             },
             Style::default(),
         ),
-        // Like a phone's texts: your messages white on blue, theirs on gray.
+        // Like a phone's texts: your messages blue, theirs gray.
         theme(
             6,
             "Texts",
@@ -321,15 +321,14 @@ pub fn built_in() -> Vec<Theme> {
                 panel_raised: s("#e5e5ea"),
                 border: c("#d1d1d6"),
                 text: c("#000000"),
-                muted: s("#8e8e93"),
-                accent: c("#0a84ff"),
+                muted: s("#636366"),
+                accent: c("#0060df"),
                 on_accent: s("#ffffff"),
                 error: c("#d70015"),
                 ok: c("#248a3d"),
                 warn: c("#b25000"),
                 quote: s("#6e3fc9"),
-                user_text: s("#ffffff"),
-                user_background: s("#0a84ff"),
+                user_background: s("#cfe3ff"),
                 character_background: s("#e9e9eb"),
                 ..Palette::default()
             },

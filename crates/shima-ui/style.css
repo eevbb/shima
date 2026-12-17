@@ -90,13 +90,15 @@ a:not(:has(*)):hover { text-decoration: underline; }
   padding: var(--sp-2); border-right: 1px solid var(--border); background: var(--panel); overflow-y: auto;
 }
 .sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding-left: 10px; }
-.brand { font-weight: 700; font-size: 1.15rem; color: var(--text); }
-.sidebar a.brand { gap: var(--sp-2); }
+/* Not a link: a click on it would leave the chat. */
+.brand {
+  display: flex; align-items: center; gap: var(--sp-2); padding: 8px 0; white-space: nowrap;
+  font-weight: 700; font-size: 1.15rem; color: var(--text); cursor: default; user-select: none;
+}
 /* shima's mark (mark.rs), in the theme's colors. */
 .mark { width: 22px; height: 22px; flex-shrink: 0; }
 .mark .accent { fill: var(--accent); }
 .mark .text { fill: var(--text); }
-.brand:hover { text-decoration: none; }
 .sidebar-group { display: flex; flex-direction: column; gap: 2px; }
 .sidebar-group.bottom { margin-top: auto; }
 .sidebar-heading { font-size: 0.75rem; color: var(--muted); padding: 0 10px 2px; }
@@ -725,6 +727,8 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
 }
 .bubbles .msg.user .body { background: var(--user-bg, none); }
 .bubbles .msg.editing .body, .wide-bubbles .msg .body { flex: 1; }
+/* As tall as their text (a layout's), not the avatar beside them. */
+.short-bubbles .msg .body { align-self: flex-start; }
 /* The avatar in a bubble of its own: exactly as wide as the avatar, its
    top corners the avatar's, reaching down over the message's stats. */
 .bubbles .msg-side {
@@ -953,6 +957,8 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
 .list-item .look-title { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; max-width: 100%; }
 .look-setting { display: flex; flex-direction: row; align-items: center; gap: var(--sp-3); }
 .look-setting .option-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+/* A setting's name, as a field's label, whatever its control is. */
+:is(.look-setting, .theme-color) .option-text { font-size: 0.9rem; color: var(--muted); }
 .look-setting input[type=range] { flex: 0 1 180px; min-width: 80px; width: auto; min-height: 0; padding: 0; }
 .look-setting input[type=checkbox] { flex-shrink: 0; }
 .look-number { display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
