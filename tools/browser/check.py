@@ -2632,6 +2632,9 @@ def check_character_page(s, ids):
     greetings = page.locator(".field.greetings")
     box, count = greetings.locator("textarea"), greetings.locator(".swipe-count")
     first = box.input_value()
+    tokens = greetings.locator(".tag.tokens")
+    tokens.wait_for()
+    first_tokens = tokens.inner_text()
     f.check(w, count.inner_text() == "1/1" and first.startswith(GREETING[:20]),
             f"the card's greeting is the first ({count.inner_text()})")
     f.check(w, greetings.locator("button[title='Previous greeting']").is_disabled()
@@ -2655,6 +2658,7 @@ def check_character_page(s, ids):
     items.nth(0).locator("button[title='Edit this greeting']").click()
     f.check(w, page.locator(".modal").count() == 0 and count.inner_text() == "1/2" and box.input_value() == "Second",
             "picking one edits it")
+    f.check(w, tokens.inner_text() != first_tokens, f"its tokens are its own, at once ({first_tokens} -> {tokens.inner_text()})")
     s.shot("character-greetings", whole=False)
     wait_saved(page)
     saved = s.context.request.get(f"/api/characters/{ids['aki']}").json()["fields"]

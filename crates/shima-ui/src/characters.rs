@@ -1011,19 +1011,24 @@ fn CharacterForm(
         texts: fields.iter().map(|f| f.get()).chain(greeting_list.get()).collect(),
         character: Some(form.read()),
     });
-    // The count of text `i`, if it isn't empty (and has been counted).
-    let count_of = move |i: usize, text: String| {
+    // The count of `text`, if it isn't empty and has been counted, wherever
+    // it was; else, while it's counted again, as text `i` last was.
+    let count_of = move |i: Option<usize>, text: String| {
         if text.trim().is_empty() {
             return None;
         }
-        counted.with(|c| c.as_ref().and_then(|c| c.counts.counts.get(i).map(|n| c.label(*n))))
+        counted.with(|c| {
+            let c = c.as_ref()?;
+            let at = c.texts.iter().position(|t| *t == text).or(i)?;
+            c.counts.counts.get(at).map(|n| c.label(*n))
+        })
     };
     let badge = move |i: usize| {
         // `Field` builds its badge once: the count inside follows the text.
         ViewFn::from(move || {
             move || {
                 let text = fields[i].get();
-                count_of(i, text).map(|t| view! { <span class="tag tokens">{t}</span> })
+                count_of(Some(i), text).map(|t| view! { <span class="tag tokens">{t}</span> })
             }
         })
     };
@@ -1073,6 +1078,21 @@ fn CharacterForm(
             None => a.push(v),
         });
     };
+    // The shown greeting's tokens; while it's counted again (typed in), as
+    // they last were, but not another greeting's: none just after going to
+    // another, until it's counted.
+    let last_count = StoredValue::new(None::<(usize, String)>);
+    let greeting_tokens = move || {
+        let i = at.get();
+        if let Some(t) = count_of(None, greeting()) {
+            last_count.set_value(Some((i, t.clone())));
+            return Some(t);
+        }
+        let text = greeting();
+        last_count.with_value(|l| {
+            l.as_ref().filter(|(j, _)| *j == i && !text.trim().is_empty()).map(|(_, t)| t.clone())
+        })
+    };
     let greeting_nav = ViewFn::from(move || {
         view! {
             <div class="swipes">
@@ -1095,7 +1115,7 @@ fn CharacterForm(
                     <Icon icon=Ic::Plus />
                 </button>
             </div>
-            {move || count_of(PROMPT_FIELDS.len() + at.get(), greeting()).map(|t| view! { <span class="tag tokens">{t}</span> })}
+            {move || greeting_tokens().map(|t| view! { <span class="tag tokens">{t}</span> })}
         }
     });
 
