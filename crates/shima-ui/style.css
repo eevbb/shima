@@ -671,7 +671,7 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 /* Borders (a layout's): lines inside each message and the creator's notes,
    so turning them on moves nothing. Bubbles have them all round; rows above
    and below, and with no space between rows, theirs overlap into one. */
-.message-borders.bubbles :is(.creator-notes, .msg .body, .msg-side) { box-shadow: inset 0 0 0 1px var(--border); }
+.message-borders.bubbles :is(.creator-notes, .msg .body, .msg-side:has(.msg-stats > *)) { box-shadow: inset 0 0 0 1px var(--border); }
 .message-borders:not(.bubbles) :is(.creator-notes, .msg) { box-shadow: inset 0 1px var(--border), inset 0 -1px var(--border); }
 /* The gap, or -1px when there's none (the app's, or a layout's sketch's). */
 .message-borders:not(.bubbles) { --row-gap: calc(var(--message-gap) - 1px + min(var(--message-gap), 1px)); }
@@ -743,17 +743,17 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
 .bubbles .msg.editing .body, .wide-bubbles .msg .body { flex: 1; }
 /* As tall as their text (a layout's), not the avatar beside them. */
 .short-bubbles .msg .body { align-self: flex-start; }
-/* The avatar in a bubble of its own: exactly as wide as the avatar, its
-   top corners the avatar's, reaching down over the message's stats. */
-.bubbles .msg-side {
+/* With the message's details under it, the avatar in a bubble of its own:
+   exactly as wide as the avatar, its top corners the avatar's, reaching
+   down over them. Else just the avatar. */
+.bubbles .msg-side { align-self: flex-start; }
+.bubbles .msg-side:has(.msg-stats > *) {
   --round: calc(var(--chat-avatar) * var(--avatar-round));
-  align-self: flex-start; padding-bottom: var(--sp-2);
+  padding-bottom: var(--sp-2);
   background: var(--character-bg, none);
   border-radius: var(--round) var(--round) var(--radius-lg) var(--radius-lg);
 }
-.bubbles .msg.user .msg-side { background: var(--user-bg, none); }
-/* With nothing under the avatar, just the avatar. */
-.bubbles .msg .msg-side:not(:has(.msg-stats > *)) { padding: 0; background: none; box-shadow: none; }
+.bubbles .msg.user .msg-side:has(.msg-stats > *) { background: var(--user-bg, none); }
 /* Your messages on the right (a layout's), their picture after them. */
 .user-right .msg.user { flex-direction: row-reverse; }
 .user-right .msg.user header { flex-direction: row-reverse; }
@@ -1105,16 +1105,16 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
    it, which are placed on the page. */
 /* With no weight, so where a panel is placed otherwise (the phone's drawer,
    the side panel over the chat) that wins. */
-:where(.blurred) :where(.sidebar, .phone-bar, .chat, .chat-head, .composer-wrap, .card, .side-panel.open, .creator-notes, .msg, .bubbles .msg .body, .bubbles .msg-side) { position: relative; --behind: none; }
+:where(.blurred) :where(.sidebar, .phone-bar, .chat, .chat-head, .composer-wrap, .card, .side-panel.open, .creator-notes, .msg, .bubbles .msg .body, .bubbles .msg-side:has(.msg-stats > *)) { position: relative; --behind: none; }
 /* What each is filled with, and so whether it blurs (the theme's
    `--blur-panel` and so on, set for the colors set to blur). */
 .blurred :is(.sidebar, .phone-bar, .chat-head, .composer-wrap, .card, .action-menu, .creator-notes) { --behind: var(--blur-panel, none); }
 .blurred :is(.search-pop, .menu-items, .color-pop) { --behind: var(--blur-panel-2, none); }
 .blurred .side-panel.open { --behind: var(--blur-bg, none); }
 .blurred .chat { --behind: var(--blur-chat-bg, none); }
-.blurred .msg.char:not(.bubbles *), .blurred.bubbles .msg.char :is(.body, .msg-side) { --behind: var(--blur-character-bg, none); }
-.blurred .msg.user:not(.bubbles *), .blurred.bubbles .msg.user :is(.body, .msg-side) { --behind: var(--blur-user-bg, none); }
-.blurred :is(.sidebar, .phone-bar, .chat, .chat-head, .composer-wrap, .card, .side-panel.open, .action-menu, .search-pop, .menu-items, .color-pop, .creator-notes, .msg:not(.bubbles *), .bubbles .msg .body, .bubbles .msg-side)::before {
+.blurred .msg.char:not(.bubbles *), .blurred.bubbles .msg.char :is(.body, .msg-side:has(.msg-stats > *)) { --behind: var(--blur-character-bg, none); }
+.blurred .msg.user:not(.bubbles *), .blurred.bubbles .msg.user :is(.body, .msg-side:has(.msg-stats > *)) { --behind: var(--blur-user-bg, none); }
+.blurred :is(.sidebar, .phone-bar, .chat, .chat-head, .composer-wrap, .card, .side-panel.open, .action-menu, .search-pop, .menu-items, .color-pop, .creator-notes, .msg:not(.bubbles *), .bubbles .msg .body, .bubbles .msg-side:has(.msg-stats > *))::before {
   content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   border-radius: inherit; backdrop-filter: var(--behind); -webkit-backdrop-filter: var(--behind);
 }

@@ -3258,11 +3258,26 @@ def check_layouts(s, ids):
             f.check(w, msg.locator(".msg-side").is_visible() and where == ([1, 0] if beside else [0, 1]),
                     f"{name}: the details {'under the avatar' if beside else 'under the message'} ({where})")
             if not beside:
-                side = msg.locator(".msg-side").evaluate("""e => {
+                # Yours and theirs, in a theme that blurs behind them too.
+                chat = api.post("/api/chats", data={"character_id": ids["aki"]}).json()
+                go(page, f"/chat/{chat['id']}")
+                page.locator(".composer textarea").fill("Just testing.")
+                send_menu(page, "Post")
+                page.locator("article.msg.user").wait_for()
+                settings = api.get("/api/settings").json()
+                api.put("/api/settings", data={**settings, "theme_id": "00000000-0000-0000-0000-000000000002"})
+                page.wait_for_function("document.documentElement.classList.contains('blurred')", timeout=5000)
+                sides = page.locator("article.msg .msg-side").evaluate_all("""es => es.map(e => {
                     const s = getComputedStyle(e), a = e.querySelector('.avatar').getBoundingClientRect();
-                    return [Math.round(e.getBoundingClientRect().height - a.height), s.backgroundColor, s.boxShadow]; }""")
-                f.check(w, side == [0, "rgba(0, 0, 0, 0)", "none"], f"{name}: nothing under the avatar ({side})")
+                    return [Math.round(e.getBoundingClientRect().height - a.height), s.backgroundColor, s.boxShadow,
+                        getComputedStyle(e, '::before').content]; })""")
+                f.check(w, page.locator("article.msg.user .msg-side").count() > 0
+                        and all(x == [0, "rgba(0, 0, 0, 0)", "none", "none"] for x in sides),
+                        f"{name}: nothing under the avatar, nor behind it ({sides})")
+                api.put("/api/settings", data={**settings, "theme_id": None})
             go(page, "/layouts")
+            if not beside:
+                api.delete(f"/api/chats/{chat['id']}")
         row("Bubbles").locator("button", has_text="Use").click()
         s.shot("layouts", whole=False)
         s.no_errors("layouts")
