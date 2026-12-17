@@ -186,6 +186,23 @@ pub async fn delete_connection(id: Uuid) -> Result<(), String> {
     delete(&format!("/api/connections/{id}")).await
 }
 
+pub async fn list_logs() -> Result<Vec<shima_protocol::logs::LogSummary>, String> {
+    get_json("/api/logs").await
+}
+
+pub async fn log(id: Uuid) -> Result<shima_protocol::logs::LogEntry, String> {
+    get_json(&format!("/api/logs/{id}")).await
+}
+
+/// A log's response so far.
+pub async fn log_response(id: Uuid) -> Result<shima_protocol::logs::LogResponse, String> {
+    get_json(&format!("/api/logs/{id}/response")).await
+}
+
+pub async fn clear_logs() -> Result<(), String> {
+    delete("/api/logs").await
+}
+
 pub async fn list_keys() -> Result<Vec<KeyInfo>, String> {
     get_json("/api/keys").await
 }

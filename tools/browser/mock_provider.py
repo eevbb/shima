@@ -1,7 +1,7 @@
 """A fake OpenAI-compatible provider for tests.
 
 Streams a fixed markdown reply word by word; asked to "think it over", it
-reasons first. Usage:
+reasons first. A connection test it answers in one piece. Usage:
     python mock_provider.py PORT [DELAY_SECONDS]
 """
 import json
@@ -54,6 +54,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         LAST[0] = self.rfile.read(int(self.headers.get("content-length", 0)))
+        if b"connection test" in LAST[0]:
+            body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "Hello there!"},
+                                            "finish_reason": "stop"}],
+                               "usage": {"prompt_tokens": 20, "completion_tokens": 3}}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()

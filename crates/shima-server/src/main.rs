@@ -6,6 +6,7 @@ mod api_characters;
 mod api_chats;
 mod api_connections;
 mod api_library;
+mod api_logs;
 mod api_lorebooks;
 mod api_presets;
 mod api_regexes;
@@ -20,6 +21,7 @@ mod connections;
 mod error;
 mod host_guard;
 mod library;
+mod logs;
 mod lorebooks;
 mod model_cache;
 mod presets;
@@ -140,6 +142,7 @@ async fn serve(
     let chats = ChatHub::load(data.chats_dir())?;
     let http = shima_providers::http_client();
     let (changes, _) = broadcast::channel(64);
+    let logs = logs::LogStore::new(changes.clone());
     let state = AppState::new(Inner {
         config,
         users,
@@ -154,6 +157,7 @@ async fn serve(
         layouts,
         usage,
         chats,
+        logs,
         edits: versions::EditLock::default(),
         models: model_cache::ModelCache::default(),
         http,
@@ -176,6 +180,7 @@ async fn serve(
         .nest("/layouts", api_library::routes::<shima_protocol::layouts::Layout>())
         .route("/tokens", axum::routing::post(api_tokens::count))
         .route("/usage", get(api_settings::usage))
+        .nest("/logs", api_logs::routes())
         .route("/ws", get(ws::upgrade))
         .fallback(|| async { ApiErr::new(StatusCode::NOT_FOUND, "no such API endpoint") });
 

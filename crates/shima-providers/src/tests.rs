@@ -44,6 +44,8 @@ fn sse_response(body: String) -> ResponseTemplate {
 struct Run {
     result: Result<Completion, ProviderError>,
     events: Vec<StreamEvent>,
+    /// What the tap was given, each as text.
+    wire: Vec<String>,
     requests: Vec<Request>,
 }
 
@@ -65,8 +67,16 @@ async fn run_mock(
 ) -> Run {
     Mock::given(method("POST")).and(path(api_path)).respond_with(response).mount(server).await;
     let mut events = Vec::new();
-    let result = stream_chat(&http_client(), &endpoint, request, &mut |e| events.push(e)).await;
-    Run { result, events, requests: server.received_requests().await.unwrap() }
+    let mut wire = Vec::new();
+    let mut tap = |w: Wire<'_>| {
+        wire.push(match w {
+            Wire::Request { url, body } => format!("request {url} {}", body["model"]),
+            Wire::Response { status, stream } => format!("response {status} stream={stream}"),
+            Wire::Body(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        });
+    };
+    let result = stream_chat(&http_client(), &endpoint, request, &mut |e| events.push(e), &mut tap).await;
+    Run { result, events, wire, requests: server.received_requests().await.unwrap() }
 }
 
 fn endpoint(provider: ProviderKind, server: &MockServer, base_path: &str) -> Endpoint {
@@ -110,6 +120,21 @@ async fn openai_stream_text_usage_and_request_shape() {
     assert!(body.get("max_tokens").is_none());
     assert!(body.get("top_k").is_none(), "OpenAI rejects top_k");
     assert_eq!(body["stream_options"]["include_usage"], true);
+
+    // The tap: the request, then the stream as it came.
+    assert_eq!(run.wire[0], format!("request {}/v1/chat/completions \"gpt-test\"", server.uri()));
+    assert_eq!(run.wire[1], "response 200 stream=true");
+    assert_eq!(
+        run.wire[2..].concat(),
+        sse(&[
+            r#"{"choices":[{"delta":{"role":"assistant","content":""}}]}"#,
+            r#"{"choices":[{"delta":{"content":"Hel"}}]}"#,
+            r#"{"choices":[{"delta":{"content":"lo"},"finish_reason":null}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2}}"#,
+            "[DONE]",
+        ])
+    );
 }
 
 #[tokio::test]
@@ -129,9 +154,15 @@ async fn custom_server_without_key_gets_compatible_shape() {
 
 #[tokio::test]
 async fn custom_requires_base_url() {
-    let err = stream_chat(&http_client(), &Endpoint::new(ProviderKind::Custom), &request("x"), &mut |_| {})
-        .await
-        .unwrap_err();
+    let err = stream_chat(
+        &http_client(),
+        &Endpoint::new(ProviderKind::Custom),
+        &request("x"),
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, ProviderError::Config(_)), "{err}");
 }
 
@@ -177,6 +208,8 @@ async fn http_errors_carry_the_provider_message() {
         }
         other => panic!("{other}"),
     }
+    assert_eq!(run.wire[1], "response 401 stream=false");
+    assert!(run.wire[2].contains("Incorrect API key provided"), "the error's body is tapped: {:?}", run.wire);
 }
 
 #[tokio::test]
@@ -251,6 +284,8 @@ async fn non_streaming_json_answer_is_accepted() {
     let done = run.result.as_ref().unwrap();
     assert_eq!(done.text, "whole reply");
     assert_eq!(done.usage.output_tokens, Some(2));
+    assert_eq!(run.wire[1], "response 200 stream=false");
+    assert!(run.wire[2].contains("whole reply") && run.wire.len() == 3, "{:?}", run.wire);
 }
 
 #[tokio::test]

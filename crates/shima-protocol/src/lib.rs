@@ -7,6 +7,7 @@
 
 pub mod chat;
 pub mod layouts;
+pub mod logs;
 pub mod messages;
 pub mod presets;
 pub mod regexes;
@@ -733,6 +734,8 @@ pub mod ws {
         Layouts,
         /// When things were last used (`usage::LastUsed`).
         Usage,
+        /// Requests to providers and their responses (`logs`).
+        Logs,
     }
 
     /// Messages sent by the server over `/api/ws`.

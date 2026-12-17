@@ -17,6 +17,7 @@ mod history;
 mod inspector;
 mod layout;
 mod logos;
+mod logs;
 mod looks;
 mod lorebooks;
 mod mark;
@@ -246,6 +247,8 @@ fn PageRoutes() -> impl MatchNestedRoutes + Clone {
         <Route path=path!("/connections/new") view=connections::ConnectionPage />
         <Route path=path!("/connections/:id") view=connections::ConnectionPage />
         <Route path=path!("/keys") view=connections::KeysPage />
+        <Route path=path!("/logs") view=logs::LogsPage />
+        <Route path=path!("/logs/:id") view=logs::LogPage />
     }
     .into_inner()
 }

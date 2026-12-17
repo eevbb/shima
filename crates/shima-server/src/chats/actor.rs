@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::logs::Target;
 use shima_core::Role;
 use shima_core::card::CharacterCard;
 use shima_core::lorebook::Lorebook;
@@ -22,12 +23,15 @@ use shima_protocol::chat::{
     Generation, GenerationKind, GenerationOutcome, Message, MessageId, Swipe,
 };
 use shima_protocol::connections::ProviderKind;
+use shima_protocol::logs::{LogState, LogWhat};
 use shima_protocol::presets::{AssembledPrompt, Preset, Tokenizer};
 use shima_protocol::settings::UserSettings;
 use shima_protocol::usage::Used;
 use shima_protocol::ws::{ChatSync, Resource, ServerMsg};
 use shima_protocol::{UserId, UserInfo};
-use shima_providers::{ChatMessage, ChatRequest, Completion, Endpoint, ReplyOptions, Sampling, StreamEvent};
+use shima_providers::{
+    ChatMessage, ChatRequest, Completion, Endpoint, ReplyOptions, Sampling, StreamEvent, Wire,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -164,6 +168,8 @@ struct Running {
     provider: ProviderKind,
     model: String,
     started: Instant,
+    /// Its request's log.
+    log: Uuid,
     /// For swipes and continues: which swipe of the target is affected, and
     /// (for continues) its text before.
     swipe: usize,
@@ -861,12 +867,16 @@ impl Actor {
         let (tx, rx) = mpsc::unbounded_channel();
         let http = self.state.http.clone();
         let endpoint = p.endpoint;
+        let logs = self.state.logs.clone();
+        let target = Target { connection: &p.connection, provider: p.provider, model: &p.model };
+        let log = logs.start(user.id, LogWhat::Reply { chat_id: self.id() }, &target);
         let task = tokio::spawn(async move {
             let deltas = tx.clone();
             let mut sink = move |event| {
                 let _ = deltas.send(GenMsg::Delta(event));
             };
-            let result = shima_providers::stream_chat(&http, &endpoint, &request, &mut sink).await;
+            let mut tap = |wire: Wire<'_>| logs.tap(log, wire);
+            let result = shima_providers::stream_chat(&http, &endpoint, &request, &mut sink, &mut tap).await;
             let _ = tx.send(GenMsg::Done(result.map_err(|e| e.to_string())));
         });
         tracing::debug!(chat = %self.id(), model = %p.model, ?kind, "generation started");
@@ -880,6 +890,7 @@ impl Actor {
             provider: p.provider,
             model: p.model,
             started: Instant::now(),
+            log,
             swipe,
             base_text,
             base_reasoning,
@@ -939,6 +950,14 @@ impl Actor {
     async fn finish(&mut self, result: Option<Result<Completion, String>>) {
         let Some(mut running) = self.running.take() else { return };
         running.task.abort();
+        self.state.logs.finish(
+            running.log,
+            match &result {
+                None => LogState::Stopped,
+                Some(Ok(_)) => LogState::Done,
+                Some(Err(e)) => LogState::Failed { error: e.clone() },
+            },
+        );
         // The reply as the regex scripts that rewrite messages leave it.
         let (rules, env) = &mut running.rewrite;
         let mut rewritten = |text: &str| rules.apply(text, Purpose::Added, true, 0, env);

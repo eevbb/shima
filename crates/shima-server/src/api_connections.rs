@@ -14,13 +14,15 @@ use shima_protocol::connections::{
 };
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
-use shima_providers::{ChatMessage, ChatRequest, Endpoint, ProviderError, ReplyOptions, Sampling};
+use shima_providers::{ChatMessage, ChatRequest, Endpoint, ProviderError, ReplyOptions, Sampling, Wire};
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::connections::StoreError;
 use crate::error::{ApiErr, ApiResult};
+use crate::logs::Target;
 use crate::state::AppState;
+use shima_protocol::logs::{LogState, LogWhat};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -194,7 +196,9 @@ async fn test(
 ) -> ApiResult<Json<TestResult>> {
     require_admin(&user)?;
     let (endpoint, model) = state.connections.endpoint(id).await?;
-    try_endpoint(&state, &endpoint, model).await
+    let name =
+        state.connections.list().await.into_iter().find(|c| c.id == id).map(|c| c.name).unwrap_or_default();
+    try_endpoint(&state, &user, &name, &endpoint, model).await
 }
 
 /// Try a connection's unsaved settings, as they are in its editor.
@@ -205,12 +209,19 @@ async fn probe_test(
 ) -> ApiResult<Json<TestResult>> {
     require_admin(&user)?;
     let model = input.model.trim().to_owned();
+    let name = input.name.trim().to_owned();
     let endpoint = state.connections.probe_endpoint(input).await?;
-    try_endpoint(&state, &endpoint, model).await
+    try_endpoint(&state, &user, &name, &endpoint, model).await
 }
 
 /// Send a tiny real request and report what came back.
-async fn try_endpoint(state: &AppState, endpoint: &Endpoint, model: String) -> ApiResult<Json<TestResult>> {
+async fn try_endpoint(
+    state: &AppState,
+    user: &UserInfo,
+    name: &str,
+    endpoint: &Endpoint,
+    model: String,
+) -> ApiResult<Json<TestResult>> {
     if model.is_empty() {
         return Err(ApiErr::bad_request("choose a model for this connection first"));
     }
@@ -224,9 +235,21 @@ async fn try_endpoint(state: &AppState, endpoint: &Endpoint, model: String) -> A
         options: ReplyOptions::default(),
     };
     let started = Instant::now();
+    let target = Target { connection: name, provider: endpoint.provider, model: &request.model };
+    let log = state.logs.start(user.id, LogWhat::ConnectionTest, &target);
     let mut ignore = |_| {};
-    let generation = shima_providers::stream_chat(&state.http, endpoint, &request, &mut ignore);
-    let completion = tokio::time::timeout(Duration::from_secs(120), generation).await.map_err(|_| {
+    let mut tap = |wire: Wire<'_>| state.logs.tap(log, wire);
+    let generation = shima_providers::stream_chat(&state.http, endpoint, &request, &mut ignore, &mut tap);
+    let result = tokio::time::timeout(Duration::from_secs(120), generation).await;
+    state.logs.finish(
+        log,
+        match &result {
+            Ok(Ok(_)) => LogState::Done,
+            Ok(Err(e)) => LogState::Failed { error: e.to_string() },
+            Err(_) => LogState::Failed { error: "timed out".into() },
+        },
+    );
+    let completion = result.map_err(|_| {
         ApiErr::new(StatusCode::GATEWAY_TIMEOUT, "the provider didn't finish within 2 minutes")
     })??;
     Ok(Json(TestResult {

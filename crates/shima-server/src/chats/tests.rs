@@ -73,6 +73,7 @@ async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
         edits: crate::versions::EditLock::default(),
         models: crate::model_cache::ModelCache::default(),
         chats: ChatHub::load(dir.join("chats")).unwrap(),
+        logs: crate::logs::LogStore::new(broadcast::channel(16).0),
         http: shima_providers::http_client(),
         changes: broadcast::channel(16).0,
         shutdown,

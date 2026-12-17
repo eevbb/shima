@@ -1857,7 +1857,7 @@ def check_sidebar(s, ids):
     s.goto("/")
     side = page.locator("nav.sidebar")
     labels = [a.get_attribute("title") for a in side.locator("a[title]").all()]
-    f.check(w, labels == ["Chats", "Characters", "Personas", "Lorebooks", "Connections", "Presets", "Regexes", "Themes", "Layouts", "Settings"],
+    f.check(w, labels == ["Chats", "Characters", "Personas", "Lorebooks", "Connections", "Presets", "Regexes", "Logs", "Themes", "Layouts", "Settings"],
             f"every section is listed, in order ({labels})")
     marked = lambda: side.locator("a[aria-current=page]").get_attribute("title")
     paths = {"Characters": "/characters", "Personas": "/personas", "Lorebooks": "/lorebooks",
@@ -3397,6 +3397,69 @@ def check_layout_gallery(s, ids):
         api.put("/api/settings", data={**settings, "layout_id": None})
 
 
+def check_logs(s, ids):
+    print(f"- {s.name} logs")
+    page, f, w = s.page, s.failures, s.where("logs")
+    api = s.context.request
+    chat = api.post("/api/chats", data={"character_id": ids["aki"]}).json()["id"]
+    wide = page.viewport_size["width"] > PHONE_BAR
+    # Beside the chat, to watch a reply's request as it's answered.
+    s.goto(f"/chat/{chat}/logs" if wide else f"/chat/{chat}")
+    page.locator(".composer textarea").fill("Which road? think it over")
+    page.locator(".composer button[type=submit]").click()
+    if not wide:
+        page.wait_for_selector(".composer button.danger", timeout=8000)
+        s.goto("/logs")
+    # Others' checks write replies too: this chat's.
+    mine = lambda: next((l["id"] for l in api.get("/api/logs").json() if l["what"].get("chat_id") == chat), None)
+    for _ in range(50):
+        if mine():
+            break
+        page.wait_for_timeout(100)
+    row = page.locator(f".logs a.list-item[href$='/logs/{mine()}']")
+    f.check(w, appears(row) and "Reply" in row.inner_text() and "mock-large" in row.inner_text(), "a reply's request is listed")
+    row.click()
+    text = page.locator("section", has=page.locator("h2", has_text="Response")).locator("pre.log-text")
+    if wide:
+        f.check(w, appears(page.locator(".log-facts .tag", has_text="Running")), "while it's answered")
+        text.wait_for(timeout=5000)
+        before = len(text.inner_text())
+        page.wait_for_timeout(600)
+        f.check(w, len(text.inner_text()) > before, f"its response grows as it comes ({before} → {len(text.inner_text())})")
+    f.check(w, appears(page.locator(".log-facts .tag.ok", has_text="200"), timeout=20_000), "then it's done")
+    f.check(w, page.locator(".log-facts .tag", has_text="Streamed").count() == 1
+            and text.inner_text().strip().endswith("data: [DONE]") and 'data: {"choices"' in text.inner_text(),
+            "the stream is shown as it came")
+    request = page.locator("section", has=page.locator("h2", has_text="Request"))
+    user = request.locator(".part", has=page.locator(".tag.role-user")).last
+    f.check(w, "Which road?" in user.inner_text() and request.locator(".part .tag.role-system").count() > 0
+            and request.locator(".log-settings dt", has_text="model").count() == 1,
+            "the request's messages, and what else it set")
+    s.shot("log-messages", whole=False)
+    request.locator(".segmented button", has_text="JSON").click()
+    json_text = request.locator("pre.log-text")
+    f.check(w, json_text.is_visible() and '"messages": [' in json_text.inner_text() and "sk-" not in json_text.inner_text(),
+            "and as it was sent")
+    s.shot("log-reply", whole=False)
+
+    # A connection test: its response in one piece.
+    mock = next(c for c in api.get("/api/connections").json() if c["name"] == "Mock")
+    before = {l["id"] for l in api.get("/api/logs").json()}
+    api.post(f"/api/connections/{mock['id']}/test")
+    test = next(l["id"] for l in api.get("/api/logs").json()
+                if l["id"] not in before and l["what"]["kind"] == "connection_test")
+    s.goto("/logs")
+    row = page.locator(f".logs a.list-item[href$='/logs/{test}']")
+    f.check(w, appears(row), "a connection test's request is listed too")
+    s.shot("logs", whole=False)
+    row.click()
+    f.check(w, appears(page.locator(".log-facts .tag", has_text="In one piece")), "its response came in one piece")
+    body = page.locator("section", has=page.locator("h2", has_text="Response")).locator("pre.log-text")
+    f.check(w, '"content": "Hello there!"' in body.inner_text(), f"shown laid out ({body.inner_text()[:80]})")
+    s.shot("log-test", whole=False)
+    s.no_errors("logs")
+
+
 def check_clock_skew(s, ids):
     print(f"- {s.name} timers with the browser's clock off")
     page, f, w = s.page, s.failures, s.where("clock skew")
@@ -3570,7 +3633,7 @@ CHECKS = [
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info,
-    check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_theme_gallery, check_layout_gallery, check_layouts, check_message_settings, check_reasoning,
+    check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_logs, check_theme_gallery, check_layout_gallery, check_layouts, check_message_settings, check_reasoning,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

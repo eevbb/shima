@@ -220,6 +220,27 @@ pub fn http_client() -> reqwest::Client {
 /// Callback for streamed pieces of the reply.
 pub type Sink<'a> = dyn FnMut(StreamEvent) + Send + 'a;
 
+/// What goes over the wire, as it goes: the request as sent, then the
+/// response as it comes. Headers aren't included: they hold the key.
+#[derive(Debug, Clone, Copy)]
+pub enum Wire<'a> {
+    Request {
+        url: &'a str,
+        body: &'a Value,
+    },
+    /// Its status, and whether its body is a stream of events (else one
+    /// piece, or an error).
+    Response {
+        status: u16,
+        stream: bool,
+    },
+    /// The body, as it arrives: in one piece, or one chunk at a time.
+    Body(&'a [u8]),
+}
+
+/// Callback for what goes over the wire ([`Wire`]).
+pub type Tap<'a> = dyn FnMut(Wire<'_>) + Send + 'a;
+
 /// Accumulates the reply while forwarding pieces to the sink.
 pub(crate) struct Acc<'s, 'a> {
     sink: &'s mut Sink<'a>,
@@ -250,7 +271,8 @@ pub(crate) enum Flow {
     Done,
 }
 
-/// Generate a reply, calling `sink` for each streamed piece.
+/// Generate a reply, calling `sink` for each streamed piece and `tap` with
+/// what goes over the wire.
 ///
 /// On error, everything already passed to `sink` is the partial reply.
 pub async fn stream_chat(
@@ -258,6 +280,7 @@ pub async fn stream_chat(
     endpoint: &Endpoint,
     request: &ChatRequest,
     sink: &mut Sink<'_>,
+    tap: &mut Tap<'_>,
 ) -> Result<Completion, ProviderError> {
     let wire = endpoint.provider.wire();
     let request =
@@ -267,16 +290,10 @@ pub async fn stream_chat(
         WireApi::Anthropic => anthropic::build(endpoint, request)?,
         WireApi::Gemini => gemini::build(endpoint, request)?,
     };
-    let response = client
-        .post(&url)
-        .headers(endpoint.headers()?)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| connect_error(&url, &e))?;
-    let response = check_status(response).await?;
-
-    let mut acc = Acc { sink, completion: Completion::default(), finished: false };
+    let headers = endpoint.headers()?;
+    tap(Wire::Request { url: &url, body: &body });
+    let response =
+        client.post(&url).headers(headers).json(&body).send().await.map_err(|e| connect_error(&url, &e))?;
     // Only an explicit JSON content type means "not a stream": some servers
     // send SSE labeled text/plain or with no content type at all.
     let is_json = response
@@ -284,9 +301,17 @@ pub async fn stream_chat(
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("json"));
+    let status = response.status();
+    tap(Wire::Response { status: status.as_u16(), stream: status.is_success() && !is_json });
+    let response = check_status(response, tap).await?;
+
+    let mut acc = Acc { sink, completion: Completion::default(), finished: false };
     if is_json {
         // Some proxies and servers ignore `stream: true` and answer in one piece.
-        let value: Value = response.json().await.map_err(|e| ProviderError::Protocol(e.to_string()))?;
+        let bytes = response.bytes().await.map_err(|_| ProviderError::Interrupted)?;
+        tap(Wire::Body(&bytes));
+        let value: Value =
+            serde_json::from_slice(&bytes).map_err(|e| ProviderError::Protocol(e.to_string()))?;
         match wire {
             WireApi::OpenAiChat => openai::full(&value, &mut acc)?,
             WireApi::Anthropic => anthropic::full(&value, &mut acc)?,
@@ -308,6 +333,7 @@ pub async fn stream_chat(
     let mut bytes = response.bytes_stream();
     'read: while let Some(chunk) = bytes.next().await {
         let chunk = chunk.map_err(|_| ProviderError::Interrupted)?;
+        tap(Wire::Body(&chunk));
         for event in parser.push(&chunk) {
             if handle(&event, &mut acc)? == Flow::Done {
                 break 'read;
@@ -338,8 +364,11 @@ pub async fn list_models(
         .send()
         .await
         .map_err(|e| connect_error(&url, &e))?;
-    let value: Value =
-        check_status(response).await?.json().await.map_err(|e| ProviderError::Protocol(e.to_string()))?;
+    let value: Value = check_status(response, &mut |_| {})
+        .await?
+        .json()
+        .await
+        .map_err(|e| ProviderError::Protocol(e.to_string()))?;
     let mut models = match wire {
         WireApi::OpenAiChat | WireApi::Anthropic => openai::models(&value),
         WireApi::Gemini => gemini::models(&value),
@@ -364,12 +393,17 @@ fn connect_error(url: &str, err: &reqwest::Error) -> ProviderError {
     ProviderError::Connect { url: url.to_owned(), message }
 }
 
-async fn check_status(response: reqwest::Response) -> Result<reqwest::Response, ProviderError> {
+/// The response if it's a success; else its error, its body passed to `tap`.
+async fn check_status(
+    response: reqwest::Response,
+    tap: &mut Tap<'_>,
+) -> Result<reqwest::Response, ProviderError> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
     let body = response.text().await.unwrap_or_default();
+    tap(Wire::Body(body.as_bytes()));
     Err(ProviderError::Http { status: status.as_u16(), message: error_message(&body) })
 }
 
