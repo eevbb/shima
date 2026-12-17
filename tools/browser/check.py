@@ -2987,6 +2987,19 @@ def check_group_chat(s, ids):
     f.check(w, last.locator(".msg-side .avatars .avatar").count() == 2, "with both pictures")
     s.shot("group-together", whole=False)
 
+    # A character from the cast and back, twice: the second time its link is
+    # the address its tab was changed to, and Back still comes to the cast.
+    for step in range(2):
+        cast_panel(True)
+        members.first.locator("a").first.click()
+        tabs = page.locator(".side-panel .tab")
+        tabs.first.wait_for(timeout=5000)
+        f.check(w, "/characters/" in page.evaluate("location.pathname"), f"a name opens its character (try {step + 1})")
+        tabs.nth(2 - step).click()
+        page.wait_for_function("location.search.includes('tab=')", timeout=5000)
+        page.locator(".side-panel .page-head a[title=Back]").first.click()
+        page.wait_for_function("location.pathname.endsWith('/cast')", timeout=5000)
+        f.check(w, page.locator(".side-panel.open .cast-editor").count() == 1, f"and Back comes to the cast (try {step + 1})")
     # Reordering the cast leaves the chat where it is, though what's above
     # it changes (the lead's notes).
     cast_panel(True)
