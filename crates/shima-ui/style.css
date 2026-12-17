@@ -962,8 +962,8 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
 .layout-sketch.bubbles .sketch-text { flex: 1; height: 9px; border-radius: 4px; background: var(--panel-2); }
 .layout-sketch .sketch-msg + .sketch-msg { margin-top: var(--message-gap); }
 .layout-sketch.message-borders:not(.bubbles) .sketch-msg + .sketch-msg { margin-top: var(--row-gap); }
-.layout-sketch.message-borders:not(.bubbles) .sketch-msg { box-shadow: inset 0 1px var(--muted), inset 0 -1px var(--muted); }
-.layout-sketch.message-borders.bubbles .sketch-text { box-shadow: inset 0 0 0 1px var(--muted); }
+.layout-sketch.message-borders:not(.bubbles) .sketch-msg { box-shadow: inset 0 1px var(--border), inset 0 -1px var(--border); }
+.layout-sketch.message-borders.bubbles .sketch-text { box-shadow: inset 0 0 0 1px var(--border); }
 .layout-sketch.bubbles:not(.wide-bubbles) .sketch-msg.user .sketch-text { flex: 0 1 60%; }
 .layout-sketch.user-right .sketch-msg.user { flex-direction: row-reverse; }
 .theme-swatches {
