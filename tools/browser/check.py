@@ -2912,12 +2912,78 @@ def check_group_chat(s, ids):
     f.check(w, replies.nth(2).locator(".msg-side .avatar.placeholder").count() == 1,
             "and one without a picture its initial")
     s.shot("group-chat", whole=False)
+    f.check(w, page.locator(".chat-head .avatars .avatar").count() == 2, "the header shows both pictures")
+
+    def settled(count):
+        page.wait_for_function(f"document.querySelectorAll('article.msg:not(.streaming)').length === {count}", timeout=20000)
+        page.wait_for_selector(".composer button[type=submit]", timeout=10000)
+
+    def last_name():
+        return page.locator("article.msg").last.locator(".name").inner_text()
+
+    def cast_panel(open):
+        # On a phone it covers the chat, closed with its own button.
+        shown = page.locator(".side-panel.open .cast-editor").count() > 0
+        if shown and not open:
+            page.locator(".side-panel a.panel-close").click()
+        elif open and not shown:
+            page.locator(".chat-tools a", has_text="Cast").click()
+        page.locator(".cast-editor").wait_for(state="visible" if open else "detached")
+
+    # The cast, beside the chat: all muted, a message gets no reply.
+    cast_panel(True)
+    members = page.locator(".cast-member")
+    members.first.wait_for()
+    f.check(w, members.count() == 2 and members.first.locator(".tag", has_text="lead").count() == 1,
+            "the cast lists both, the first leading")
+    page.locator(".cast-editor button", has_text="Mute all").click()
+    page.wait_for_function("document.querySelectorAll('.cast-member.muted').length === 2", timeout=5000)
+    s.shot("group-cast", whole=False)
+    cast_panel(False)
+    page.locator(".composer textarea").fill("Quiet, please.")
+    page.locator(".composer button[type=submit]").click()
+    settled(5)
+    page.wait_for_timeout(800)
+    f.check(w, page.locator("article.msg").count() == 5 and page.locator(".msg.streaming").count() == 0,
+            "muted, nobody replies")
+    # One on demand, muted or not: from the cast, or from the Send menu.
+    cast_panel(True)
+    members.nth(1).locator("button", has_text="Reply now").click()
+    if s.name == "phone":
+        f.check(w, appears(page.locator(".side-panel:not(.open)")) or page.locator(".cast-editor").count() == 0,
+                "on a phone, the panel closes to show the reply")
+    settled(6)
+    cast_panel(False)
+    f.check(w, last_name().startswith("Brannoch"), f"Reply now: that one replies ({last_name()})")
+    send_menu(page, "Only Aki replies")
+    settled(7)
+    f.check(w, last_name() == "Aki", f"Only Aki replies: Aki does ({last_name()})")
+    cast_panel(True)
+    page.locator(".cast-editor button", has_text="Unmute all").click()
+    page.wait_for_function("document.querySelectorAll('.cast-member.muted').length === 0", timeout=5000)
+
     # The chats list shows both, and either character's filter finds it.
     for who in (ids["aki"], bran):
         go(page, f"/?character={who}")
         row = page.locator(".list-item", has_text=chat["title"])
         f.check(w, appears(row), f"the chat is listed with each of its characters ({who})")
     f.check(w, row.locator(".avatars .avatar").count() == 2, "with both pictures")
+
+    # Starting one from the chats page: pick them in order.
+    go(page, "/")
+    page.locator(".page-head button", has_text="New group chat").click()
+    start = page.locator("section.card button", has_text="Start")
+    f.check(w, start.is_disabled(), "a group needs two")
+    picker = page.locator("section.card")
+    picker.locator(".list-item", has_text="Brannoch").click()
+    picker.locator(".list-item", has_text="Aki").first.click()
+    orders = picker.locator(".list-item .pick-order").all_inner_texts()
+    f.check(w, sorted(orders) == ["1", "2"], f"the order picked shows ({orders})")
+    start.click()
+    page.wait_for_url("**/chat/**", timeout=5000)
+    head = page.locator(".chat-head")
+    head.locator(".avatars").wait_for(timeout=5000)
+    f.check(w, "Chat with Brannoch" in head.inner_text(), "named for them, the first picked first")
     s.no_errors("group chat")
 
 

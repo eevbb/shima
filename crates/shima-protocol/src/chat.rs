@@ -411,6 +411,10 @@ pub enum ChatOp {
         cards: BTreeSet<CharacterId>,
         ids: Vec<Uuid>,
     },
+    /// The cast changed.
+    CastSet {
+        cast: Vec<CastMember>,
+    },
     /// A character was renamed: its messages show the new name.
     CharacterRenamed {
         character_id: CharacterId,
@@ -615,6 +619,11 @@ impl Chat {
                 self.header.cards_lorebook_off = cards;
                 self.header.lorebooks_off = ids;
             }
+            ChatOp::CastSet { cast } => {
+                // Switches for characters no longer in it go with them.
+                self.header.cards_lorebook_off.retain(|id| cast.iter().any(|m| m.character_id == *id));
+                self.header.cast = cast;
+            }
             ChatOp::CharacterRenamed { character_id, name } => {
                 for m in &mut self.messages {
                     if let Author::Character { character_id: Some(id), name: old } = &mut m.author
@@ -738,9 +747,9 @@ pub enum ChatCommand {
     /// Add a message (if `text` isn't empty) and generate the replies.
     Send {
         text: String,
-        /// Write the message as the chat's character instead of as you.
-        #[serde(default)]
-        as_character: bool,
+        /// Write the message as this character instead of as you.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_character: Option<CharacterId>,
         /// Only this character replies (even if muted); without it, the
         /// cast decides.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -749,9 +758,9 @@ pub enum ChatCommand {
     /// Add a message without generating (it may be empty).
     Post {
         text: String,
-        /// Write the message as the chat's character instead of as you.
-        #[serde(default)]
-        as_character: bool,
+        /// Write the message as this character instead of as you.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_character: Option<CharacterId>,
     },
     /// Generate new character messages at the end.
     Generate {
@@ -793,6 +802,11 @@ pub enum ChatCommand {
     },
     Rename {
         title: String,
+    },
+    /// Change the cast: who's in it, in what order, muted, how likely to
+    /// reply. Someone must be in it.
+    SetCast {
+        cast: Vec<CastMember>,
     },
     /// Add an empty message right before `before`, by the same author.
     InsertBefore {
@@ -845,8 +859,8 @@ impl ChatCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AuthorChoice {
-    /// The chat's character.
-    Character,
+    /// A character in the chat.
+    Character { character_id: CharacterId },
     /// You, as this persona.
     Persona { id: Uuid },
 }

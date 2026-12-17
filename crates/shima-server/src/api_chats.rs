@@ -51,7 +51,8 @@ async fn tokens(
     Ok(Json(MessageTokens { tokenizer, counts }))
 }
 
-/// The regex scripts the chat uses.
+/// The regex scripts the chat uses: shown messages go through those of
+/// every character in it.
 async fn regexes(
     AuthUser(user): AuthUser,
     State(state): State<AppState>,
@@ -61,12 +62,17 @@ async fn regexes(
     let settings = state.settings.get(user.id).await;
     let lead = chat.lead().map(|c| c.character_id);
     let preset = crate::chats::choice::preset(&state, &settings, lead).await.0;
-    let mut scripts = crate::chats::actor::regex_scripts(&state, &settings, &preset, lead).await;
+    let mut scripts = crate::chats::actor::regex_scripts(&state, &settings, &preset, None).await;
+    let mut character = Vec::new();
+    for member in &chat.cast {
+        for used in state.characters.regexes(member.character_id).await {
+            if !character.iter().any(|u: &shima_protocol::regexes::RegexUse| u.id == used.id) {
+                character.push(used);
+            }
+        }
+    }
+    scripts.extend(state.regexes.enabled(&character).await);
     scripts.retain(|s| Purpose::Display.wants(s.mode));
-    let character = match lead {
-        Some(id) => state.characters.regexes(id).await,
-        None => Vec::new(),
-    };
     let mut in_order = Vec::new();
     for (uses, from) in [
         (&settings.regexes, RegexFrom::Global),

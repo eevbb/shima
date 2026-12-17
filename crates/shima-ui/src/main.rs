@@ -5,6 +5,7 @@
 mod api;
 mod autosave;
 mod block_order;
+mod cast;
 mod characters;
 mod chat;
 mod chat_info;
@@ -212,6 +213,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
                     <ParentRoute path=path!("/chat/:chat") view=chat::ChatPage>
                         <Route path=path!("") view=|| () />
                         <Route path=path!("details") view=chat::DetailsPanel />
+                        <Route path=path!("cast") view=chat::CastPanel />
                         <Route path=path!("prompt") view=chat::PromptPanel />
                         <Route path=path!("chats") view=chats::ChatsPage />
                         <PageRoutes />

@@ -448,7 +448,8 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 /* A chat's characters, overlapping, the lead on top. */
 .avatars { display: inline-flex; flex-shrink: 0; isolation: isolate; }
 .avatars > .avatar { position: relative; }
-.avatars > .avatar + .avatar { margin-left: calc(var(--avatar) * -0.6); }
+.avatars > .avatar + .avatar { margin-left: calc(var(--avatar) * -0.4); }
+.avatars > .avatar { box-shadow: 0 0 0 2px var(--bg); }
 .avatars > .avatar:nth-child(1) { z-index: 3; }
 .avatars > .avatar:nth-child(2) { z-index: 2; }
 .avatars > .avatar:nth-child(3) { z-index: 1; }
@@ -470,6 +471,7 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 }
 .list li + li .list-item { border-top: 1px solid var(--border); }
 .list-item:hover { background: var(--panel-2); text-decoration: none; }
+.list-item.active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .list-item .grow { display: flex; flex-direction: column; gap: 2px; }
 .list-item .grow strong { display: flex; align-items: center; gap: var(--sp-2); }
 /* A line with something at each end (a chat's title, and when). */
@@ -528,21 +530,37 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 .composer-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .composer-avatar { display: flex; flex-shrink: 0; }
 /* Lorebooks in use, and the search to add more. */
-:is(.lore-picked, .action-order) { list-style: none; padding: 0; display: flex; flex-direction: column; }
+:is(.lore-picked, .action-order, .cast-list) { list-style: none; padding: 0; display: flex; flex-direction: column; }
 .lore-picked:empty { display: none; }
-.lore-pick, .action-row { display: flex; align-items: center; gap: var(--sp-2); min-height: 40px; padding: 2px 0 2px var(--sp-1); color: var(--text); }
-.lore-pick + .lore-pick, .action-row + .action-row { border-top: 1px solid var(--border); }
+.lore-pick, .action-row, .cast-member { display: flex; align-items: center; gap: var(--sp-2); min-height: 40px; padding: 2px 0 2px var(--sp-1); color: var(--text); }
+.lore-pick + .lore-pick, .action-row + .action-row, .cast-member + .cast-member { border-top: 1px solid var(--border); }
 .lore-pick > .ico, .action-row > .ico { color: var(--muted); width: 16px; height: 16px; }
 .lore-pick.off > :not(input) { opacity: 0.5; }
 /* Being dragged: the gap where it would land (a copy follows the pointer). */
-.lore-pick.moving, .action-row.moving {
+.lore-pick.moving, .action-row.moving, .cast-member.moving {
   border: 1px dashed var(--accent); border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
-.lore-pick.moving > *, .action-row.moving > * { visibility: hidden; }
-.lore-pick.moving + .lore-pick, .action-row.moving + .action-row { border-top: none; }
-.lore-pick.drag-ghost, .action-row.drag-ghost { padding-right: var(--sp-2); background: var(--panel); border: 1px solid var(--accent); border-radius: var(--radius); }
+.lore-pick.moving > *, .action-row.moving > *, .cast-member.moving > * { visibility: hidden; }
+.lore-pick.moving + .lore-pick, .action-row.moving + .action-row, .cast-member.moving + .cast-member { border-top: none; }
+.lore-pick.drag-ghost, .action-row.drag-ghost, .cast-member.drag-ghost { padding-right: var(--sp-2); background: var(--panel); border: 1px solid var(--accent); border-radius: var(--radius); }
 .lore-pick > input[type=checkbox] { margin: 0; }
+/* A chat's cast (cast.rs): the name, its controls under it. */
+.cast-member { align-items: flex-start; padding: var(--sp-2) 0 var(--sp-2) var(--sp-1); }
+.cast-member > .handle { align-self: center; }
+.cast-member .avatar { --avatar: 36px; }
+.cast-member .grow { min-width: 0; }
+.cast-member.muted > .avatar, .cast-member.muted .grow > .row { opacity: 0.55; }
+.cast-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.cast-chance { display: inline-flex; flex-direction: row; white-space: nowrap; align-items: center; gap: var(--sp-1); color: var(--muted); font-size: 0.9em; }
+.cast-chance input { flex: none; width: 3.2em; min-height: 0; padding: 2px var(--sp-1); text-align: right; }
+/* Its place in a group being picked. */
+.pick-order {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  min-width: 1.6em; height: 1.6em; border-radius: 999px;
+  background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 0.85em;
+}
 .lore-add { position: relative; align-self: flex-start; }
+.cast-add { position: relative; }
 .menu-items {
   position: absolute; z-index: 5; top: calc(100% + var(--sp-1)); right: 0; min-width: 200px;
   display: flex; flex-direction: column; background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-1);

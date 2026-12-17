@@ -27,6 +27,7 @@ use wasm_bindgen::closure::Closure;
 
 use crate::OpenChatCharacter;
 use crate::api;
+use crate::cast::{CastEditor, Member, stacked};
 use crate::chat_info::{ContextRing, MessageStats, live_tokens, reply_icons};
 use crate::chats::{Avatar, character_avatar};
 use crate::dialog::{Yes, confirm};
@@ -53,6 +54,15 @@ pub fn ChatPage() -> impl IntoView {
     }
 }
 
+/// A character as a pick's key (persona keys are plain ids).
+fn character_key(id: Uuid) -> String {
+    format!("character:{id}")
+}
+
+fn key_character(key: &str) -> Option<Uuid> {
+    key.strip_prefix("character:").and_then(|id| Uuid::parse_str(id).ok())
+}
+
 /// Everything a message row needs besides the message.
 #[derive(Clone, Copy)]
 struct Ctx {
@@ -60,8 +70,10 @@ struct Ctx {
     view: ChatView,
     /// The lead character's picture.
     avatar: Signal<Option<String>>,
-    /// The pictures of the characters in the cast, by id.
+    /// Every character's picture, by id.
     pictures: Memo<HashMap<Uuid, Option<String>>>,
+    /// The characters in the chat, in order.
+    members: Memo<Vec<Member>>,
     /// For the user's personas.
     settings: Memo<Option<UserSettings>>,
     character: Memo<Option<CharacterDetail>>,
@@ -155,6 +167,26 @@ impl Ctx {
             Some(id) => self.pictures.with(|p| p.get(&id).cloned().flatten()),
             None => self.avatar.get(),
         }
+    }
+
+    /// The characters, to pick as a message's author.
+    fn character_picks(self) -> Vec<Pick> {
+        self.members.with(|members| {
+            members
+                .iter()
+                .map(|m| Pick {
+                    key: character_key(m.id),
+                    title: m.name.clone(),
+                    detail: Some("character".into()),
+                    lead: Some(Lead::Avatar { name: m.name.clone(), url: m.picture.clone() }),
+                })
+                .collect()
+        })
+    }
+
+    /// A character in the chat, if it's in it.
+    fn member(self, id: Uuid) -> Option<Member> {
+        self.members.with(|m| m.iter().find(|m| m.id == id).cloned())
     }
 
     fn character_name(self) -> String {
@@ -366,24 +398,49 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         socket.version(Resource::Characters);
         api::list_characters()
     });
-    // A memo, so refreshing the characters doesn't re-create every avatar image.
-    let pictures = Memo::new(move |_| {
-        let list = characters.get().and_then(Result::ok).unwrap_or_default();
-        cast.with(|cast| {
-            list.iter().filter(|c| cast.contains(&c.id)).map(|c| (c.id, character_avatar(c))).collect()
+    let characters = Memo::new(move |_| characters.get().and_then(Result::ok).unwrap_or_default());
+    // Memos, so refreshing the characters doesn't re-create every avatar
+    // image. Every character's, for messages by one no longer in the cast.
+    let pictures =
+        Memo::new(move |_| characters.with(|l| l.iter().map(|c| (c.id, character_avatar(c))).collect()));
+    let members = Memo::new(move |_| {
+        view.chat.with(|c| {
+            let Some(c) = c else { return Vec::new() };
+            characters.with(|list| {
+                c.header
+                    .cast
+                    .iter()
+                    .map(|m| {
+                        let found = list.iter().find(|c| c.id == m.character_id);
+                        Member {
+                            id: m.character_id,
+                            name: found.map_or_else(|| "Deleted character".to_owned(), |c| c.name.clone()),
+                            picture: found.and_then(character_avatar),
+                            muted: m.muted,
+                            chance: m.chance,
+                        }
+                    })
+                    .collect()
+            })
         })
     });
-    let character = LocalResource::new(move || {
+    // Each character's details, in the cast's order.
+    let details = LocalResource::new(move || {
         socket.version(Resource::Characters);
-        let id = character_id.get();
+        let ids = cast.get();
         async move {
-            match id {
-                Some(id) => api::character(id).await.ok(),
-                None => None,
-            }
+            futures::future::join_all(ids.into_iter().map(api::character))
+                .await
+                .into_iter()
+                .filter_map(Result::ok)
+                .collect::<Vec<_>>()
         }
     });
-    let character = Memo::new(move |_| character.get().flatten());
+    let details = Memo::new(move |_| details.get().unwrap_or_default());
+    let character = Memo::new(move |_| {
+        let lead = character_id.get();
+        details.with(|d| d.iter().find(|d| Some(d.summary.id) == lead).cloned())
+    });
     // A memo, so refreshing the character doesn't re-create every avatar image.
     let avatar =
         Memo::new(move |_| character.with(|c| c.as_ref().and_then(|c| character_avatar(&c.summary))));
@@ -417,6 +474,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         view,
         avatar,
         pictures,
+        members,
         settings,
         character,
         error,
@@ -449,28 +507,29 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         view.chat.with(|c| c.as_ref().map(|c| c.header.lorebooks.clone()).unwrap_or_default())
     });
     // Lorebooks the chat uses from elsewhere, broadest first: yours, then
-    // the character's (its card's own, then linked ones).
+    // each character's (its card's own, then linked ones).
     let other_lorebooks = Signal::derive(move || {
         let mut books: Vec<Locked> = settings
             .with(|s| s.as_ref().map(|s| s.lorebook_ids.clone()).unwrap_or_default())
             .into_iter()
             .map(|id| Locked { book: LockedBook::Library(id), from: "global" })
             .collect();
-        character.with(|c| {
-            let Some(c) = c else { return };
-            if let Some(b) = &c.card_lorebook {
-                books.push(Locked {
-                    book: LockedBook::Card {
-                        character: c.summary.id,
-                        name: b.name.clone(),
-                        entries: b.entries,
-                    },
-                    from: "card",
-                });
-            }
-            for id in &c.lorebooks {
-                if !books.iter().any(|b| b.book == LockedBook::Library(*id)) {
-                    books.push(Locked { book: LockedBook::Library(*id), from: "character" });
+        details.with(|all| {
+            for c in all {
+                if let Some(b) = &c.card_lorebook {
+                    books.push(Locked {
+                        book: LockedBook::Card {
+                            character: c.summary.id,
+                            name: b.name.clone(),
+                            entries: b.entries,
+                        },
+                        from: "card",
+                    });
+                }
+                for id in &c.lorebooks {
+                    if !books.iter().any(|b| b.book == LockedBook::Library(*id)) {
+                        books.push(Locked { book: LockedBook::Library(*id), from: "character" });
+                    }
                 }
             }
         });
@@ -614,18 +673,22 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         })}
         <div class="chat">
             <header class="chat-head">
-                {move || view! { <Avatar name=ctx.character_name() url=avatar.get() /> }}
+                {move || stacked(members.with(|m| m.iter().map(|m| (m.name.clone(), m.picture.clone())).collect()))}
                 {title_view}
                 // The tools and the close button go to the next row together
                 // when the title would get too short.
                 <div class="chat-head-end">
                 <nav class="chat-tools" aria-label="Open beside the chat">
-                    {move || tool(
-                        character_id.get().map(|c| format!("/characters/{c}?tab={}", character_tab.0.get())),
-                        Some("/characters"),
-                        "Character".into(),
-                        "This chat's character",
-                    )}
+                    {move || if members.with(|m| m.len() > 1) {
+                        tool(Some("/cast".into()), None, "Cast".into(), "The characters in this chat, and who replies")
+                    } else {
+                        tool(
+                            character_id.get().map(|c| format!("/characters/{c}?tab={}", character_tab.0.get())),
+                            Some("/characters"),
+                            "Character".into(),
+                            "This chat's character",
+                        )
+                    }}
                     {move || tool(
                         // The presets until the one in use is known: there from the
                         // start, so the header doesn't shift when it is.
@@ -969,8 +1032,36 @@ struct ChatTools {
     refresh: Signal<u64>,
 }
 
-/// What a chat uses, in its panel: its lorebooks (to change), and the
-/// regexes it goes through (set elsewhere).
+/// The chat's characters, in its panel.
+#[component]
+pub fn CastPanel() -> impl IntoView {
+    let Some(t) = use_context::<ChatTools>() else { return ().into_any() };
+    view! {
+        <div class="stack">
+            <PageHeader><h1>"Cast"</h1></PageHeader>
+            <section class="card stack">
+                <CastSection ctx=t.ctx />
+            </section>
+        </div>
+    }
+    .into_any()
+}
+
+/// The cast editor, for a chat.
+#[component]
+fn CastSection(ctx: Ctx) -> impl IntoView {
+    view! {
+        <CastEditor
+            members=ctx.members
+            run=Callback::new(move |command| ctx.run(command))
+            busy=Signal::derive(move || ctx.view.generation.with(Option::is_some))
+            error=ctx.error
+        />
+    }
+}
+
+/// What a chat uses, in its panel: its characters and lorebooks (to
+/// change), and the regexes it goes through (set elsewhere).
 #[component]
 pub fn DetailsPanel() -> impl IntoView {
     let Some(t) = use_context::<ChatTools>() else { return ().into_any() };
@@ -1003,6 +1094,10 @@ pub fn DetailsPanel() -> impl IntoView {
     view! {
         <div class="stack">
             <PageHeader><h1>"Chat details"</h1></PageHeader>
+            <section class="card stack">
+            <h2>"Characters"</h2>
+            <CastSection ctx=t.ctx />
+            </section>
             <section class="card stack">
             <h2>"Lorebooks"</h2>
             <LorebookPicker
@@ -1422,16 +1517,11 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         None => when(created),
     };
 
-    // Who it's from, while editing: the character, then the persona you're
+    // Who it's from, while editing: the characters, then the persona you're
     // using, then your other personas.
     let recent = recent();
     let author_items = Signal::derive(move || {
-        let mut items = vec![Pick {
-            key: "character".into(),
-            title: ctx.character_name(),
-            detail: Some("character".into()),
-            lead: Some(Lead::Avatar { name: ctx.character_name(), url: ctx.avatar.get() }),
-        }];
+        let mut items = ctx.character_picks();
         let current = ctx.persona().map(|p| p.id);
         let mut personas = ctx.settings.with(|s| s.as_ref().map(|s| s.personas.clone()).unwrap_or_default());
         recent.sort(&mut personas, Used::Persona, |p| p.id, current);
@@ -1447,11 +1537,14 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         }));
         items
     });
-    let author_key =
-        if is_character { Some("character".to_owned()) } else { persona_id.map(|p| p.to_string()) };
+    let author_key = if is_character {
+        character_id.or_else(|| ctx.members.with_untracked(|m| m.first().map(|m| m.id))).map(character_key)
+    } else {
+        persona_id.map(|p| p.to_string())
+    };
     let set_author = move |key: String| {
-        let author = if key == "character" {
-            AuthorChoice::Character
+        let author = if let Some(character_id) = key_character(&key) {
+            AuthorChoice::Character { character_id }
         } else if let Ok(id) = Uuid::parse_str(&key) {
             AuthorChoice::Persona { id }
         } else {
@@ -1698,6 +1791,8 @@ enum Submit {
     Post,
     /// Add it as the character, then have the model carry on writing it.
     PostAndContinue,
+    /// Add it and ask this character alone for a reply.
+    SendTo(Uuid),
 }
 
 #[component]
@@ -1716,10 +1811,12 @@ fn Composer(ctx: Ctx) -> impl IntoView {
     let personas = move || ctx.settings.with(|s| s.as_ref().map(|s| s.personas.clone()).unwrap_or_default());
     let playing = move || ctx.persona().map(|p| p.id);
     let recent = recent();
-    // Who you write as, picked as a message's author is: the character, or
+    // Who you write as, picked as a message's author is: a character, or
     // one of your personas (picking one makes it the chat's persona). The
     // picture beside the box is theirs.
-    let as_character = RwSignal::new(false);
+    let writing_as = RwSignal::new(None::<Uuid>);
+    // A character taken out of the chat can't be written as.
+    let as_character = Memo::new(move |_| writing_as.get().and_then(|id| ctx.member(id)));
     let me = expect_context::<UserInfo>();
     let username = StoredValue::new(me.username.clone());
     let current = move || ctx.persona();
@@ -1727,8 +1824,8 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         if p.name.trim().is_empty() { username.get_value() } else { p.name.clone() }
     };
     let avatar = move || {
-        if as_character.get() {
-            return view! { <Avatar name=ctx.character_name() url=ctx.avatar.get() /> };
+        if let Some(m) = as_character.get() {
+            return view! { <Avatar name=m.name url=m.picture /> };
         }
         let p = current();
         let name = p.as_ref().map_or_else(|| username.get_value(), display);
@@ -1736,12 +1833,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         view! { <Avatar name url /> }
     };
     let writer_items = Signal::derive(move || {
-        let mut items = vec![Pick {
-            key: "character".into(),
-            title: ctx.character_name(),
-            detail: Some("character".into()),
-            lead: Some(Lead::Avatar { name: ctx.character_name(), url: ctx.avatar.get() }),
-        }];
+        let mut items = ctx.character_picks();
         let mut personas = personas();
         // With no personas, you write as yourself.
         if personas.is_empty() {
@@ -1763,18 +1855,18 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         items
     });
     let writer = Signal::derive(move || {
-        if as_character.get() {
-            Some("character".to_owned())
+        if let Some(m) = as_character.get() {
+            Some(character_key(m.id))
         } else {
             Some(playing().map_or_else(|| "me".to_owned(), |id| id.to_string()))
         }
     });
     let pick_writer = move |key: String| {
-        if key == "character" {
-            as_character.set(true);
+        if let Some(id) = key_character(&key) {
+            writing_as.set(Some(id));
             return;
         }
-        as_character.set(false);
+        writing_as.set(None);
         if let Ok(id) = Uuid::parse_str(&key)
             && Some(id) != playing()
         {
@@ -1790,9 +1882,12 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         text.set(String::new());
         let error = ctx.error;
         error.set(None);
-        let as_character = how == Submit::PostAndContinue || as_character.get_untracked();
+        let as_character = as_character.get_untracked().map(|m| m.id);
         let command = match how {
             Submit::Send => ChatCommand::Send { text: message.clone(), as_character, reply_as: None },
+            Submit::SendTo(id) => {
+                ChatCommand::Send { text: message.clone(), as_character, reply_as: Some(id) }
+            }
             Submit::Post | Submit::PostAndContinue => {
                 ChatCommand::Post { text: message.clone(), as_character }
             }
@@ -1811,7 +1906,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
     };
     // Enter and the main button: Send as you, Post as the character (whose
     // reply you're writing); the other ways are in the menu beside it.
-    let main = move || if as_character.get() { Submit::Post } else { Submit::Send };
+    let main = move || if as_character.with(Option::is_some) { Submit::Post } else { Submit::Send };
     let on_submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         submit(main());
@@ -1823,15 +1918,25 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         }
     };
     let more = move || {
-        if as_character.get_untracked() {
+        let mut items = if as_character.with_untracked(Option::is_some) {
             vec![
-                MenuItem::new("Send", Ic::Send, move || submit(Submit::Send)).note("then a reply", None),
+                MenuItem::new("Send", Ic::Send, move || submit(Submit::Send)).note("then the replies", None),
                 MenuItem::new("Post and continue", Ic::Continue, move || submit(Submit::PostAndContinue))
                     .note("the model carries on", None),
             ]
         } else {
             vec![MenuItem::new("Post", Ic::Post, move || submit(Submit::Post)).note("no reply", None)]
+        };
+        // With several characters: a reply from one, muted or not.
+        let members = ctx.members.get_untracked();
+        if members.len() > 1 {
+            items.extend(members.into_iter().map(|m| {
+                MenuItem::new(format!("Only {} replies", m.name), Ic::Send, move || {
+                    submit(Submit::SendTo(m.id))
+                })
+            }));
         }
+        items
     };
 
     view! {
@@ -1847,7 +1952,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                 <Choose
                     class="plain"
                     label="Write as"
-                    title="Who you write as: the character, or one of your personas"
+                    title="Who you write as: a character, or one of your personas"
                     search="Search"
                     items=writer_items
                     current=writer
@@ -1867,8 +1972,8 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                     node_ref=textarea
                     bind:value=text
                     rows=1
-                    placeholder=move || if as_character.get() {
-                        format!("Write as {}…", ctx.character_name())
+                    placeholder=move || if let Some(m) = as_character.get() {
+                        format!("Write as {}…", m.name)
                     } else {
                         "Write a message…".to_owned()
                     }
@@ -1884,7 +1989,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                             <button type="submit" disabled=saving>
                                 {move || if saving.get() {
                                     "Saving changes…"
-                                } else if as_character.get() {
+                                } else if as_character.with(Option::is_some) {
                                     "Post"
                                 } else {
                                     "Send"

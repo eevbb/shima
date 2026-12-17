@@ -492,11 +492,7 @@ impl Actor {
                 self.check_idle()?;
                 let posting = !text.trim().is_empty();
                 // Who wrote last once the message is added.
-                let last = match (posting, as_character) {
-                    (false, _) => self.last_character(),
-                    (true, true) => self.chat.header.lead(),
-                    (true, false) => None,
-                };
+                let last = if posting { as_character } else { self.last_character() };
                 let mut speakers = self.speakers(reply_as, last)?;
                 if speakers.is_empty() && !posting {
                     return Err(EVERYONE_MUTED.into());
@@ -508,9 +504,9 @@ impl Actor {
                     None => None,
                 };
                 if posting {
-                    let text = self.rewrite(user, text, Purpose::Added, as_character, 0).await;
-                    let op = if as_character {
-                        Self::message_by(self.character_author().await?, text)
+                    let text = self.rewrite(user, text, Purpose::Added, as_character.is_some(), 0).await;
+                    let op = if let Some(id) = as_character {
+                        Self::message_by(self.character_author(id).await?, text)
                     } else if let Some(p) = &first {
                         Self::user_message(user, &p.prompt.playing, text)
                     } else {
@@ -525,9 +521,9 @@ impl Actor {
             }
             ChatCommand::Post { text, as_character } => {
                 self.check_idle()?;
-                let text = self.rewrite(user, text, Purpose::Added, as_character, 0).await;
-                let op = if as_character {
-                    Self::message_by(self.character_author().await?, text)
+                let text = self.rewrite(user, text, Purpose::Added, as_character.is_some(), 0).await;
+                let op = if let Some(id) = as_character {
+                    Self::message_by(self.character_author(id).await?, text)
                 } else {
                     Self::user_message(user, &self.playing(user).await, text)
                 };
@@ -662,7 +658,7 @@ impl Actor {
                 self.check_not_generating_into(message_id)?;
                 self.message(message_id)?;
                 let author = match author {
-                    AuthorChoice::Character => self.character_author().await?,
+                    AuthorChoice::Character { character_id } => self.character_author(character_id).await?,
                     AuthorChoice::Persona { id } => {
                         let settings = self.state.settings.get(user.id).await;
                         if !settings.personas.iter().any(|p| p.id == id) {
@@ -691,6 +687,26 @@ impl Actor {
                     return Err("Give the chat a title (up to 200 characters).".into());
                 }
                 self.commit(vec![ChatOp::Renamed { title: title.to_owned() }], by).await
+            }
+            ChatCommand::SetCast { mut cast } => {
+                if cast.is_empty() {
+                    return Err("A chat needs a character.".into());
+                }
+                let mut seen = std::collections::HashSet::new();
+                cast.retain(|m| seen.insert(m.character_id));
+                for m in &mut cast {
+                    m.chance = m.chance.min(100);
+                    // Those already in it stay, even if since deleted.
+                    if !self.chat.header.in_cast(m.character_id)
+                        && self.state.characters.name(m.character_id).await.is_none()
+                    {
+                        return Err("That character doesn't exist (it may have been deleted).".into());
+                    }
+                }
+                if cast == self.chat.header.cast {
+                    return Ok(());
+                }
+                self.commit(vec![ChatOp::CastSet { cast }], by).await
             }
         }
     }
@@ -749,13 +765,18 @@ impl Actor {
     }
 
     /// Start the next reply in the queue, if any. One whose character
-    /// can't reply now (deleted meanwhile) is left out.
+    /// can't reply now (deleted, taken out of the cast or muted meanwhile)
+    /// is left out.
     async fn next_in_queue(&mut self) {
         while let Some(mut queue) = self.queue.take() {
             let Some(speaker) = queue.speakers.pop_front() else { return };
             let user = queue.user.clone();
             if !queue.speakers.is_empty() {
                 self.queue = Some(queue);
+            }
+            let header = &self.chat.header;
+            if !header.cast.iter().any(|m| m.character_id == speaker && !m.muted) {
+                continue;
             }
             match self.prepare(&user, speaker).await {
                 Ok(prepared) => return self.start(prepared, &user, GenerationKind::New),
@@ -774,10 +795,12 @@ impl Actor {
         ChatOp::MessageAdded { message: Message::new(Uuid::new_v4(), author, Swipe::new(text, now_ms())) }
     }
 
-    /// The chat's character, as the author of a message.
-    async fn character_author(&self) -> Result<Author, String> {
-        let id = self.chat.header.lead().ok_or("This chat has no character.")?;
-        let name = self.state.characters.name(id).await.ok_or("This chat's character was deleted.")?;
+    /// A character in the chat, as the author of a message.
+    async fn character_author(&self, id: CharacterId) -> Result<Author, String> {
+        if !self.chat.header.in_cast(id) {
+            return Err("That character isn't in this chat.".into());
+        }
+        let name = self.state.characters.name(id).await.ok_or("That character was deleted.")?;
         Ok(Author::Character { character_id: Some(id), name })
     }
 

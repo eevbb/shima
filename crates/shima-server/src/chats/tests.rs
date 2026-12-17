@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use shima_protocol::UserInfo;
 use shima_protocol::characters::CharacterFields;
-use shima_protocol::chat::{Author, ChatCommand, ChatOp, GenerationOutcome};
+use shima_protocol::chat::{Author, CastMember, ChatCommand, ChatOp, GenerationOutcome};
 use shima_protocol::connections::{AuthHeader, ConnectionInput, ProviderKind};
 use shima_protocol::settings::{Persona, UserSettings};
 use shima_protocol::ws::{ChatSync, ServerMsg};
@@ -170,7 +170,7 @@ async fn two_watchers_see_the_same_live_chat() {
         .send(
             &state,
             chat.id,
-            command(1, ChatCommand::Send { text: "Hey".into(), as_character: false, reply_as: None }),
+            command(1, ChatCommand::Send { text: "Hey".into(), as_character: None, reply_as: None }),
         )
         .ok()
         .unwrap();
@@ -333,7 +333,7 @@ async fn posting_as_the_character() {
         command: ChatCommand::Post { text: format!("Line {request_id}"), as_character },
         outbox: outbox.clone(),
     };
-    for (id, as_character) in [(1, true), (2, false)] {
+    for (id, as_character) in [(1, Some(character)), (2, None)] {
         state.chats.send(&state, chat.id, post(id, as_character)).ok().unwrap();
         let error = c
             .until(|m| match m {
@@ -405,7 +405,7 @@ async fn regex_scripts_rewrite_prompts_and_messages() {
         command,
         outbox: outbox.clone(),
     };
-    let send = ChatCommand::Send { text: "teh secret".into(), as_character: false, reply_as: None };
+    let send = ChatCommand::Send { text: "teh secret".into(), as_character: None, reply_as: None };
     state.chats.send(&state, chat.id, command(1, send)).ok().unwrap();
     let outcome =
         c.until(|m| if let ServerMsg::GenerationEnded { outcome, .. } = m { Some(outcome) } else { None });
@@ -469,7 +469,7 @@ async fn a_cast_replies_in_turn_each_as_itself() {
         c.until(|m| if let ServerMsg::GenerationEnded { outcome, .. } = m { Some(outcome) } else { None })
             .await
     };
-    let send = ChatCommand::Send { text: "Hi all".into(), as_character: false, reply_as: None };
+    let send = ChatCommand::Send { text: "Hi all".into(), as_character: None, reply_as: None };
     state.chats.send(&state, chat.id, command(1, send)).ok().unwrap();
     assert_eq!(ended(&mut c).await, GenerationOutcome::Done);
     assert_eq!(ended(&mut c).await, GenerationOutcome::Done);
@@ -540,5 +540,40 @@ async fn a_cast_replies_in_turn_each_as_itself() {
         _ => None,
     });
     assert!(error.await.is_some_and(|e| e.contains("isn't in this chat")));
+
+    // All muted: a message gets no reply until one is asked for.
+    let muted = |id| CastMember { muted: true, ..CastMember::new(id) };
+    let set = ChatCommand::SetCast { cast: vec![muted(aki), muted(ren)] };
+    state.chats.send(&state, chat.id, command(5, set)).ok().unwrap();
+    let send = ChatCommand::Send { text: "Anyone?".into(), as_character: None, reply_as: None };
+    state.chats.send(&state, chat.id, command(6, send)).ok().unwrap();
+    let error = c.until(|m| match m {
+        ServerMsg::GenerationStarted { .. } => panic!("nobody should reply"),
+        ServerMsg::CommandResult { request_id: 6, error } => Some(error),
+        _ => None,
+    });
+    assert_eq!(error.await, None);
+    state.chats.send(&state, chat.id, command(7, ChatCommand::Generate { reply_as: None })).ok().unwrap();
+    let error = c.until(|m| match m {
+        ServerMsg::CommandResult { request_id: 7, error } => Some(error),
+        _ => None,
+    });
+    assert!(error.await.is_some_and(|e| e.contains("muted")));
+    state
+        .chats
+        .send(&state, chat.id, command(8, ChatCommand::Generate { reply_as: Some(ren) }))
+        .ok()
+        .unwrap();
+    assert_eq!(ended(&mut c).await, GenerationOutcome::Done);
+    let chat_now = state.chats.snapshot(&state, chat.id).await.unwrap();
+    let last = chat_now.messages.last().unwrap();
+    assert_eq!((chat_now.messages.len(), by(last).0), (7, Some(ren)));
+    let empty = ChatCommand::SetCast { cast: Vec::new() };
+    state.chats.send(&state, chat.id, command(9, empty)).ok().unwrap();
+    let error = c.until(|m| match m {
+        ServerMsg::CommandResult { request_id: 9, error } => Some(error),
+        _ => None,
+    });
+    assert!(error.await.is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
