@@ -46,7 +46,7 @@ impl Look for Layout {
     fn css(&self) -> String {
         Layout::css(self)
     }
-    const CLASSES: &'static [&'static str] = &["bubbles", "wide-bubbles", "user-right"];
+    const CLASSES: &'static [&'static str] = &["bubbles", "wide-bubbles", "message-borders", "user-right"];
     fn classes(&self) -> Vec<&'static str> {
         Layout::classes(self)
     }
@@ -117,7 +117,7 @@ impl Look for Layout {
                         <div class="look-setting">
                             <span class="grow">"Bubbles' width"</span>
                             <div class="segmented" role="group" aria-label="Bubbles' width">
-                                {[(BubbleWidth::Text, "As their text"), (BubbleWidth::Full, "Full")].map(|(w, text)| view! {
+                                {[(BubbleWidth::Text, "Fit text"), (BubbleWidth::Full, "Full")].map(|(w, text)| view! {
                                     <button type="button" class="small"
                                         aria-pressed=move || (layout.with(|l| l.bubble_width) == w).to_string()
                                         on:click=move |_| edit(&|l| l.bubble_width = w)>{text}</button>
@@ -126,6 +126,17 @@ impl Look for Layout {
                         </div>
                     }
                 })}
+                <label class="look-setting">
+                    <span class="grow option-text">
+                        <span>"Borders"</span>
+                        <span class="muted small">"Around each message and the creator's notes"</span>
+                    </span>
+                    <input type="checkbox" prop:checked=move || layout.with(|l| l.borders)
+                        on:change=move |ev| {
+                            let on = event_target_checked(&ev);
+                            edit(&|l| l.borders = on);
+                        } />
+                </label>
                 <NumberSetting label="Space between messages" value=get(|l| l.message_gap) unit="px"
                     min=MESSAGE_GAPS.0 max=MESSAGE_GAPS.1
                     on_change=move |n| edit(&|l| l.message_gap = n) />

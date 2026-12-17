@@ -92,9 +92,10 @@ a:not(:has(*)):hover { text-decoration: underline; }
 .sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding-left: 10px; }
 .brand { font-weight: 700; font-size: 1.15rem; color: var(--text); }
 .sidebar a.brand { gap: var(--sp-2); }
-.logo { width: 22px; height: 22px; flex-shrink: 0; }
-.logo .a { fill: light-dark(#5c9bd6, #82b6e4); }
-.logo .b { fill: light-dark(#232b3f, #ffffff); }
+/* shima's mark (mark.rs), in the theme's colors. */
+.mark { width: 22px; height: 22px; flex-shrink: 0; }
+.mark .accent { fill: var(--accent); }
+.mark .text { fill: var(--text); }
 .brand:hover { text-decoration: none; }
 .sidebar-group { display: flex; flex-direction: column; gap: 2px; }
 .sidebar-group.bottom { margin-top: auto; }
@@ -110,8 +111,9 @@ a:not(:has(*)):hover { text-decoration: underline; }
 .phone-bar, .drawer-backdrop { display: none; }
 @media (min-width: 601px) {
   .sidebar.collapsed { width: 56px; }
-  .sidebar.collapsed .brand, .sidebar.collapsed .label { display: none; }
-  .sidebar.collapsed .sidebar-top { justify-content: center; padding: 0; }
+  .sidebar.collapsed .label { display: none; }
+  /* The mark, and the button to expand it below. */
+  .sidebar.collapsed .sidebar-top { flex-direction: column; justify-content: center; padding: 0; }
   .sidebar.collapsed a { justify-content: center; padding: 8px 0; }
   .sidebar.collapsed .sidebar-heading { font-size: 0; height: 1px; padding: 0; margin: 0 6px; background: var(--border); }
   .sidebar.collapsed .sidebar-status { justify-content: center; padding: 0 0 var(--sp-1); }
@@ -657,12 +659,14 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--sp-2) var(--sp-3) var(--sp-4);
   overscroll-behavior: contain; overflow-anchor: none; position: relative;
 }
-.creator-notes {
-  margin-bottom: var(--message-gap); padding: var(--sp-2) var(--sp-3);
-  background: var(--panel); border-block: 1px solid var(--border);
-}
+.creator-notes { margin-bottom: var(--message-gap); padding: var(--sp-2) var(--sp-3); background: var(--panel); }
 /* In bubbles, a bubble too. */
-.bubbles .creator-notes { border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.bubbles .creator-notes { border-radius: var(--radius-lg); }
+/* Borders (a layout's): a line inside each message and the creator's notes,
+   so turning them on moves nothing. */
+.message-borders :is(.creator-notes, .msg:not(.bubbles *), .bubbles .msg .body, .bubbles .msg-side) {
+  box-shadow: inset 0 0 0 1px var(--border);
+}
 .creator-notes summary { font-size: 0.85rem; padding: var(--sp-1) 0; }
 .creator-notes .text { margin-top: var(--sp-1); font-size: 0.92rem; }
 /* Avatars in the chat: the messages' and the one beside the message box. */
@@ -700,17 +704,16 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
    Wide ones fill the row. */
 .bubbles .msg .body {
   flex: 0 1 auto; min-width: min(16em, 100%); padding: var(--sp-2) var(--sp-3);
-  background: var(--character-bg, none); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--character-bg, none); border-radius: var(--radius-lg);
 }
 .bubbles .msg.user .body { background: var(--user-bg, none); }
 .bubbles .msg.editing .body, .wide-bubbles .msg .body { flex: 1; }
 /* The avatar in a bubble of its own: exactly as wide as the avatar, its
-   top corners the avatar's, reaching down over the message's stats. Its
-   line is inside it, so nothing sticks out past the avatar. */
+   top corners the avatar's, reaching down over the message's stats. */
 .bubbles .msg-side {
   --round: calc(var(--chat-avatar) * var(--avatar-round));
   align-self: flex-start; padding-bottom: var(--sp-2);
-  background: var(--character-bg, none); box-shadow: inset 0 0 0 1px var(--border);
+  background: var(--character-bg, none);
   border-radius: var(--round) var(--round) var(--radius-lg) var(--radius-lg);
 }
 .bubbles .msg.user .msg-side { background: var(--user-bg, none); }
@@ -946,7 +949,8 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
    as wide as its text (one long, one short) or all as wide. */
 .layout-sketch:not(.bubbles) .sketch-msg { margin: 0 -4px; padding: 1px 4px; background: var(--panel-2); }
 .layout-sketch:not(.bubbles) .sketch-text { display: none; }
-.layout-sketch.bubbles .sketch-text { flex: 1; height: 9px; border-radius: 4px; background: var(--panel-2); border: 1px solid var(--border); }
+.layout-sketch.bubbles .sketch-text { flex: 1; height: 9px; border-radius: 4px; background: var(--panel-2); }
+.layout-sketch.message-borders:not(.bubbles) .sketch-msg, .layout-sketch.message-borders.bubbles .sketch-text { box-shadow: inset 0 0 0 1px var(--muted); }
 .layout-sketch.bubbles:not(.wide-bubbles) .sketch-msg.user .sketch-text { flex: 0 1 60%; }
 .layout-sketch.user-right .sketch-msg.user { flex-direction: row-reverse; }
 .theme-swatches {
@@ -1035,8 +1039,9 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
    it, which are placed on the page. */
 /* With no weight, so where a panel is placed otherwise (the phone's drawer,
    the side panel over the chat) that wins. */
-:where(.blurred) :where(.sidebar, .phone-bar, .chat-head, .composer-wrap, .card, .side-panel.open, .bubbles .msg .body) { position: relative; }
-.blurred :is(.sidebar, .phone-bar, .chat-head, .composer-wrap, .card, .side-panel.open, .bubbles .msg .body)::before {
+:where(.blurred) :where(.sidebar, .phone-bar, .chat, .chat-head, .composer-wrap, .card, .side-panel.open, .creator-notes, .msg, .bubbles .msg .body, .bubbles .msg-side) { position: relative; }
+/* Everything filled with a theme's color, which may be see-through. */
+.blurred :is(.sidebar, .phone-bar, .chat, .chat-head, .composer-wrap, .card, .side-panel.open, .action-menu, .search-pop, .menu-items, .color-pop, .creator-notes, .msg:not(.bubbles *), .bubbles .msg .body, .bubbles .msg-side)::before {
   content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   border-radius: inherit; backdrop-filter: blur(var(--blur)); -webkit-backdrop-filter: blur(var(--blur));
 }

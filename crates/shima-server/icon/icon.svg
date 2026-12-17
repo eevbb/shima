@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- shima's mark (as favicon.svg) on a tile, in the Dark theme's colors.
+       icon.ico is made from it: magick -background none -density 384 icon.svg
+       -define icon:auto-resize=256,128,64,48,32,24,16 icon.ico -->
+  <rect width="512" height="512" rx="112" fill="#1f2026"/>
+  <g transform="translate(99.5 99.5) scale(0.82) translate(6.5 0)">
+    <path fill="#8fa8ff" d="M35 0H283A35 35 0 0 1 283 70H55C48 80 38 88 22 92C29 84 31 76 30 69A35 35 0 0 1 35 0Z"/>
+    <path fill="#e6e6ea" transform="translate(369 96) scale(-1 1)" d="M35 0H283A35 35 0 0 1 283 70H55C48 80 38 88 22 92C29 84 31 76 30 69A35 35 0 0 1 35 0Z"/>
+    <path fill="#8fa8ff" transform="translate(0 193)" d="M35 0H283A35 35 0 0 1 283 70H55C48 80 38 88 22 92C29 84 31 76 30 69A35 35 0 0 1 35 0Z"/>
+    <path fill="#e6e6ea" transform="translate(369 290) scale(-1 1)" d="M35 0H283A35 35 0 0 1 283 70H55C48 80 38 88 22 92C29 84 31 76 30 69A35 35 0 0 1 35 0Z"/>
+  </g>
+</svg>

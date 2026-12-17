@@ -56,6 +56,7 @@ impl Look for Theme {
         if let Ok(Some(meta)) = document().query_selector("meta[name=color-scheme]") {
             let _ = meta.set_attribute("content", if self.colors.is_light() { "light" } else { "dark" });
         }
+        crate::mark::set_icon(&self.colors.accent, &self.colors.text);
     }
 
     /// A few of its colors, side by side.

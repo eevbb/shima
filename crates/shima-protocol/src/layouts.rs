@@ -19,6 +19,8 @@ pub struct Layout {
     /// Each message in a bubble (else in a row).
     pub bubbles: bool,
     pub bubble_width: BubbleWidth,
+    /// A line around each message (and the creator's notes).
+    pub borders: bool,
     /// The space between messages, in px.
     pub message_gap: u32,
     /// Your messages on the right, their avatar after them.
@@ -59,6 +61,7 @@ impl Default for Layout {
             avatar_corners: 16,
             bubbles: false,
             bubble_width: BubbleWidth::Text,
+            borders: false,
             message_gap: 8,
             user_right: false,
             chat_width: Some(900),
@@ -87,6 +90,7 @@ pub fn built_in() -> [Layout; 2] {
             avatar_shape: AvatarShape::Square,
             avatar_corners: 50,
             bubbles: true,
+            borders: true,
             user_right: true,
             ..Layout::default()
         },
@@ -135,6 +139,9 @@ impl Layout {
         if self.bubble_width == BubbleWidth::Full {
             out.push("wide-bubbles");
         }
+        if self.borders {
+            out.push("message-borders");
+        }
         if self.user_right {
             out.push("user-right");
         }
@@ -155,7 +162,7 @@ mod tests {
              --message-gap: 8px;"
         );
         assert!(rows.classes().is_empty());
-        assert_eq!(built_in()[1].classes(), ["bubbles", "user-right"]);
+        assert_eq!(built_in()[1].classes(), ["bubbles", "message-borders", "user-right"]);
         let plain = Layout { bubble_width: BubbleWidth::Full, message_gap: 99, ..Layout::default() };
         assert_eq!(plain.classes(), ["wide-bubbles"]);
         assert_eq!(plain.clamped().message_gap, MESSAGE_GAPS.1);

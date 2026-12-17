@@ -1910,6 +1910,9 @@ def check_sidebar(s, ids):
     page.wait_for_timeout(350)  # it narrows smoothly
     narrow = side.bounding_box()["width"]
     f.check(w, narrow < 70 < wide and side.locator(".label").first.is_hidden(), f"collapsing leaves icons ({wide} → {narrow})")
+    f.check(w, side.locator(".brand .mark").is_visible(), "and the mark")
+    f.check(w, page.evaluate("() => document.querySelector('link[rel=icon]').href").startswith("data:image/svg+xml"),
+            "the page's icon is in the theme's colors")
     s.shot("sidebar-collapsed", whole=False)
     s.goto(f"/chat/{ids['chat']}")
     f.check(w, side.bounding_box()["width"] < 70, "and is remembered")
@@ -3125,7 +3128,7 @@ def check_layouts(s, ids):
         user = page.locator("article.msg.user").first
         body = user.locator(".body")
         f.check(w, user.evaluate("e => getComputedStyle(e).flexDirection") == "row-reverse", "your messages are on the right")
-        f.check(w, body.evaluate("e => getComputedStyle(e).borderTopStyle") == "solid", "in bubbles")
+        f.check(w, body.evaluate("e => getComputedStyle(e).boxShadow") != "none", "in bubbles with borders")
         side = page.locator("article.msg.char .msg-side").last
         boxes = side.evaluate("""e => [e, e.querySelector('.avatar')].map(x => { const r = x.getBoundingClientRect();
             return [r.left, r.right, r.top, r.bottom].map(Math.round); })""")
@@ -3148,6 +3151,9 @@ def check_layouts(s, ids):
         page.locator(".segmented[aria-label='Message style'] button", has_text="Rows").click()
         f.check(w, page.wait_for_function("!document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,
                 "a layout is shown while it's edited")
+        page.locator("label.look-setting", has_text="Borders").locator("input[type=checkbox]").uncheck()
+        f.check(w, page.wait_for_function("!document.documentElement.classList.contains('message-borders')", timeout=3000) is not None,
+                "borders can be turned off")
         page.locator(".look-number input[aria-label='Space between messages as a number']").fill("20")
         page.locator(".look-number input[aria-label='Space between messages as a number']").press("Enter")
         f.check(w, wait_var(page, "--message-gap", "20px"), "the space between messages can be set")
@@ -3161,7 +3167,7 @@ def check_layouts(s, ids):
         mine = page.url.rsplit("/", 1)[1]
         saved = api.get(f"/api/layouts/{mine}").json()
         f.check(w, not saved["bubbles"] and saved["chat_width"] is None and saved["avatar_size"] == 64
-                and saved["message_gap"] == 20 and saved["bubble_width"] == "full", f"it's saved as it's edited ({saved})")
+                and saved["message_gap"] == 20 and saved["bubble_width"] == "full" and not saved["borders"], f"it's saved as it's edited ({saved})")
         s.shot("layout-editor")
         page.locator(".page-head a[title=Back]").click()
         f.check(w, page.wait_for_function("document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,

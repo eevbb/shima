@@ -19,6 +19,7 @@ mod layout;
 mod logos;
 mod looks;
 mod lorebooks;
+mod mark;
 mod markdown;
 mod nav;
 mod panel;
