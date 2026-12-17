@@ -269,14 +269,8 @@ macro_rules! optional {
 /// Every color, in the order they're edited.
 pub const COLORS: [Color; 20] = [
     required!("Background", "", "--bg", background),
-    optional!(
-        "Chat background",
-        "The chat's column, over the character's picture",
-        "--chat-bg",
-        chat_background,
-        Unset::Own("None", "--bg")
-    ),
-    required!("Panels", "Cards, the sidebar, the chat's header and message box", "--panel", panel),
+    optional!("Chat background", "", "--chat-bg", chat_background, Unset::Own("None", "--bg")),
+    required!("Panels", "Cards, buttons, the sidebar, the chat's header and message box", "--panel", panel),
     optional!("Raised", "Fields, hovered rows, pop-ups", "--panel-2", panel_raised, Unset::Like("--panel")),
     required!("Borders", "Lines around and between elements", "--border", border),
     required!("Text", "", "--text", text),
