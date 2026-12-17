@@ -742,6 +742,8 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
 .user-right .msg.user { flex-direction: row-reverse; }
 .user-right .msg.user header { flex-direction: row-reverse; }
 .user-right .msg.user header .actions { margin-left: 0; margin-right: auto; }
+/* Their buttons mirrored too: the menu first. */
+.user-right .msg.user header .actions:not(.editing) { flex-direction: row-reverse; }
 .msg .actions { margin-left: auto; display: flex; gap: 2px; opacity: 0.35; transition: opacity 0.15s; }
 .msg:hover .actions, .msg:focus-within .actions, .msg .actions.editing { opacity: 1; }
 .msg .actions.editing { flex-wrap: wrap; justify-content: flex-end; align-items: center; }

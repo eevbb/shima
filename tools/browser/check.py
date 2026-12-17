@@ -3135,6 +3135,8 @@ def check_layouts(s, ids):
         user = page.locator("article.msg.user").first
         body = user.locator(".body")
         f.check(w, user.evaluate("e => getComputedStyle(e).flexDirection") == "row-reverse", "your messages are on the right")
+        xs = user.locator("header .actions").evaluate("e => [e.querySelector('button[aria-label=Edit]'), e.querySelector('button[aria-haspopup=menu]')].map(b => b.getBoundingClientRect().left)")
+        f.check(w, xs[1] < xs[0], f"their buttons mirrored, the menu first ({xs})")
         f.check(w, body.evaluate("e => getComputedStyle(e).boxShadow") != "none", "in bubbles with borders")
         side = page.locator("article.msg.char .msg-side").last
         boxes = side.evaluate("""e => [e, e.querySelector('.avatar')].map(x => { const r = x.getBoundingClientRect();
