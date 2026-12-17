@@ -98,6 +98,11 @@ impl<T: Look> Looks<T> {
         self.list.with(|l| l.as_ref().and_then(|l| l.iter().find(|t| t.id() == chosen).cloned()))
     }
 
+    /// What's shown: the one being edited, else the one in use.
+    pub fn shown(self) -> Option<T> {
+        self.preview.get().or_else(|| self.in_use())
+    }
+
     fn in_use_id(self) -> Option<Uuid> {
         self.in_use().map(|t| t.id())
     }

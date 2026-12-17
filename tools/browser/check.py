@@ -3220,10 +3220,19 @@ def check_layouts(s, ids):
         s.goto(f"/chat/{ids['chat']}")
         msg = page.locator("article.msg").last
         page.wait_for_selector("article.msg .msg-stats")
-        side = msg.locator(".msg-side")
-        f.check(w, side.is_visible() and not side.locator(".avatar").is_visible() and side.locator(".msg-stats").is_visible()
-                and side.bounding_box()["width"] < 48 and not page.locator(".composer-avatar").is_visible(),
-                f"without avatars, the stats keep their column, narrow ({side.bounding_box()})")
+        foot = msg.locator(".body > .msg-foot")
+        f.check(w, not msg.locator(".msg-side").is_visible() and not page.locator(".composer-avatar").is_visible(),
+                "without avatars, there's no column beside messages")
+        boxes = foot.evaluate("""e => [e.querySelector('.msg-stats'), e.querySelector('.swipes')].map(x => {
+            const r = x.getBoundingClientRect(); return [r.left, r.right, r.top + r.height / 2].map(Math.round); })""")
+        (st_l, st_r, st_y), (sw_l, sw_r, sw_y) = boxes
+        stats_flow = foot.locator(".msg-stats").evaluate("e => getComputedStyle(e).flexDirection")
+        f.check(w, st_r < sw_l and abs(st_y - sw_y) <= 2 and stats_flow == "row",
+                f"the stats go under the message in a line, across from the swipes ({boxes}, {stats_flow})")
+        mine = page.locator("article.msg.user .body > .msg-foot:has(.msg-stats > *)").last
+        if mine.count():
+            flow = mine.evaluate("e => getComputedStyle(e).flexDirection")
+            f.check(w, flow == "row-reverse", f"mirrored on your messages on the right ({flow})")
         msg.locator("header").evaluate("e => e.scrollIntoView({block: 'center'})")
         s.shot("chat-no-avatars", whole=False)
         s.goto("/layouts")

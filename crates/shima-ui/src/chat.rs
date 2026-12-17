@@ -14,6 +14,7 @@ use shima_protocol::chat::{
     Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply, more_reasoning,
     more_reasoning_ms,
 };
+use shima_protocol::layouts::Layout;
 use shima_protocol::messages::{Detail, MessageAction, MessageSettings};
 use shima_protocol::presets::{AssembledPrompt, MessageTokens};
 use shima_protocol::regexes::UsedRegex;
@@ -30,6 +31,7 @@ use crate::chat_info::{ContextRing, MessageStats, live_tokens, reply_icons};
 use crate::chats::{Avatar, character_avatar};
 use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
+use crate::looks::Looks;
 use crate::lorebooks::{Locked, LockedBook, LoreSwitch, LorebookPicker};
 use crate::markdown::to_html;
 use crate::message_settings::action_look;
@@ -77,6 +79,9 @@ struct Ctx {
     rules: Memo<Rules>,
     /// Each message's tokens, and whether they're exact.
     tokens: Memo<Option<MessageTokens>>,
+    /// Whether the layout shown has avatars beside messages: without, the
+    /// message's details go under it.
+    avatars: Memo<bool>,
     /// The time by the server's clock (ms), ticking while a reply is written.
     now: RwSignal<f64>,
     /// Every regex the chat uses, with where from.
@@ -392,6 +397,10 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         next,
         rules,
         tokens: chat_tokens(id, view),
+        avatars: {
+            let layouts = expect_context::<Looks<Layout>>();
+            Memo::new(move |_| layouts.shown().is_none_or(|l| l.chat_avatars))
+        },
         now: generation_clock(view),
         regexes,
         swipe_motion: StoredValue::new(None),
@@ -1053,6 +1062,14 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) ->
     let reasoning = Memo::new(move |_| {
         view.generation.with(|g| g.as_ref().map(|g| g.reasoning.clone()).unwrap_or_default())
     });
+    let place = Signal::derive(move || view.chat.with(|c| c.as_ref().map(|c| c.messages.len())));
+    let tokens = live_tokens(Signal::derive(move || text.with(|t| (!t.is_empty()).then(|| t.clone()))));
+    let took = Signal::derive(move || {
+        let started = view.generation.with(|g| g.as_ref().map(|g| g.started_at))?;
+        Some(((ctx.now.get() - crate::util::ms_to_js(started)) / 1000.0).max(0.0))
+    });
+    // Under the avatar, or without one under the message.
+    let stats = move || view! { <MessageStats place tokens took /> };
     view! {
         <article class="msg char streaming">
             <div class="msg-side">
@@ -1060,14 +1077,7 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) ->
                 let name = name.clone();
                 move || view! { <Avatar name=name.clone() url=avatar.get() /> }
             }
-            <MessageStats
-                place=Signal::derive(move || view.chat.with(|c| c.as_ref().map(|c| c.messages.len())))
-                tokens=live_tokens(Signal::derive(move || text.with(|t| (!t.is_empty()).then(|| t.clone()))))
-                took=Signal::derive(move || {
-                    let started = view.generation.with(|g| g.as_ref().map(|g| g.started_at))?;
-                    Some(((ctx.now.get() - crate::util::ms_to_js(started)) / 1000.0).max(0.0))
-                })
-            />
+            {move || ctx.avatars.get().then(stats)}
             </div>
             <div class="body">
                 <header><span class="name">{name}</span></header>
@@ -1081,6 +1091,7 @@ fn StreamingMessage(view: ChatView, avatar: Signal<Option<String>>, ctx: Ctx) ->
                 } else {
                     markdown(&ctx.shown(t, true, || 0)).into_any()
                 })}
+                <div class="msg-foot">{move || (!ctx.avatars.get()).then(stats)}</div>
             </div>
         </article>
     }
@@ -1365,6 +1376,8 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             None
         }
     });
+    // Under the avatar, or without one under the message.
+    let stats = move || view! { <MessageStats place tokens took /> };
     let time_title = match &swipe.gen_info {
         Some(g) => format!("{} · {} · {}", when(created), g.connection, g.model),
         None => when(created),
@@ -1479,12 +1492,15 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                     view! { <Avatar name=name.clone() url /> }
                 }
             }
-            <MessageStats place tokens took />
+            {move || ctx.avatars.get().then(stats)}
             </div>
             <div class="body">
                 <header>{header}</header>
                 {body}
-                {swipes}
+                <div class="msg-foot">
+                    {move || (!ctx.avatars.get()).then(stats)}
+                    {swipes}
+                </div>
             </div>
         </article>
     }
