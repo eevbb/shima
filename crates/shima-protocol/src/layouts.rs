@@ -10,15 +10,18 @@ use uuid::Uuid;
 pub struct Layout {
     pub id: Uuid,
     pub name: String,
-    /// The width of the pictures beside messages, in px.
+    /// The width of the avatars beside messages, in px.
     pub avatar_size: u32,
     pub avatar_shape: AvatarShape,
-    /// How round the pictures' corners are: a percent of their width (50
+    /// How round the avatars' corners are: a percent of their width (50
     /// makes a square a circle).
     pub avatar_corners: u32,
     /// Each message in a bubble.
     pub bubbles: bool,
-    /// Your messages on the right, their picture after them.
+    pub bubble_width: BubbleWidth,
+    /// A line between messages (without bubbles).
+    pub dividers: bool,
+    /// Your messages on the right, their avatar after them.
     pub user_right: bool,
     /// How wide the chat is at most, in px; `None` = as wide as there's room.
     pub chat_width: Option<u32>,
@@ -34,6 +37,17 @@ pub enum AvatarShape {
     Square,
 }
 
+/// How wide bubbles are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BubbleWidth {
+    /// As their text.
+    #[default]
+    Text,
+    /// As wide as there's room for.
+    Full,
+}
+
 impl Default for Layout {
     /// shima's own layout.
     fn default() -> Self {
@@ -44,6 +58,8 @@ impl Default for Layout {
             avatar_shape: AvatarShape::Portrait,
             avatar_corners: 16,
             bubbles: false,
+            bubble_width: BubbleWidth::Text,
+            dividers: true,
             user_right: false,
             chat_width: Some(900),
             updated_at: 0,
@@ -112,6 +128,12 @@ impl Layout {
         if self.bubbles {
             out.push("bubbles");
         }
+        if self.bubble_width == BubbleWidth::Full {
+            out.push("wide-bubbles");
+        }
+        if !self.dividers {
+            out.push("no-dividers");
+        }
         if self.user_right {
             out.push("user-right");
         }
@@ -132,6 +154,8 @@ mod tests {
         );
         assert!(rows.classes().is_empty());
         assert_eq!(built_in()[1].classes(), ["bubbles", "user-right"]);
+        let plain = Layout { dividers: false, bubble_width: BubbleWidth::Full, ..Layout::default() };
+        assert_eq!(plain.classes(), ["wide-bubbles", "no-dividers"]);
         let wide = Layout { chat_width: None, avatar_size: 1, ..Layout::default() }.clamped();
         assert!(wide.css().contains("--chat-width: none;"));
         assert_eq!(wide.avatar_size, AVATAR_SIZES.0);

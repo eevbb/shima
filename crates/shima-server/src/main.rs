@@ -10,7 +10,6 @@ mod api_lorebooks;
 mod api_presets;
 mod api_regexes;
 mod api_settings;
-mod api_themes;
 mod api_tokens;
 mod assets;
 mod auth;
@@ -173,7 +172,7 @@ async fn serve(
         .nest("/presets", api_presets::routes())
         .nest("/lorebooks", api_lorebooks::routes())
         .nest("/regexes", api_regexes::routes())
-        .nest("/themes", api_themes::routes())
+        .nest("/themes", api_library::routes::<shima_protocol::themes::Theme>())
         .nest("/layouts", api_library::routes::<shima_protocol::layouts::Layout>())
         .route("/tokens", axum::routing::post(api_tokens::count))
         .route("/usage", get(api_settings::usage))

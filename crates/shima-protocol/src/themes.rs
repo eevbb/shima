@@ -1,9 +1,9 @@
-//! Themes: the app's colors, fonts and background.
+//! Themes: the app's colors and fonts.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// A named look: colors, fonts and the like, and a background picture.
+/// A named look: colors, fonts and the like.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Theme {
     #[serde(default)]
@@ -13,10 +13,6 @@ pub struct Theme {
     pub colors: Palette,
     #[serde(default)]
     pub style: Style,
-    /// Changes when the background picture changes; 0 = none. Only the
-    /// server sets it (when a picture is uploaded or removed).
-    #[serde(default)]
-    pub background: u64,
     #[serde(default)]
     pub updated_at: u64,
 }
@@ -29,25 +25,18 @@ impl Theme {
             name: name.into(),
             colors: Palette::default(),
             style: Style::default(),
-            background: 0,
             updated_at: 0,
         }
     }
 
-    /// Where its background picture is, if it has one.
-    pub fn background_url(&self) -> Option<String> {
-        (self.background != 0).then(|| format!("/api/themes/{}/background?v={}", self.id, self.background))
-    }
-
     /// The stylesheet's variables set to this theme.
     pub fn css(&self) -> String {
-        let image = self.background_url().map_or_else(|| "none".to_owned(), |url| format!("url(\"{url}\")"));
-        format!("{} {} --bg-image: {image};", self.colors.css(), self.style.css())
+        format!("{} {}", self.colors.css(), self.style.css())
     }
 
     /// Whether `other` looks the same (its name aside).
     pub fn looks_like(&self, other: &Theme) -> bool {
-        self.colors == other.colors && self.style == other.style && self.background == other.background
+        self.colors == other.colors && self.style == other.style
     }
 }
 
@@ -57,6 +46,7 @@ impl Theme {
 #[serde(default)]
 pub struct Palette {
     pub background: String,
+    pub chat_background: Option<String>,
     pub panel: String,
     pub panel_raised: Option<String>,
     pub border: String,
@@ -86,6 +76,7 @@ impl Default for Palette {
     fn default() -> Self {
         Self {
             background: c("#15161a"),
+            chat_background: None,
             panel: c("#1f2026"),
             panel_raised: Some(c("#262730")),
             border: c("#33343c"),
@@ -144,8 +135,6 @@ pub struct Style {
     /// How much what's behind panels is blurred, in px (seen where a
     /// panel's color is see-through).
     pub blur: u32,
-    /// How opaque the background picture is, in percent.
-    pub background_opacity: u32,
     /// How opaque the chat's character's picture is behind the chat, in
     /// percent; 0 = not shown.
     pub character_picture: u32,
@@ -159,7 +148,6 @@ impl Default for Style {
             text_size: 16,
             corners: 8,
             blur: 0,
-            background_opacity: 100,
             character_picture: 0,
         }
     }
@@ -183,7 +171,6 @@ impl Style {
         self.text_size = self.text_size.clamp(TEXT_SIZES.0, TEXT_SIZES.1);
         self.corners = self.corners.clamp(CORNERS.0, CORNERS.1);
         self.blur = self.blur.clamp(BLUR.0, BLUR.1);
-        self.background_opacity = self.background_opacity.min(100);
         self.character_picture = self.character_picture.min(100);
         self
     }
@@ -199,12 +186,11 @@ impl Style {
         };
         format!(
             "--font: {font}; --chat-font: {chat_font}; --chat-size: {}px; --radius: {}px; --radius-lg: {}px; \
-             --blur: {}px; --bg-image-opacity: {}; --character-picture: {};",
+             --blur: {}px; --character-picture: {};",
             self.text_size,
             self.corners,
             self.corners * 3 / 2,
             self.blur,
-            f64::from(self.background_opacity) / 100.0,
             f64::from(self.character_picture) / 100.0,
         )
     }
@@ -231,8 +217,9 @@ pub enum Unset {
     Never,
     /// The same as another color (by its variable).
     Like(&'static str),
-    /// Not set at all: the stylesheet decides. Says what that is, and the
-    /// color (by its variable) to start from when it's picked.
+    /// Not set at all: the stylesheet decides. Says what that is (as the
+    /// color's box does while it's empty), and the color (by its variable)
+    /// to start from when it's picked.
     Own(&'static str, &'static str),
 }
 
@@ -277,9 +264,10 @@ macro_rules! optional {
 }
 
 /// Every color, in the order they're edited.
-pub const COLORS: [Color; 19] = [
+pub const COLORS: [Color; 20] = [
     required!("Background", "", "--bg", background),
-    required!("Panels", "Cards, the sidebar, menus", "--panel", panel),
+    optional!("Chat background", "Behind the chat", "--chat-bg", chat_background, Unset::Like("--bg")),
+    required!("Panels", "Cards, the sidebar, the chat's header and message box", "--panel", panel),
     optional!("Raised", "Fields, hovered rows, pop-ups", "--panel-2", panel_raised, Unset::Like("--panel")),
     required!("Borders", "Lines around and between elements", "--border", border),
     required!("Text", "", "--text", text),
@@ -288,13 +276,13 @@ pub const COLORS: [Color; 19] = [
     optional!("Text on accent", "On accent-colored buttons", "--on-accent", on_accent, Unset::Like("--bg")),
     optional!("Quotes", "Quoted speech in messages", "--quote", quote, Unset::Like("--accent")),
     optional!("Italics", "In messages", "--italic", italic, Unset::Like("--muted")),
-    optional!("Bold", "In messages", "--bold", bold, Unset::Own("as the text around it", "--text")),
+    optional!("Bold", "In messages", "--bold", bold, Unset::Own("As the text around it", "--text")),
     optional!(
         "Underlined",
         "In messages",
         "--underline",
         underline,
-        Unset::Own("as the text around it", "--text")
+        Unset::Own("As the text around it", "--text")
     ),
     optional!("Your messages", "Their text", "--user-text", user_text, Unset::Like("--text")),
     optional!(
@@ -304,24 +292,31 @@ pub const COLORS: [Color; 19] = [
         character_text,
         Unset::Like("--text")
     ),
-    optional!(
-        "Behind your messages",
-        "",
-        "--user-bg",
-        user_background,
-        Unset::Own("none, or the panel color in bubbles", "--panel")
-    ),
+    optional!("Behind your messages", "", "--user-bg", user_background, Unset::Own("None", "--panel")),
     optional!(
         "Behind the character's messages",
         "",
         "--character-bg",
         character_background,
-        Unset::Own("none, or the panel color in bubbles", "--panel")
+        Unset::Own("None", "--panel")
     ),
     required!("Success", "", "--ok", ok),
     required!("Warnings", "", "--warn", warn),
     required!("Errors", "", "--error", error),
 ];
+
+impl Color {
+    /// What it is while it's unset, said briefly; `None` if it can't be.
+    pub fn unset_text(&self) -> Option<String> {
+        match self.unset {
+            Unset::Never => None,
+            Unset::Like(other) => {
+                Some(format!("Same as {}", color(other).map_or("", |o| o.label).to_lowercase()))
+            }
+            Unset::Own(says, _) => Some(says.to_owned()),
+        }
+    }
+}
 
 /// The color whose variable is `var`.
 pub fn color(var: &str) -> Option<&'static Color> {
@@ -401,7 +396,7 @@ mod tests {
         assert_eq!(p.invalid(), None);
         p.accent = "blue".into();
         assert_eq!(p.invalid(), Some("Accent"));
-        assert!(p.css().starts_with("--bg: #fafafa80; --panel: #1f2026;"));
+        assert!(p.css().starts_with("--bg: #fafafa80; --chat-bg: var(--bg); --panel: #1f2026;"));
     }
 
     #[test]
@@ -415,6 +410,9 @@ mod tests {
         let css = p.css();
         assert!(css.contains("--muted: var(--text);"));
         assert!(!css.contains("--bold"));
+        assert_eq!(color("--muted").and_then(Color::unset_text).as_deref(), Some("Same as text"));
+        assert_eq!(color("--user-bg").and_then(Color::unset_text).as_deref(), Some("None"));
+        assert_eq!(color("--text").and_then(Color::unset_text), None);
         assert!(COLORS.iter().all(|c| match c.unset {
             Unset::Like(other) => color(other).is_some(),
             _ => true,

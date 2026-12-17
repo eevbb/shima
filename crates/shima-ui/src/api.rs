@@ -465,15 +465,6 @@ pub async fn delete_in<T: Library>(id: Uuid) -> Result<(), String> {
     delete(&format!("{}/{id}", T::API)).await
 }
 
-pub async fn set_theme_background(id: Uuid, file: &web_sys::File) -> Result<Theme, String> {
-    put_blob(&format!("/api/themes/{id}/background"), file).await
-}
-
-pub async fn delete_theme_background(id: Uuid) -> Result<Theme, String> {
-    decode(Request::delete(&format!("/api/themes/{id}/background")).send().await.map_err(network_error)?)
-        .await
-}
-
 pub async fn set_character_regexes(id: Uuid, uses: &[RegexUse]) -> Result<CharacterDetail, String> {
     put_json(&format!("/api/characters/{id}/regexes"), &uses).await
 }

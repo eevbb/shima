@@ -1881,6 +1881,14 @@ def check_sidebar(s, ids):
             "Keys goes back to Connections, which is marked")
     s.goto(f"/presets/{ids['preset']}")
     f.check(w, page.locator(".page-head a[title=Back]").get_attribute("href") == "/presets", "a preset goes back to Presets")
+    # A chat is in no section; with the chats list beside it, Chats is.
+    s.goto(f"/chat/{ids['chat']}")
+    page.locator(".chat-head").wait_for()
+    f.check(w, side.locator("a[aria-current=page]").count() == 0, "with a chat open, nothing is marked")
+    s.goto(f"/chat/{ids['chat']}/chats")
+    page.locator(".side-panel.open").wait_for(timeout=5000)
+    f.check(w, marked() == "Chats", "with the chats list beside it, Chats is")
+    s.goto(f"/presets/{ids['preset']}")
 
     if phone:
         f.check(w, page.locator(".phone-title").inner_text() == "Presets", "the phone bar names the section")
@@ -1907,7 +1915,7 @@ def check_sidebar(s, ids):
     f.check(w, side.bounding_box()["width"] < 70, "and is remembered")
     page.locator(".sidebar-toggle").click()
     f.check(w, page.evaluate("() => localStorage.getItem('shima.sidebar-collapsed')") == "0", "expanding is remembered too")
-    f.check(w, marked() == "Chats", "a chat alone marks Chats")
+    f.check(w, side.locator("a[aria-current=page]").count() == 0, "a chat alone marks nothing")
     page.evaluate("() => document.querySelector('.messages').dataset.mark = 'kept'")
     pick_section(page, "Presets")
     page.wait_for_url(f"**/chat/{ids['chat']}/presets", timeout=5000)
@@ -2353,7 +2361,10 @@ def check_autosave(s, ids):
     s.goto(f"/presets/{ids['preset']}")
     f.check(w, page.locator(".page-head button", has_text="Save").count() == 0, "editors have no Save button")
     revert = page.locator(".autosave button", has_text="Revert")
-    f.check(w, revert.is_disabled() and "when opened" in revert.inner_text(), f"Revert starts disabled ({revert.inner_text()!r})")
+    f.check(w, revert.is_disabled() and revert.inner_text() == "Revert changes" and "when opened" in (revert.get_attribute("title") or ""),
+            f"Revert starts disabled ({revert.inner_text()!r}, {revert.get_attribute('title')!r})")
+    f.check(w, page.locator(".autosave > *").first.inner_text() == "Revert changes",
+            "the saving status comes after the buttons")
 
     # Revert goes back to when the editor opened; Checkpoint moves that.
     name = page.locator("input[aria-label='Preset name']")
@@ -2369,7 +2380,8 @@ def check_autosave(s, ids):
     name.fill("Checkpointed")
     wait_saved(page)
     page.locator(".autosave button", has_text="Checkpoint").click()
-    f.check(w, "checkpoint" in revert.inner_text() and revert.is_disabled(), f"Checkpoint moves Revert's point ({revert.inner_text()!r})")
+    f.check(w, "checkpoint" in (revert.get_attribute("title") or "") and revert.is_disabled(),
+            f"Checkpoint moves Revert's point ({revert.get_attribute('title')!r})")
     name.fill("After the checkpoint")
     wait_saved(page)
     revert.click()
@@ -2908,7 +2920,9 @@ def check_themes(s, ids):
         page.locator(".theme-color").first.wait_for()
         f.check(w, page.locator("h2", has_text="Colors").count() == 1, "it says Colors")
         f.check(w, hex_of("Accent").input_value() == "#3d5bd1", f"a new theme starts from the one in use ({hex_of('Accent').input_value()})")
-        f.check(w, page.locator(".theme-color").count() == 19, "every color can be changed")
+        f.check(w, page.locator(".theme-color").count() == 20, "every color can be changed")
+        lefts = page.evaluate("[...document.querySelectorAll('.theme-hex')].map(e => Math.round(e.getBoundingClientRect().left))")
+        f.check(w, len(set(lefts)) == 1, f"the hex boxes line up ({sorted(set(lefts))})")
         f.check(w, page.get_by_text("Behind everything").count() == 0 and page.get_by_text("Lines around and between elements").count() == 1,
                 "colors are explained only where they need it")
         hex_of("Accent").fill("#F00")
@@ -2925,6 +2939,9 @@ def check_themes(s, ids):
         swatch.click()
         pop = page.locator(".color-pop")
         f.check(w, appears(pop), "the swatch opens a picker")
+        page.wait_for_timeout(300)  # brought into sight
+        f.check(w, pop.bounding_box()["y"] + pop.bounding_box()["height"] <= page.viewport_size["height"] + 1,
+                "all of it in sight")
         square = pop.locator(".color-square").bounding_box()
         page.mouse.click(square["x"] + square["width"] * 0.5, square["y"] + square["height"] * 0.25)
         page.wait_for_timeout(200)
@@ -2983,11 +3000,17 @@ def check_themes(s, ids):
 
         # Optional colors: unset, they follow another.
         muted = page.locator(".theme-color", has=page.locator(".theme-hex[aria-label='Muted text as hex']"))
+        height = muted.bounding_box()["height"]
         hex_of("Muted text").fill("")
         hex_of("Muted text").press("Enter")
         f.check(w, wait_var(page, "--muted", root_var(page, "--text")), "an optional color left empty follows another")
-        f.check(w, "Unset: as text" in muted.inner_text() and muted.evaluate("e => e.classList.contains('unset')"),
-                "and says which")
+        f.check(w, hex_of("Muted text").get_attribute("placeholder") == "Same as text" and muted.evaluate("e => e.classList.contains('unset')"),
+                "and its box says which")
+        f.check(w, muted.bounding_box()["height"] == height, "its row stays the same height")
+        f.check(w, hex_of("Behind your messages").get_attribute("placeholder") == "None", "message backgrounds are none unset")
+        hex_of("Chat background").fill("#102030")
+        hex_of("Chat background").press("Enter")
+        f.check(w, wait_var(page, "--chat-bg", "#102030"), "the chat has a background color of its own")
         hex_of("Bold").fill("#c00")
         hex_of("Bold").press("Enter")
         f.check(w, wait_var(page, "--bold", "#cc0000"), "bold text can have a color of its own")
@@ -3012,13 +3035,6 @@ def check_themes(s, ids):
         num_of("Blur behind panels").press("Enter")
         f.check(w, page.wait_for_function("document.documentElement.classList.contains('blurred')", timeout=3000) is not None,
                 "with blur, panels blur what's behind them")
-        page.locator(".theme-picture input[type=file]").set_input_files(
-            files=[{"name": "sky.png", "mimeType": "image/png", "buffer": png(64, 40, (40, 90, 160))}])
-        f.check(w, appears(page.locator("img.theme-picture-preview")), "a background picture can be added")
-        f.check(w, "url(" in root_var(page, "--bg-image"), "and is shown")
-        num_of("Picture's opacity").fill("60")
-        num_of("Picture's opacity").press("Enter")
-        f.check(w, wait_var(page, "--bg-image-opacity", "0.6"), "at the opacity chosen")
         num_of("The character's picture").fill("40")
         num_of("The character's picture").press("Enter")
         f.check(w, wait_var(page, "--character-picture", "0.4"), "the character's picture can be shown behind the chat")
@@ -3028,8 +3044,8 @@ def check_themes(s, ids):
         mine = page.url.rsplit("/", 1)[1]
         saved = api.get(f"/api/themes/{mine}").json()
         f.check(w, saved["name"] == "Mine" and saved["colors"]["accent"] == "#1c1d22", "the theme is saved as it's edited")
-        f.check(w, saved["colors"]["muted"] is None and saved["style"]["text_size"] == 20 and saved["background"] > 0,
-                f"unset colors, the style and the picture too ({saved['colors']['muted']}, {saved['style']}, {saved['background']})")
+        f.check(w, saved["colors"]["muted"] is None and saved["style"]["text_size"] == 20 and saved["colors"]["chat_background"] == "#102030",
+                f"unset colors and the style too ({saved['colors']['muted']}, {saved['style']})")
         f.check(w, page.locator(".look-use").count() == 1, "it says it's only shown while edited")
         s.shot("theme-editor")
         page.locator(".look-use button", has_text="Use this theme").click()
@@ -3039,14 +3055,19 @@ def check_themes(s, ids):
         backdrop = page.locator(".chat-backdrop")
         f.check(w, appears(backdrop) and backdrop.evaluate("e => getComputedStyle(e).opacity") == "0.4",
                 "the chat has the character's picture behind it")
+        page.locator(".chat-tools", has_text="Details").get_by_text("Details").first.click()
+        page.locator(".side-panel.open").wait_for(timeout=5000)
+        page.wait_for_timeout(300)
+        centers = page.evaluate("""() => [document.querySelector('.chat-backdrop'), document.querySelector('.chat')]
+            .map(e => { const r = e.getBoundingClientRect(); return Math.round(r.left + r.width / 2); })""")
+        f.check(w, abs(centers[0] - centers[1]) <= 1, f"centered on the chat, with the side panel open too ({centers})")
+        f.check(w, page.locator(".chat-split").evaluate("e => getComputedStyle(e).backgroundColor") == "rgb(16, 32, 48)",
+                "over the chat's background")
         s.shot("chat-backdrop", whole=False)
         s.goto("/themes")
         row("Mine").locator("button[title=Copy]").click()
         page.wait_for_url("**/themes/*", timeout=5000)
-        f.check(w, appears(page.locator("img.theme-picture-preview")), "a copy has the picture too")
-        page.locator(".theme-picture button", has_text="Remove it").click()
-        f.check(w, appears(page.get_by_text("No picture")), "a picture can be removed")
-        f.check(w, api.get(f"/api/themes/{mine}/background").ok, "from the copy only")
+        f.check(w, page.locator(".title-input").input_value() == "Mine (copy)", "a theme can be copied")
 
         # Editing another shows it only while it's open.
         s.goto("/themes")
@@ -3096,31 +3117,39 @@ def check_layouts(s, ids):
         f.check(w, user.evaluate("e => getComputedStyle(e).flexDirection") == "row-reverse", "your messages are on the right")
         f.check(w, body.evaluate("e => getComputedStyle(e).borderTopStyle") == "solid", "in bubbles")
         avatar = page.locator("article.msg .avatar").first.bounding_box()
-        f.check(w, round(avatar["width"]) == 48 and round(avatar["height"]) == 48, f"with square pictures ({avatar})")
+        f.check(w, round(avatar["width"]) == 48 and round(avatar["height"]) == 48, f"with square avatars ({avatar})")
         s.shot("chat-bubbles", whole=False)
 
         # A copy, changed: shown while it's edited.
         s.goto("/layouts")
         row("Bubbles").locator("button[title=Copy]").click()
         page.wait_for_url("**/layouts/*", timeout=5000)
+        f.check(w, appears(page.locator("h2", has_text="Avatars")), "avatars are called avatars")
+        page.locator(".segmented[aria-label=\"Bubbles' width\"] button", has_text="Full").click()
+        f.check(w, page.wait_for_function("document.documentElement.classList.contains('wide-bubbles')", timeout=3000) is not None,
+                "bubbles can be as wide as there's room")
         page.locator("label.look-setting", has_text="Bubbles").locator("input[type=checkbox]").uncheck()
         f.check(w, page.wait_for_function("!document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,
                 "a layout is shown while it's edited")
+        page.locator("label.look-setting", has_text="Lines between messages").locator("input[type=checkbox]").uncheck()
+        f.check(w, page.wait_for_function("document.documentElement.classList.contains('no-dividers')", timeout=3000) is not None,
+                "without bubbles, the lines between messages can be left out")
         page.locator("label.look-setting", has_text="Full-width chat").locator("input[type=checkbox]").check()
         f.check(w, wait_var(page, "--chat-width", "none"), "the chat can be as wide as there's room")
         page.locator(".segmented button", has_text="Portrait").click()
         page.locator(".look-number input[aria-label='Size as a number']").fill("64")
         page.locator(".look-number input[aria-label='Size as a number']").press("Enter")
-        f.check(w, wait_var(page, "--chat-avatar", "64px") and wait_var(page, "--avatar-ratio", "2 / 3"), "and the pictures changed")
+        f.check(w, wait_var(page, "--chat-avatar", "64px") and wait_var(page, "--avatar-ratio", "2 / 3"), "and the avatars changed")
         wait_saved(page)
         mine = page.url.rsplit("/", 1)[1]
         saved = api.get(f"/api/layouts/{mine}").json()
-        f.check(w, not saved["bubbles"] and saved["chat_width"] is None and saved["avatar_size"] == 64,
-                f"it's saved as it's edited ({saved})")
+        f.check(w, not saved["bubbles"] and saved["chat_width"] is None and saved["avatar_size"] == 64
+                and not saved["dividers"] and saved["bubble_width"] == "full", f"it's saved as it's edited ({saved})")
         s.shot("layout-editor")
         page.locator(".page-head a[title=Back]").click()
         f.check(w, page.wait_for_function("document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,
                 "leaving it goes back to the one in use")
+        s.shot("layouts", whole=False)
         s.no_errors("layouts")
     finally:
         settings = api.get("/api/settings").json()
@@ -3148,6 +3177,17 @@ def check_reasoning(s, ids):
     saved = page.locator("article.msg").last.locator("details.reasoning")
     f.check(w, saved.evaluate("e => e.open"), "opened, it stays open when the reply is done")
     f.check(w, saved.locator("summary").inner_text() == title, "and keeps its time")
+    # Continued, it reasons again: in a paragraph of its own, and the block
+    # stays open.
+    page.locator("article.msg").last.locator("button[title^='Continue']").click()
+    page.wait_for_selector(".composer button[type=submit]", state="detached", timeout=10_000)
+    block = page.locator("article.msg").last.locator("details.reasoning")
+    f.check(w, block.evaluate("e => e.open"), "continuing keeps it open")
+    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
+    saved = page.locator("article.msg").last.locator("details.reasoning")
+    paragraphs = saved.locator(".text p").count()
+    f.check(w, saved.evaluate("e => e.open") and paragraphs == 2,
+            f"the new reasoning starts a paragraph, and it's still open ({paragraphs} paragraphs)")
     s.goto(f"/chat/{chat}")
     saved = page.locator("article.msg").last.locator("details.reasoning")
     f.check(w, not saved.evaluate("e => e.open") and saved.locator("summary").inner_text().startswith("Reasoned for "),
@@ -3235,6 +3275,15 @@ def check_swipe_keys(s, ids):
     page.wait_for_timeout(300)
     f.check(w, len(page.locator("article.msg").last.inner_text()) > length and swipe_count(page) == "2/2",
             "Shift+Right continues the reply")
+    # Quick presses: each goes on from the last, and slides in faster.
+    page.keyboard.press("Control+ArrowRight")
+    f.check(w, wait_count(page, "3/3"), "another swipe")
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("ArrowLeft")
+    f.check(w, wait_count(page, "1/3"), "two quick Lefts go back two")
+    f.check(w, appears(page.locator("article.msg").last.locator(".msg-content.quick")), "the second sliding in quicker")
+    page.keyboard.press("ArrowRight")
+    f.check(w, wait_count(page, "2/3"), "and Right comes back")
     page.locator("article.msg").last.locator(".swipe-count").click()
     page.locator(".modal").wait_for()
     page.keyboard.press("ArrowLeft")

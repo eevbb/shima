@@ -11,7 +11,8 @@ use std::collections::{HashMap, HashSet};
 
 use shima_protocol::characters::CharacterDetail;
 use shima_protocol::chat::{
-    Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply,
+    Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply, more_reasoning,
+    more_reasoning_ms,
 };
 use shima_protocol::presets::{AssembledPrompt, MessageTokens};
 use shima_protocol::regexes::UsedRegex;
@@ -78,9 +79,16 @@ struct Ctx {
     now: RwSignal<f64>,
     /// Every regex the chat uses, with where from.
     regexes: Memo<Vec<UsedRegex>>,
-    /// The message whose shown swipe was just changed, and whether forward:
-    /// it slides in from that side.
-    swipe_motion: StoredValue<Option<(Uuid, bool)>>,
+    /// The message whose shown swipe was just changed, to which swipe,
+    /// whether forward (it slides in from that side), and whether quickly
+    /// after the change before (it slides in faster). Only that swipe
+    /// slides in: one passed on the way there doesn't.
+    swipe_motion: StoredValue<Option<(Uuid, usize, bool, bool)>>,
+    /// The swipe last asked for, by message, until the server has it: the
+    /// next step goes on from there.
+    swipe_asked: StoredValue<Option<(Uuid, usize)>>,
+    /// When a swipe was last asked for (ms).
+    swipe_at: StoredValue<f64>,
     /// The reasoning opened, by message and swipe: a reply's stays open
     /// when the streamed reply becomes the saved one.
     reasoning_open: StoredValue<HashSet<(Uuid, usize)>>,
@@ -145,14 +153,32 @@ impl Ctx {
             let m = c.as_ref()?.messages.last()?;
             Some((m.id, m.active, m.swipes.len(), m.author.is_character()))
         })?;
+        let active = match self.swipe_asked.get_value() {
+            Some((asked, swipe)) if asked == id && swipe < count => swipe,
+            _ => active,
+        };
         let editing = self.drafts.with_untracked(|d| d.contains_key(&id));
         (!editing && (character || count > 1)).then_some((id, active, count, character))
     }
 
     /// Show another swipe of a message.
     fn select_swipe(self, id: Uuid, swipe: usize, forward: bool) {
-        self.swipe_motion.set_value(Some((id, forward)));
-        self.run(ChatCommand::SelectSwipe { message_id: id, swipe });
+        let now = js_sys::Date::now();
+        let quick = now - self.swipe_at.get_value() < 400.0;
+        self.swipe_at.set_value(now);
+        self.swipe_motion.set_value(Some((id, swipe, forward, quick)));
+        self.swipe_asked.set_value(Some((id, swipe)));
+        let (error, asked) = (self.error, self.swipe_asked);
+        error.set(None);
+        self.socket.command(self.view.id, ChatCommand::SelectSwipe { message_id: id, swipe }, move |r| {
+            // Done (or not): the message says which it shows.
+            if asked.get_value() == Some((id, swipe)) {
+                asked.set_value(None);
+            }
+            if let Err(e) = r {
+                error.set(Some(e));
+            }
+        });
     }
 
     /// Show the last message's next (`forward`) or previous swipe; with
@@ -336,6 +362,8 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         now: generation_clock(view),
         regexes,
         swipe_motion: StoredValue::new(None),
+        swipe_asked: StoredValue::new(None),
+        swipe_at: StoredValue::new(0.0),
         reasoning_open: StoredValue::new(HashSet::new()),
     };
     swipe_keys(&ctx);
@@ -498,8 +526,11 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     };
     view! {
         <div class="chat-split">
+        // The room beside the side panel, the chat in its middle.
+        <div class="chat-area">
         // The character's picture behind the chat, as the theme has it
-        // (--character-picture is its opacity; 0 hides it).
+        // (--character-picture is its opacity; 0 hides it): centered here,
+        // so on the chat.
         {move || avatar.get().map(|url| view! {
             <div class="chat-backdrop" aria-hidden="true" style=format!("background-image: url(\"{url}\")")></div>
         })}
@@ -557,6 +588,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
             </div>
             <Composer ctx />
             {move || ctx.swipe_list.get().map(|id| view! { <SwipeList id ctx /> })}
+        </div>
         </div>
         <SidePanel base />
         </div>
@@ -635,6 +667,8 @@ impl SwipeDrag {
 
     fn place(el: &web_sys::HtmlElement, dx: f64, eased: bool) {
         let style = el.style();
+        // A finger on it ends any slide still going (which would hold it).
+        let _ = style.set_property("animation", "none");
         let _ = style.set_property(
             "transition",
             if eased { "transform 0.18s ease-out, opacity 0.18s ease-out" } else { "none" },
@@ -1042,6 +1076,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     // While a swipe or continue is being written into this message, show it.
     let live = move || ctx.view.generation.get().filter(|g| g.target == Some(id));
     let base_text = swipe.text.clone();
+    let base_reasoning = swipe.reasoning.clone();
     let live_base = swipe.text.clone();
     let depth = ctx.depth_of(id);
     let took = swipe.gen_info.as_ref().and_then(|g| g.reasoning_ms);
@@ -1056,9 +1091,12 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     // Shown another swipe just now: it slides in from that side.
     let arrived = ctx
         .swipe_motion
-        .try_update_value(|m| m.take_if(|(m, _)| *m == id))
+        .try_update_value(|m| m.take_if(|(m, swipe, ..)| *m == id && *swipe == active))
         .flatten()
-        .map(|(_, forward)| if forward { "slide-from-right" } else { "slide-from-left" });
+        .map(|(.., forward, quick)| {
+            let from = if forward { "slide-from-right" } else { "slide-from-left" };
+            if quick { format!("{from} quick") } else { from.to_owned() }
+        });
     // The shown text is worked out before `view!`: what's read inside its
     // blocks isn't tracked by this closure.
     let body = move || match mode.get() {
@@ -1076,10 +1114,22 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             </div>
         }
         .into_any(),
+        // As saved, with what's written added: the same reasoning block (by
+        // its key), so it stays open or closed as it was.
         Shown::Continued => {
             let base_text = base_text.clone();
+            let base_reasoning = base_reasoning.clone();
             view! {
                 <div class="msg-content">
+                    <Reasoning ctx key=(id, active)
+                        text=Signal::derive(move || {
+                            more_reasoning(&base_reasoning, &live().map(|g| g.reasoning).unwrap_or_default())
+                        })
+                        // While the new reasoning goes on, it's not done.
+                        took=Signal::derive(move || match live() {
+                            Some(g) if !g.reasoning.trim().is_empty() && g.reasoning_ms.is_none() => None,
+                            g => more_reasoning_ms(took, g.and_then(|g| g.reasoning_ms)),
+                        }) />
                     {move || live().map(|g| markdown(&ctx.shown(&format!("{}{}", base_text, g.text), true, || 0)))}
                 </div>
             }
@@ -1089,7 +1139,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         Shown::Saved => {
             let text = ctx.shown(&swipe.text, is_character, move || depth.get());
             view! {
-                <div class=format!("msg-content {}", arrived.unwrap_or_default())>
+                <div class=format!("msg-content {}", arrived.clone().unwrap_or_default())>
                     <Reasoning ctx key=(id, active) text=swipe.reasoning.clone() took=took />
                     {markdown(&text)}
                 </div>
@@ -1161,7 +1211,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             view! {
                 <div class="swipes">
                     <button class="icon" title="Previous swipe (Left)" disabled=move || active == 0 || generating()
-                        on:click=move |_| ctx.select_swipe(id, active - 1, false)>
+                        on:click=move |_| { ctx.step_swipe(false, false); }>
                         <Icon icon=Ic::Back />
                     </button>
                     <button class="swipe-count" title="All swipes"
@@ -1178,7 +1228,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                         }}
                     </button>
                     <button class="icon" title="Next swipe (Right)" disabled={move || active + 1 >= count || generating()}
-                        on:click=move |_| ctx.select_swipe(id, active + 1, true)>
+                        on:click=move |_| { ctx.step_swipe(true, false); }>
                         <Icon icon=Ic::Forward />
                     </button>
                     {is_character.then(|| view! {

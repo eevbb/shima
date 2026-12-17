@@ -566,33 +566,29 @@ pub fn AutosaveBar(auto: Autosave) -> impl IntoView {
         .into_any(),
     };
     let changes = Memo::new(move |_| auto.changes());
-    let label = move || {
-        auto.checkpoint.with(|c| {
-            if c.opened {
-                format!("Revert to when opened ({})", c.at)
-            } else {
-                format!("Revert to checkpoint ({})", c.at)
-            }
-        })
-    };
-    let title = move || match changes.get() {
-        Some(c) => format!("Undo these changes: {c}"),
-        None => "Nothing changed since then".to_owned(),
+    let title = move || {
+        let since = auto.checkpoint.with(|c| {
+            if c.opened { format!("when opened ({})", c.at) } else { format!("the checkpoint ({})", c.at) }
+        });
+        match changes.get() {
+            Some(c) => format!("Back to {since}, undoing: {c}"),
+            None => format!("Nothing changed since {since}"),
+        }
     };
     view! {
         <div class="autosave">
-            <span class="autosave-state" role="status">{status}</span>
             <button class="secondary small" title=title disabled=move || changes.get().is_none() on:click=move |_| auto.revert()>
-                {label}
+                "Revert changes"
             </button>
             <button
                 class="secondary small"
-                title="Revert will come back to how things are now"
+                title="Revert changes will come back to how things are now"
                 disabled=move || changes.get().is_none()
                 on:click=move |_| auto.set_checkpoint()
             >
                 "Checkpoint"
             </button>
+            <span class="autosave-state" role="status">{status}</span>
             {move || auto.shown.notice.get().map(|n| view! {
                 <span class="notice small">
                     {n}

@@ -50,6 +50,20 @@ pub fn page_shown(here: &str) -> String {
     }
 }
 
+/// The page open at `here`, at its own address: the page itself, or the
+/// page in the chat's panel. `None` for a chat with no page open beside it
+/// (its own tools, Details and Prompt, aren't pages).
+pub fn page_open(here: &str) -> Option<String> {
+    match chat_base(here) {
+        Some(base) => {
+            let rest = &here[base.len()..];
+            let chats = rest.strip_prefix("/chats").is_some_and(|q| q.is_empty() || q.starts_with('?'));
+            (chats || is_page(rest)).then(|| page_path(rest))
+        }
+        None => Some(here.to_owned()),
+    }
+}
+
 /// The page shown at `here` (a path with its query), as a panel path: the
 /// panel of a chat, or the page itself. Empty if neither.
 fn shown_page(here: &str) -> String {
@@ -277,6 +291,11 @@ mod tests {
         assert_eq!(chat_base("/chat/abc/presets/1"), Some("/chat/abc"));
         assert_eq!(chat_base("/chat/"), None);
         assert_eq!(chat_base("/presets"), None);
+        assert_eq!(page_open("/chat/abc"), None);
+        assert_eq!(page_open("/chat/abc/details"), None);
+        assert_eq!(page_open("/chat/abc/chats?character=1").as_deref(), Some("/?character=1"));
+        assert_eq!(page_open("/chat/abc/presets/1").as_deref(), Some("/presets/1"));
+        assert_eq!(page_open("/presets").as_deref(), Some("/presets"));
     }
 
     #[test]

@@ -1,18 +1,14 @@
-//! Themes: colors, fonts and the background. What every look has (the
+//! Themes: colors and fonts. What every look has (the
 //! list, the editor, applying the one in use) is in `looks.rs`.
 
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use shima_protocol::settings::UserSettings;
-use shima_protocol::themes::{
-    self, BLUR, COLORS, CORNERS, Color, DEFAULT_THEME, Style, TEXT_SIZES, Theme, Unset,
-};
+use shima_protocol::themes::{self, BLUR, COLORS, CORNERS, Color, DEFAULT_THEME, Style, TEXT_SIZES, Theme};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
-use crate::api;
 use crate::color_picker::{ColorPicker, over_checkers, parse_hex};
-use crate::looks::{Look, NumberSetting, picked_file};
+use crate::looks::{Look, NumberSetting};
 use crate::ui::{Ic, Icon};
 
 impl Look for Theme {
@@ -75,7 +71,7 @@ impl Look for Theme {
         .into_any()
     }
 
-    fn editor(theme: RwSignal<Self>, error: RwSignal<Option<String>>) -> AnyView {
+    fn editor(theme: RwSignal<Self>) -> AnyView {
         view! {
             <section class="card stack">
                 <h2>"Colors"</h2>
@@ -84,27 +80,20 @@ impl Look for Theme {
                 </div>
             </section>
             <StyleCard theme />
-            <BackgroundCard theme error />
         }
         .into_any()
     }
 }
 
 /// One color: a picker, what it's for, and a box for its hex. An optional
-/// one can be unset, and then says what it follows.
+/// one can be unset: its box then says what it is instead, and its picker
+/// shows that, struck through.
 #[component]
 fn ColorRow(c: &'static Color, theme: RwSignal<Theme>) -> impl IntoView {
     let own = move || theme.with(|t| (c.get)(&t.colors).cloned());
     let start = move || theme.with(|t| t.colors.start(c.var));
     let set = move |color: Option<String>| theme.update(|t| (c.set)(&mut t.colors, color));
-    // What it is when unset.
-    let unset_text = match c.unset {
-        Unset::Never => None,
-        Unset::Like(other) => {
-            Some(format!("as {}", themes::color(other).map_or("", |o| o.label).to_lowercase()))
-        }
-        Unset::Own(says, _) => Some(says.to_owned()),
-    };
+    let unset_text = c.unset_text();
     let optional = unset_text.is_some();
     // The theme's other colors, to pick from.
     let others = Signal::derive(move || {
@@ -119,12 +108,17 @@ fn ColorRow(c: &'static Color, theme: RwSignal<Theme>) -> impl IntoView {
             <span class="grow option-text">
                 <span>{c.label}</span>
                 {(!c.hint.is_empty()).then(|| view! { <span class="muted small">{c.hint}</span> })}
-                {move || own().is_none().then(|| unset_text.clone().map(|t| view! {
-                    <span class="muted small">{format!("Unset: {t}")}</span>
-                }))}
             </span>
+            // Before the box, so the boxes line up whether there's one or not.
+            {optional.then(|| view! {
+                <button class="icon small" title="Unset" aria-label=format!("Unset {}", c.label)
+                    disabled=move || own().is_none()
+                    on:click=move |_| set(None)>
+                    <Icon icon=Ic::Close />
+                </button>
+            })}
             <input class="mono theme-hex" spellcheck="false" aria-label=format!("{} as hex", c.label)
-                placeholder=if optional { "unset" } else { "" }
+                placeholder=unset_text.unwrap_or_default()
                 prop:value=move || own().unwrap_or_default()
                 on:change=move |ev| {
                     let input = event_target::<web_sys::HtmlInputElement>(&ev);
@@ -137,13 +131,6 @@ fn ColorRow(c: &'static Color, theme: RwSignal<Theme>) -> impl IntoView {
                         input.set_value(&own().unwrap_or_default());
                     }
                 } />
-            {optional.then(|| view! {
-                <button class="icon small" title="Unset" aria-label=format!("Unset {}", c.label)
-                    disabled=move || own().is_none()
-                    on:click=move |_| set(None)>
-                    <Icon icon=Ic::Close />
-                </button>
-            })}
         </div>
     }
 }
@@ -218,62 +205,10 @@ fn StyleCard(theme: RwSignal<Theme>) -> impl IntoView {
             <NumberSetting label="Corners" hint="How round" value=get(|s| s.corners) unit="px"
                 min=CORNERS.0 max=CORNERS.1
                 on_change=move |n| edit(&|s| s.corners = n) />
-            <NumberSetting label="Blur behind panels" hint="Seen through panels whose color is see-through (its A below 255)"
+            <NumberSetting label="Blur behind panels" hint="For semitransparent panels"
                 value=get(|s| s.blur) unit="px" min=BLUR.0 max=BLUR.1
                 on_change=move |n| edit(&|s| s.blur = n) />
-        </section>
-    }
-}
-
-#[component]
-fn BackgroundCard(theme: RwSignal<Theme>, error: RwSignal<Option<String>>) -> impl IntoView {
-    let get = move |f: fn(&Style) -> u32| Signal::derive(move || theme.with(|t| f(&t.style)));
-    let edit = move |f: &dyn Fn(&mut Style)| theme.update(|t| f(&mut t.style));
-    let id = theme.with_untracked(|t| t.id);
-    let busy = RwSignal::new(false);
-    // The server sets the picture; the theme comes back with its new
-    // version (and the editor takes it as a change made elsewhere).
-    let done = move |result: Result<Theme, String>| {
-        busy.set(false);
-        match result {
-            Ok(saved) => theme.update(|t| t.background = saved.background),
-            Err(e) => error.set(Some(e)),
-        }
-    };
-    let upload = move |ev: leptos::ev::Event| {
-        let Some(file) = picked_file(&ev) else { return };
-        busy.set(true);
-        spawn_local(async move { done(api::set_theme_background(id, &file).await) });
-    };
-    let remove = move |_| {
-        busy.set(true);
-        spawn_local(async move { done(api::delete_theme_background(id).await) });
-    };
-    let url = move || theme.with(Theme::background_url);
-    view! {
-        <section class="card stack">
-            <h2>"Background"</h2>
-            <div class="row theme-picture">
-                {move || match url() {
-                    Some(url) => view! { <img class="theme-picture-preview" src=url alt="The background picture" /> }.into_any(),
-                    None => view! { <span class="theme-picture-preview muted small">"No picture"</span> }.into_any(),
-                }}
-                <div class="stack tight grow">
-                    <label class="button secondary small" class:disabled=busy>
-                        {move || if url().is_some() { "Change the picture" } else { "Add a picture" }}
-                        <input type="file" accept="image/*" hidden on:change=upload disabled=busy />
-                    </label>
-                    {move || url().is_some().then(|| view! {
-                        <button class="secondary small" disabled=busy on:click=remove>"Remove it"</button>
-                    })}
-                </div>
-            </div>
-            {move || url().is_some().then(|| view! {
-                <NumberSetting label="Picture's opacity" hint="Over the background color"
-                    value=get(|s| s.background_opacity) unit="%" min=0 max=100
-                    on_change=move |n| edit(&|s| s.background_opacity = n) />
-            })}
-            <NumberSetting label="The character's picture" hint="Behind the chat, over the background; 0 hides it"
+            <NumberSetting label="The character's picture" hint="Behind the chat; 0 hides it"
                 value=get(|s| s.character_picture) unit="%" min=0 max=100
                 on_change=move |n| edit(&|s| s.character_picture = n) />
         </section>

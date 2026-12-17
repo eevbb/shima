@@ -2,7 +2,9 @@
 //! list, the editor, applying the one in use) is in `looks.rs`.
 
 use leptos::prelude::*;
-use shima_protocol::layouts::{self, AVATAR_SIZES, AvatarShape, CHAT_WIDTHS, DEFAULT_LAYOUT, Layout};
+use shima_protocol::layouts::{
+    self, AVATAR_SIZES, AvatarShape, BubbleWidth, CHAT_WIDTHS, DEFAULT_LAYOUT, Layout,
+};
 use shima_protocol::settings::UserSettings;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -44,14 +46,18 @@ impl Look for Layout {
     fn css(&self) -> String {
         Layout::css(self)
     }
-    const CLASSES: &'static [&'static str] = &["bubbles", "user-right"];
+    const CLASSES: &'static [&'static str] = &["bubbles", "wide-bubbles", "no-dividers", "user-right"];
     fn classes(&self) -> Vec<&'static str> {
         Layout::classes(self)
     }
 
     /// Two messages, drawn as this layout has them.
     fn preview(&self) -> AnyView {
-        let class = format!("layout-sketch {}", Layout::classes(self).join(" "));
+        let mut classes = Layout::classes(self);
+        if self.avatar_shape == AvatarShape::Portrait {
+            classes.push("portrait");
+        }
+        let class = format!("layout-sketch {}", classes.join(" "));
         let round = format!("border-radius: {}%", self.avatar_corners);
         view! {
             <span class=class aria-hidden="true">
@@ -66,15 +72,17 @@ impl Look for Layout {
         .into_any()
     }
 
-    fn editor(layout: RwSignal<Self>, _error: RwSignal<Option<String>>) -> AnyView {
+    fn editor(layout: RwSignal<Self>) -> AnyView {
         let edit = move |f: &dyn Fn(&mut Layout)| layout.update(|l| f(l));
         let get = move |f: fn(&Layout) -> u32| Signal::derive(move || layout.with(f));
         let shape = move || layout.with(|l| l.avatar_shape);
-        let full = move || layout.with(|l| l.chat_width.is_none());
+        // Memos: what's shown by them is made again only when they change.
+        let full = Memo::new(move |_| layout.with(|l| l.chat_width.is_none()));
+        let bubbles = Memo::new(move |_| layout.with(|l| l.bubbles));
         view! {
             <section class="card stack">
-                <h2>"Pictures"</h2>
-                <p class="muted small">"Characters' and personas' pictures, beside messages and in lists."</p>
+                <h2>"Avatars"</h2>
+                <p class="muted small">"Characters' and personas' avatars, beside messages and in lists."</p>
                 <NumberSetting label="Size" hint="Beside messages" value=get(|l| l.avatar_size) unit="px"
                     min=AVATAR_SIZES.0 max=AVATAR_SIZES.1
                     on_change=move |n| edit(&|l| l.avatar_size = n) />
@@ -104,6 +112,35 @@ impl Look for Layout {
                             edit(&|l| l.bubbles = on);
                         } />
                 </label>
+                {move || if bubbles.get() {
+                    view! {
+                        <div class="look-setting">
+                            <span class="grow">"Bubbles' width"</span>
+                            <div class="segmented" role="group" aria-label="Bubbles' width">
+                                {[(BubbleWidth::Text, "As their text"), (BubbleWidth::Full, "Full")].map(|(w, text)| view! {
+                                    <button type="button" class="small"
+                                        aria-pressed=move || (layout.with(|l| l.bubble_width) == w).to_string()
+                                        on:click=move |_| edit(&|l| l.bubble_width = w)>{text}</button>
+                                })}
+                            </div>
+                        </div>
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        <label class="look-setting">
+                            <span class="grow option-text">
+                                <span>"Lines between messages"</span>
+                            </span>
+                            <input type="checkbox" prop:checked=move || layout.with(|l| l.dividers)
+                                on:change=move |ev| {
+                                    let on = event_target_checked(&ev);
+                                    edit(&|l| l.dividers = on);
+                                } />
+                        </label>
+                    }
+                    .into_any()
+                }}
                 <label class="look-setting">
                     <span class="grow option-text">
                         <span>"Your messages on the right"</span>
@@ -124,7 +161,7 @@ impl Look for Layout {
                             edit(&|l| l.chat_width = if on { None } else { Layout::default().chat_width });
                         } />
                 </label>
-                {move || (!full()).then(|| view! {
+                {move || (!full.get()).then(|| view! {
                     <NumberSetting label="Chat width" hint="At most" unit="px" step=20
                         value=get(|l| l.chat_width.unwrap_or_default())
                         min=CHAT_WIDTHS.0 max=CHAT_WIDTHS.1

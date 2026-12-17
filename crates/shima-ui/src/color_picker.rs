@@ -238,9 +238,12 @@ const SETUP_KEY: &str = "shima.color-picker";
 /// A checkerboard, to show see-through colors over.
 pub const CHECKERS: &str = "repeating-conic-gradient(#c8c8c8 0 25%, #fff 0 50%) 0 0 / 10px 10px";
 
-/// A CSS background of `color` over a checkerboard.
+/// A CSS background of `color`: on the left as it is without its opacity,
+/// on the right as it is, over a checkerboard. So a color that's nearly
+/// see-through still shows what it is.
 pub fn over_checkers(color: &str) -> String {
-    format!("linear-gradient({color}, {color}), {CHECKERS}")
+    let solid = if color.len() == 9 && color.starts_with('#') { &color[..7] } else { color };
+    format!("linear-gradient(to right, {solid} 50%, {color} 50%), {CHECKERS}")
 }
 
 /// The mode and scale last chosen.
@@ -292,6 +295,16 @@ pub fn ColorPicker(
     let open = RwSignal::new(false);
     let root = NodeRef::<html::Div>::new();
     let button = NodeRef::<html::Button>::new();
+    // Opened, all of it is brought into sight, as little as that takes (on
+    // a phone, one low on the page would open partly below it).
+    let pop = NodeRef::<html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(pop) = pop.get() {
+            let options = web_sys::ScrollIntoViewOptions::new();
+            options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+            pop.scroll_into_view_with_scroll_into_view_options(&options);
+        }
+    });
     // Kept apart from the value: a gray has no hue, but the hue bar keeps
     // its place while the color goes through gray.
     let hsv = RwSignal::new(Hsv::from_hex(&value.get_untracked()).unwrap_or(Hsv {
@@ -405,7 +418,7 @@ pub fn ColorPicker(
                 style:background=move || over_checkers(&value.get())
                 on:click=move |_| open.update(|o| *o = !*o)></button>
             {move || open.get().then(|| view! {
-                <div class="color-pop" role="dialog" aria-label=label>
+                <div class="color-pop" role="dialog" aria-label=label node_ref=pop>
                     <div class="color-square" tabindex="0" role="slider" aria-label="Saturation and brightness"
                         aria-valuetext=move || hsv.with(|c| format!("saturation {:.0}%, brightness {:.0}%", c.s * 100.0, c.v * 100.0))
                         style:background-color=move || Hsv { s: 1.0, v: 1.0, ..hsv.get() }.opaque().to_hex()

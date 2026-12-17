@@ -122,6 +122,25 @@ impl Swipe {
     }
 }
 
+/// A reply's reasoning with more added by continuing it: the new reasoning
+/// starts a paragraph of its own.
+pub fn more_reasoning(before: &str, more: &str) -> String {
+    match (before.trim(), more.trim()) {
+        ("", more) => more.to_owned(),
+        (before, "") => before.to_owned(),
+        (before, more) => format!("{before}\n\n{more}"),
+    }
+}
+
+/// How long a continued reply's reasoning took: the time before, and the
+/// new reasoning's, if there's any.
+pub fn more_reasoning_ms(before: Option<u64>, more: Option<u64>) -> Option<u64> {
+    match (before, more) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, b) => a.or(b),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: MessageId,
@@ -728,6 +747,16 @@ pub enum GenerationOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continued_reasoning_starts_a_paragraph() {
+        assert_eq!(more_reasoning("First.", "Then."), "First.\n\nThen.");
+        assert_eq!(more_reasoning("First.\n", ""), "First.");
+        assert_eq!(more_reasoning("", " Then."), "Then.");
+        assert_eq!(more_reasoning_ms(Some(1000), Some(500)), Some(1500));
+        assert_eq!(more_reasoning_ms(None, Some(500)), Some(500));
+        assert_eq!(more_reasoning_ms(Some(1000), None), Some(1000));
+    }
 
     #[test]
     fn stop_reasons_from_every_provider() {

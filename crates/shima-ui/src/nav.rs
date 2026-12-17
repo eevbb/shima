@@ -158,7 +158,9 @@ pub fn Shell(children: Children) -> impl IntoView {
     // The page shown: the chat's panel's (the chats list for a chat alone),
     // or the page itself.
     let page = Memo::new(move |_| panel::page_shown(&here.get()));
-    let current = Memo::new(move |_| listed_of(&page.get()).map(|s| s.path));
+    // A chat alone isn't in a section: nothing is marked.
+    let current =
+        Memo::new(move |_| panel::page_open(&here.get()).and_then(|p| listed_of(&p)).map(|s| s.path));
     let href = move |path: &'static str| match base.get() {
         Some(base) if path == CHATS => match character.get() {
             Some(c) => format!("{base}/chats?character={c}"),

@@ -1,7 +1,5 @@
 //! Named things kept one file each, `<dir>/<id>.json`, that come with some
-//! built in: themes (`data/themes`) and layouts (`data/layouts`). A thing
-//! may have files of its own beside it, `<id>.<name>` (a theme's
-//! background picture).
+//! built in: themes (`data/themes`) and layouts (`data/layouts`).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -34,9 +32,6 @@ pub trait Item: Clone + PartialEq + Serialize + DeserializeOwned + Send + Sync +
     fn built_in() -> Vec<Self>;
     /// It made valid and tidy, or why it can't be.
     fn tidy(self) -> Result<Self, String>;
-    /// Keep the fields only the server sets from what's stored (`None` for
-    /// a new one).
-    fn keep(&mut self, stored: Option<&Self>);
     fn library(state: &AppState) -> &Library<Self>;
 }
 
@@ -120,40 +115,27 @@ impl<T: Item> Library<T> {
     pub async fn create(&self, item: T) -> Result<T, LibraryError> {
         let mut item = Self::tidy(item)?;
         item.set_id(Uuid::new_v4());
-        item.keep(None);
         item.set_updated(now_ms());
         self.save(item).await
     }
 
     pub async fn update(&self, id: Uuid, item: T) -> Result<T, LibraryError> {
-        let stored = self.get(id).await.ok_or(LibraryError::NotFound(T::WHAT))?;
+        if self.get(id).await.is_none() {
+            return Err(LibraryError::NotFound(T::WHAT));
+        }
         let mut item = Self::tidy(item)?;
         item.set_id(id);
-        item.keep(Some(&stored));
         item.set_updated(now_ms());
         self.save(item).await
     }
 
-    /// Change what only the server sets (with no checks: `change` is the
-    /// server's own).
-    pub async fn change(&self, id: Uuid, change: impl FnOnce(&mut T)) -> Result<T, LibraryError> {
-        let mut item = (*self.get(id).await.ok_or(LibraryError::NotFound(T::WHAT))?).clone();
-        change(&mut item);
-        item.set_updated(now_ms());
-        self.save(item).await
-    }
-
-    /// A copy of `id` named `name`, with copies of its own files.
+    /// A copy of `id` named `name`.
     pub async fn copy(&self, id: Uuid, name: String) -> Result<T, LibraryError> {
         let mut item = (*self.get(id).await.ok_or(LibraryError::NotFound(T::WHAT))?).clone();
         item.set_name(name);
         let mut item = Self::tidy(item)?;
         item.set_id(Uuid::new_v4());
         item.set_updated(now_ms());
-        for (from, file) in self.files_of(id).await? {
-            let to = self.file(item.id(), &file);
-            tokio::fs::copy(&from, &to).await.with_context(|| format!("copying {}", from.display()))?;
-        }
         self.save(item).await
     }
 
@@ -165,31 +147,7 @@ impl<T: Item> Library<T> {
         let path = self.dir.join(format!("{id}.json"));
         tokio::fs::remove_file(&path).await.with_context(|| format!("deleting {}", path.display()))?;
         items.remove(&id);
-        for (path, _) in self.files_of(id).await? {
-            let _ = tokio::fs::remove_file(path).await;
-        }
         Ok(())
-    }
-
-    /// Where `id`'s own file `name` is.
-    pub fn file(&self, id: Uuid, name: &str) -> PathBuf {
-        self.dir.join(format!("{id}.{name}"))
-    }
-
-    /// `id`'s own files: their paths and names.
-    async fn files_of(&self, id: Uuid) -> anyhow::Result<Vec<(PathBuf, String)>> {
-        let prefix = format!("{id}.");
-        let mut out = Vec::new();
-        let mut entries = tokio::fs::read_dir(&self.dir).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            let file = entry.file_name().to_string_lossy().into_owned();
-            if let Some(name) = file.strip_prefix(&prefix)
-                && name != "json"
-            {
-                out.push((entry.path(), name.to_owned()));
-            }
-        }
-        Ok(out)
     }
 }
 
@@ -235,11 +193,6 @@ impl Item for Theme {
         Ok(self)
     }
 
-    /// The background picture is set apart, by uploading it.
-    fn keep(&mut self, stored: Option<&Self>) {
-        self.background = stored.map_or(0, |t| t.background);
-    }
-
     fn library(state: &AppState) -> &Library<Self> {
         &state.themes
     }
@@ -270,7 +223,6 @@ impl Item for Layout {
     fn tidy(self) -> Result<Self, String> {
         Ok(self.clamped())
     }
-    fn keep(&mut self, _: Option<&Self>) {}
     fn library(state: &AppState) -> &Library<Self> {
         &state.layouts
     }
@@ -301,24 +253,16 @@ mod tests {
 
         let mut theme = Theme::new(" Paper ");
         theme.colors.background = "#FAFAFA".into();
-        // Only uploading sets the picture.
-        theme.background = 7;
         let made = store.create(theme).await.unwrap();
-        assert_eq!(
-            (made.name.as_str(), made.colors.background.as_str(), made.background),
-            ("Paper", "#fafafa", 0)
-        );
+        assert_eq!((made.name.as_str(), made.colors.background.as_str()), ("Paper", "#fafafa"));
 
-        // A picture of its own goes with copies, and away with it.
-        tokio::fs::write(store.file(made.id, "background"), b"picture").await.unwrap();
-        let made = store.change(made.id, |t| t.background = 3).await.unwrap();
         let copy = store.copy(made.id, "Paper 2".into()).await.unwrap();
-        assert_eq!((copy.name.as_str(), copy.background), ("Paper 2", 3));
-        assert_eq!(tokio::fs::read(store.file(copy.id, "background")).await.unwrap(), b"picture");
-        let updated = store.update(copy.id, Theme { background: 0, ..copy.clone() }).await.unwrap();
-        assert_eq!(updated.background, 3);
+        assert_eq!((copy.name.as_str(), copy.colors.background.as_str()), ("Paper 2", "#fafafa"));
+        let mut changed = copy.clone();
+        changed.colors.text = "#000000".into();
+        assert_eq!(store.update(copy.id, changed).await.unwrap().colors.text, "#000000");
         store.delete(copy.id).await.unwrap();
-        assert!(!store.file(copy.id, "background").exists());
+        assert!(matches!(store.update(copy.id, copy.clone()).await, Err(LibraryError::NotFound(_))));
 
         let reloaded = Library::<Theme>::load(dir.clone()).unwrap();
         assert_eq!(reloaded.list().await, vec![made.clone()]);

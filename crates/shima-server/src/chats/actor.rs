@@ -957,12 +957,16 @@ impl Actor {
             stopped: result.is_none(),
             usage,
             elapsed_ms: millis(running.started.elapsed()),
-            // Stopped (or ended) while still reasoning: all of it was.
-            reasoning_ms: match g.reasoning_ms {
-                Some(ms) => Some(ms),
-                None if !g.reasoning.is_empty() => Some(millis(running.started.elapsed())),
-                None => running.base_reasoning_ms,
-            },
+            // Stopped (or ended) while still reasoning: all of it was. A
+            // continue's adds to the reasoning before it.
+            reasoning_ms: shima_protocol::chat::more_reasoning_ms(
+                running.base_reasoning_ms,
+                match g.reasoning_ms {
+                    Some(ms) => Some(ms),
+                    None if !g.reasoning.is_empty() => Some(millis(running.started.elapsed())),
+                    None => None,
+                },
+            ),
         };
         let aborted = result.is_none();
         let outcome = match result {
@@ -993,7 +997,10 @@ impl Actor {
                         message_id,
                         swipe: running.swipe,
                         text: continued,
-                        reasoning: Some(format!("{}{}", running.base_reasoning, g.reasoning)),
+                        reasoning: Some(shima_protocol::chat::more_reasoning(
+                            &running.base_reasoning,
+                            &g.reasoning,
+                        )),
                         gen_info: Some(gen_info.clone()),
                     },
                     // The new message takes the generation's id, so clients can

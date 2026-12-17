@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use shima_protocol::settings::UserSettings;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
-use wasm_bindgen::JsCast;
 
 use crate::api;
 use crate::autosave::{Autosave, AutosaveBar, Spec};
@@ -60,7 +59,7 @@ pub trait Look: api::Library + PartialEq + Send + Sync {
     /// A small picture of it, for its row in the list.
     fn preview(&self) -> AnyView;
     /// Its settings, in the editor (its name aside).
-    fn editor(item: RwSignal<Self>, error: RwSignal<Option<String>>) -> AnyView;
+    fn editor(item: RwSignal<Self>) -> AnyView;
 }
 
 /// One kind's list, the one in use, and the one being edited (shown
@@ -365,7 +364,7 @@ fn LookEditor<T: Look>(initial: T, version: Option<String>) -> impl IntoView {
                     <button class="small" on:click={move |_| use_look::<T>(id, error)}>{format!("Use this {}", T::WHAT)}</button>
                 </div>
             })}
-            {T::editor(item, error)}
+            {T::editor(item)}
             <div class="row">
                 <button class="danger secondary" on:click=delete>"Delete"</button>
             </div>
@@ -412,12 +411,4 @@ pub fn NumberSetting(
             </span>
         </label>
     }
-}
-
-/// A file picked from an `<input type=file>` event.
-pub fn picked_file(ev: &leptos::ev::Event) -> Option<web_sys::File> {
-    let input = ev.target()?.dyn_into::<web_sys::HtmlInputElement>().ok()?;
-    let file = input.files()?.get(0);
-    input.set_value("");
-    file
 }
