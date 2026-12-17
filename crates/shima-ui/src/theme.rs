@@ -3,11 +3,11 @@
 
 use leptos::prelude::*;
 use shima_protocol::settings::UserSettings;
-use shima_protocol::themes::{self, BLUR, COLORS, CORNERS, Color, DEFAULT_THEME, Style, TEXT_SIZES, Theme};
+use shima_protocol::themes::{self, BLUR, COLORS, Color, DEFAULT_THEME, Style, TEXT_SIZES, Theme};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
-use crate::color_picker::{ColorPicker, over_checkers, parse_hex};
+use crate::color_picker::{ColorPicker, Swatch, over_checkers, parse_hex};
 use crate::looks::{Look, NumberSetting};
 use crate::ui::{Ic, Icon};
 
@@ -87,7 +87,7 @@ impl Look for Theme {
 
 /// One color: a picker, what it's for, and a box for its hex. An optional
 /// one can be unset: its box then says what it is instead, and its picker
-/// shows that, struck through.
+/// shows the color it follows as a dot, or none.
 #[component]
 fn ColorRow(c: &'static Color, theme: RwSignal<Theme>) -> impl IntoView {
     let own = move || theme.with(|t| (c.get)(&t.colors).cloned());
@@ -104,6 +104,10 @@ fn ColorRow(c: &'static Color, theme: RwSignal<Theme>) -> impl IntoView {
     view! {
         <div class="theme-color" class:unset=move || own().is_none()>
             <ColorPicker value=Signal::derive(start) label=c.label swatches=others
+                swatch=Signal::derive(move || match own() {
+                    Some(_) => Swatch::Set,
+                    None => theme.with(|t| t.colors.shown(c.var)).map_or(Swatch::Unset, Swatch::Follows),
+                })
                 on_change=move |hex| set(Some(hex)) />
             <span class="grow option-text">
                 <span>{c.label}</span>
@@ -137,7 +141,7 @@ fn ColorRow(c: &'static Color, theme: RwSignal<Theme>) -> impl IntoView {
 
 /// Fonts offered by name, as CSS font lists; "" is the system's.
 const FONTS: [(&str, &str); 4] = [
-    ("", "The system's"),
+    ("", "System font"),
     ("Georgia, \"Times New Roman\", serif", "Serif"),
     ("ui-rounded, \"SF Pro Rounded\", Nunito, sans-serif", "Rounded"),
     ("ui-monospace, \"Cascadia Code\", Consolas, monospace", "Monospace"),
@@ -149,7 +153,7 @@ fn FontSetting(
     label: &'static str,
     #[prop(into)] value: Signal<String>,
     on_change: impl Fn(String) + Copy + Send + Sync + 'static,
-    /// What the first choice says ("The system's", "As the app's").
+    /// What the first choice says ("System font", "Main font").
     plain: &'static str,
 ) -> impl IntoView {
     let offered = move |f: &str| FONTS.iter().any(|(css, _)| *css == f);
@@ -176,7 +180,7 @@ fn FontSetting(
                     <option value="other" selected=move || other.get()>"Other…"</option>
                 </select>
                 {move || other.get().then(|| view! {
-                    <input aria-label=format!("{label}: its name") placeholder="A font's name"
+                    <input aria-label=format!("{label}: its name") placeholder="Font name"
                         prop:value=move || value.get()
                         on:change=move |ev| on_change(event_target_value(&ev)) />
                 })}
@@ -192,20 +196,25 @@ fn StyleCard(theme: RwSignal<Theme>) -> impl IntoView {
     view! {
         <section class="card stack">
             <h2>"Style"</h2>
-            <FontSetting label="Font" plain="The system's"
+            <FontSetting label="Main font" plain="System font"
                 value=Signal::derive(move || theme.with(|t| t.style.font.clone()))
                 on_change=move |f| edit(&|s| s.font.clone_from(&f)) />
-            <FontSetting label="Message font" plain="As the rest"
+            <FontSetting label="Message font" plain="Main font"
                 value=Signal::derive(move || theme.with(|t| t.style.chat_font.clone()))
                 on_change=move |f| edit(&|s| s.chat_font.clone_from(&f)) />
-            <p class="muted small">"Fonts are named as your device knows them: one that isn't installed falls back to the system's."</p>
+            <p class="muted small">"Any font installed on this device. Others fall back to the system font."</p>
             <NumberSetting label="Message text size" value=get(|s| s.text_size) unit="px"
                 min=TEXT_SIZES.0 max=TEXT_SIZES.1
                 on_change=move |n| edit(&|s| s.text_size = n) />
-            <NumberSetting label="Corners" hint="How round" value=get(|s| s.corners) unit="px"
-                min=CORNERS.0 max=CORNERS.1
-                on_change=move |n| edit(&|s| s.corners = n) />
-            <NumberSetting label="Blur behind panels" hint="For semitransparent panels"
+            <label class="look-setting">
+                <span class="grow option-text">"Round corners"</span>
+                <input type="checkbox" prop:checked=move || theme.with(|t| t.style.round_corners)
+                    on:change=move |ev| {
+                        let on = event_target_checked(&ev);
+                        edit(&|s| s.round_corners = on);
+                    } />
+            </label>
+            <NumberSetting label="Transparent panel blur"
                 value=get(|s| s.blur) unit="px" min=BLUR.0 max=BLUR.1
                 on_change=move |n| edit(&|s| s.blur = n) />
             <NumberSetting label="The character's picture" hint="Behind the chat; 0 hides it"

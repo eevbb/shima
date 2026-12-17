@@ -3,7 +3,7 @@
 
 use leptos::prelude::*;
 use shima_protocol::layouts::{
-    self, AVATAR_SIZES, AvatarShape, BubbleWidth, CHAT_WIDTHS, DEFAULT_LAYOUT, Layout,
+    self, AVATAR_SIZES, AvatarShape, BubbleWidth, CHAT_WIDTHS, DEFAULT_LAYOUT, Layout, MESSAGE_GAPS,
 };
 use shima_protocol::settings::UserSettings;
 use shima_protocol::ws::Resource;
@@ -46,7 +46,7 @@ impl Look for Layout {
     fn css(&self) -> String {
         Layout::css(self)
     }
-    const CLASSES: &'static [&'static str] = &["bubbles", "wide-bubbles", "no-dividers", "user-right"];
+    const CLASSES: &'static [&'static str] = &["bubbles", "wide-bubbles", "user-right"];
     fn classes(&self) -> Vec<&'static str> {
         Layout::classes(self)
     }
@@ -59,8 +59,10 @@ impl Look for Layout {
         }
         let class = format!("layout-sketch {}", classes.join(" "));
         let round = format!("border-radius: {}%", self.avatar_corners);
+        // The space between, at about the sketch's scale.
+        let gap = format!("gap: {}px", 1 + self.message_gap / 4);
         view! {
-            <span class=class aria-hidden="true">
+            <span class=class style=gap aria-hidden="true">
                 {["char", "user"].map(|who| view! {
                     <span class=format!("sketch-msg {who}")>
                         <span class="sketch-avatar" style=round.clone() />
@@ -101,18 +103,16 @@ impl Look for Layout {
             </section>
             <section class="card stack">
                 <h2>"Messages"</h2>
-                <label class="look-setting">
-                    <span class="grow option-text">
-                        <span>"Bubbles"</span>
-                        <span class="muted small">"Each message in a bubble"</span>
-                    </span>
-                    <input type="checkbox" prop:checked=move || layout.with(|l| l.bubbles)
-                        on:change=move |ev| {
-                            let on = event_target_checked(&ev);
-                            edit(&|l| l.bubbles = on);
-                        } />
-                </label>
-                {move || if bubbles.get() {
+                <div class="look-setting">
+                    <span class="grow">"Style"</span>
+                    <div class="segmented" role="group" aria-label="Message style">
+                        {[(false, "Rows"), (true, "Bubbles")].map(|(on, text)| view! {
+                            <button type="button" class="small" aria-pressed=move || (bubbles.get() == on).to_string()
+                                on:click=move |_| edit(&|l| l.bubbles = on)>{text}</button>
+                        })}
+                    </div>
+                </div>
+                {move || bubbles.get().then(|| {
                     view! {
                         <div class="look-setting">
                             <span class="grow">"Bubbles' width"</span>
@@ -125,22 +125,10 @@ impl Look for Layout {
                             </div>
                         </div>
                     }
-                    .into_any()
-                } else {
-                    view! {
-                        <label class="look-setting">
-                            <span class="grow option-text">
-                                <span>"Lines between messages"</span>
-                            </span>
-                            <input type="checkbox" prop:checked=move || layout.with(|l| l.dividers)
-                                on:change=move |ev| {
-                                    let on = event_target_checked(&ev);
-                                    edit(&|l| l.dividers = on);
-                                } />
-                        </label>
-                    }
-                    .into_any()
-                }}
+                })}
+                <NumberSetting label="Space between messages" value=get(|l| l.message_gap) unit="px"
+                    min=MESSAGE_GAPS.0 max=MESSAGE_GAPS.1
+                    on_change=move |n| edit(&|l| l.message_gap = n) />
                 <label class="look-setting">
                     <span class="grow option-text">
                         <span>"Your messages on the right"</span>

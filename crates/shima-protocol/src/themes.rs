@@ -130,8 +130,8 @@ pub struct Style {
     pub chat_font: String,
     /// The size of message text, in px.
     pub text_size: u32,
-    /// How round corners are, in px.
-    pub corners: u32,
+    /// Whether corners are round.
+    pub round_corners: bool,
     /// How much what's behind panels is blurred, in px (seen where a
     /// panel's color is see-through).
     pub blur: u32,
@@ -146,7 +146,7 @@ impl Default for Style {
             font: String::new(),
             chat_font: String::new(),
             text_size: 16,
-            corners: 8,
+            round_corners: true,
             blur: 0,
             character_picture: 0,
         }
@@ -155,7 +155,6 @@ impl Default for Style {
 
 /// The limits of [`Style`]'s numbers.
 pub const TEXT_SIZES: (u32, u32) = (11, 28);
-pub const CORNERS: (u32, u32) = (0, 20);
 pub const BLUR: (u32, u32) = (0, 40);
 
 /// Whether `s` can be a font name or list (as CSS's `font-family`): no
@@ -169,7 +168,6 @@ impl Style {
     #[must_use]
     pub fn clamped(mut self) -> Self {
         self.text_size = self.text_size.clamp(TEXT_SIZES.0, TEXT_SIZES.1);
-        self.corners = self.corners.clamp(CORNERS.0, CORNERS.1);
         self.blur = self.blur.clamp(BLUR.0, BLUR.1);
         self.character_picture = self.character_picture.min(100);
         self
@@ -188,8 +186,8 @@ impl Style {
             "--font: {font}; --chat-font: {chat_font}; --chat-size: {}px; --radius: {}px; --radius-lg: {}px; \
              --blur: {}px; --character-picture: {};",
             self.text_size,
-            self.corners,
-            self.corners * 3 / 2,
+            if self.round_corners { 8 } else { 0 },
+            if self.round_corners { 12 } else { 0 },
             self.blur,
             f64::from(self.character_picture) / 100.0,
         )
@@ -266,7 +264,13 @@ macro_rules! optional {
 /// Every color, in the order they're edited.
 pub const COLORS: [Color; 20] = [
     required!("Background", "", "--bg", background),
-    optional!("Chat background", "Behind the chat", "--chat-bg", chat_background, Unset::Like("--bg")),
+    optional!(
+        "Chat background",
+        "The chat's column, over the character's picture",
+        "--chat-bg",
+        chat_background,
+        Unset::Own("None", "--bg")
+    ),
     required!("Panels", "Cards, the sidebar, the chat's header and message box", "--panel", panel),
     optional!("Raised", "Fields, hovered rows, pop-ups", "--panel-2", panel_raised, Unset::Like("--panel")),
     required!("Borders", "Lines around and between elements", "--border", border),
@@ -396,7 +400,7 @@ mod tests {
         assert_eq!(p.invalid(), None);
         p.accent = "blue".into();
         assert_eq!(p.invalid(), Some("Accent"));
-        assert!(p.css().starts_with("--bg: #fafafa80; --chat-bg: var(--bg); --panel: #1f2026;"));
+        assert!(p.css().starts_with("--bg: #fafafa80; --panel: #1f2026;"));
     }
 
     #[test]

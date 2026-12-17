@@ -84,9 +84,12 @@ struct Ctx {
     /// after the change before (it slides in faster). Only that swipe
     /// slides in: one passed on the way there doesn't.
     swipe_motion: StoredValue<Option<(Uuid, usize, bool, bool)>>,
-    /// The swipe last asked for, by message, until the server has it: the
-    /// next step goes on from there.
-    swipe_asked: StoredValue<Option<(Uuid, usize)>>,
+    /// The swipe last asked for, by message, shown at once and until the
+    /// server has caught up (so its answers to the asks before don't show
+    /// those for a moment). The next step goes on from there.
+    swipe_asked: RwSignal<Option<(Uuid, usize)>>,
+    /// How many asks for a swipe the server hasn't answered yet.
+    swipe_pending: StoredValue<u32>,
     /// When a swipe was last asked for (ms).
     swipe_at: StoredValue<f64>,
     /// The reasoning opened, by message and swipe: a reply's stays open
@@ -153,7 +156,7 @@ impl Ctx {
             let m = c.as_ref()?.messages.last()?;
             Some((m.id, m.active, m.swipes.len(), m.author.is_character()))
         })?;
-        let active = match self.swipe_asked.get_value() {
+        let active = match self.swipe_asked.get_untracked() {
             Some((asked, swipe)) if asked == id && swipe < count => swipe,
             _ => active,
         };
@@ -167,18 +170,46 @@ impl Ctx {
         let quick = now - self.swipe_at.get_value() < 400.0;
         self.swipe_at.set_value(now);
         self.swipe_motion.set_value(Some((id, swipe, forward, quick)));
-        self.swipe_asked.set_value(Some((id, swipe)));
-        let (error, asked) = (self.error, self.swipe_asked);
+        self.swipe_asked.set(Some((id, swipe)));
+        self.swipe_pending.update_value(|n| *n += 1);
+        let error = self.error;
         error.set(None);
         self.socket.command(self.view.id, ChatCommand::SelectSwipe { message_id: id, swipe }, move |r| {
-            // Done (or not): the message says which it shows.
-            if asked.get_value() == Some((id, swipe)) {
-                asked.set_value(None);
-            }
+            self.swipe_pending.update_value(|n| *n = n.saturating_sub(1));
             if let Err(e) = r {
+                // The message shows what the server has.
+                self.swipe_asked.set(None);
                 error.set(Some(e));
+            } else {
+                self.settle_swipe();
             }
         });
+    }
+
+    /// Once the server has answered every ask and shows the swipe last
+    /// asked for, the message is shown as it has it again.
+    fn settle_swipe(self) {
+        let Some((id, swipe)) = self.swipe_asked.get_untracked() else { return };
+        let there = self.view.chat.with_untracked(|c| {
+            c.as_ref().and_then(|c| c.messages.iter().find(|m| m.id == id)).is_none_or(|m| m.active == swipe)
+        });
+        if there && self.swipe_pending.get_value() == 0 {
+            self.swipe_asked.set(None);
+        }
+    }
+
+    /// The chat's messages, the one a swipe was just asked for showing it.
+    fn shown_messages(self) -> Vec<Message> {
+        let asked = self.swipe_asked.get();
+        self.view.chat.with(|c| {
+            let mut messages = c.as_ref().map(|c| c.messages.clone()).unwrap_or_default();
+            if let Some((id, swipe)) = asked
+                && let Some(m) = messages.iter_mut().find(|m| m.id == id && swipe < m.swipes.len())
+            {
+                m.active = swipe;
+            }
+            messages
+        })
     }
 
     /// Show the last message's next (`forward`) or previous swipe; with
@@ -362,11 +393,17 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         now: generation_clock(view),
         regexes,
         swipe_motion: StoredValue::new(None),
-        swipe_asked: StoredValue::new(None),
+        swipe_asked: RwSignal::new(None),
+        swipe_pending: StoredValue::new(0),
         swipe_at: StoredValue::new(0.0),
         reasoning_open: StoredValue::new(HashSet::new()),
     };
     swipe_keys(&ctx);
+    // The server's answer may come before or after the change it made.
+    Effect::new(move |_| {
+        view.chat.track();
+        ctx.settle_swipe();
+    });
     let chat_lorebooks = Signal::derive(move || {
         view.chat.with(|c| c.as_ref().map(|c| c.header.lorebooks.clone()).unwrap_or_default())
     });
@@ -460,7 +497,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     };
 
     // Messages, re-rendered individually when their revision changes.
-    let rows = move || view.chat.with(|c| c.as_ref().map(|c| c.messages.clone()).unwrap_or_default());
+    let rows = move || ctx.shown_messages();
     let last_id =
         Memo::new(move |_| view.chat.with(|c| c.as_ref().and_then(|c| c.messages.last().map(|m| m.id))));
     // Mounted once per new reply; its text updates in place.
@@ -575,7 +612,8 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 {notes}
                 <For
                     each=rows
-                    key=|m| (m.id, m.rev)
+                    // Its shown swipe isn't in its rev (the text is as it was).
+                    key=|m| (m.id, m.rev, m.active)
                     children=move |message| {
                         let id = message.id;
                         let is_last = Signal::derive(move || last_id.get() == Some(id));
@@ -1097,6 +1135,8 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             let from = if forward { "slide-from-right" } else { "slide-from-left" };
             if quick { format!("{from} quick") } else { from.to_owned() }
         });
+    // It slides in once: shown again (after an edit), it's just there.
+    let arrived = StoredValue::new(arrived);
     // The shown text is worked out before `view!`: what's read inside its
     // blocks isn't tracked by this closure.
     let body = move || match mode.get() {
@@ -1139,7 +1179,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         Shown::Saved => {
             let text = ctx.shown(&swipe.text, is_character, move || depth.get());
             view! {
-                <div class=format!("msg-content {}", arrived.clone().unwrap_or_default())>
+                <div class=format!("msg-content {}", arrived.try_update_value(Option::take).flatten().unwrap_or_default())>
                     <Reasoning ctx key=(id, active) text=swipe.reasoning.clone() took=took />
                     {markdown(&text)}
                 </div>

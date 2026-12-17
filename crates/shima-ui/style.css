@@ -25,7 +25,6 @@
   --on-accent: #111111;
   /* Colors a theme may leave unset: these follow others. (Bold, underline
      and the message backgrounds have no default: see their rules.) */
-  --chat-bg: var(--bg);
   --italic: var(--muted);
   --user-text: var(--text);
   --character-text: var(--text);
@@ -39,6 +38,7 @@
   --character-picture: 0;
   /* A layout's (layouts.rs); the avatars' are with avatars below. */
   --chat-width: 900px;
+  --message-gap: 8px;
 
   --sp-1: 4px;
   --sp-2: 8px;
@@ -593,11 +593,15 @@ button.icon:disabled { opacity: 0.3; }
 /* A chat, and beside it the side panel (panel.rs). */
 .page > .chat-split { height: 100%; display: flex; max-width: none; }
 .chat-area { flex: 1 1 0; min-width: 0; height: 100%; display: flex; position: relative; }
-.chat { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; max-width: var(--chat-width); margin: 0 auto; position: relative; }
-/* The character's picture behind the chat, if the theme shows it, over the
-   chat's background: across the room beside the side panel, so centered on
-   the chat; whole on a wide screen, filling a narrow one. */
-.chat-split { position: relative; isolation: isolate; background: var(--chat-bg); }
+.chat {
+  flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; max-width: var(--chat-width); margin: 0 auto; position: relative;
+  background: var(--chat-bg, none);
+}
+/* The character's picture behind the chat, if the theme shows it: across
+   the room beside the side panel, so centered on the chat; whole on a wide
+   screen, filling a narrow one. The chat's column, with its own background
+   (if any), is over it. */
+.chat-split { position: relative; isolation: isolate; }
 .chat-backdrop {
   position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background: center / contain no-repeat; opacity: var(--character-picture);
@@ -649,13 +653,19 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--sp-2) var(--sp-3) var(--sp-4);
   overscroll-behavior: contain; overflow-anchor: none; position: relative;
 }
-.creator-notes { margin: var(--sp-2) 0; }
+.creator-notes {
+  margin-bottom: var(--message-gap); padding: var(--sp-2) var(--sp-3);
+  background: var(--panel); border-block: 1px solid var(--border);
+}
+/* In bubbles, a bubble too. */
+.bubbles .creator-notes { border: 1px solid var(--border); border-radius: var(--radius-lg); }
 .creator-notes summary { font-size: 0.85rem; padding: var(--sp-1) 0; }
-.creator-notes .text { margin-top: var(--sp-1); padding: var(--sp-2) var(--sp-3); border-left: 3px solid var(--border); font-size: 0.92rem; }
+.creator-notes .text { margin-top: var(--sp-1); font-size: 0.92rem; }
 /* Avatars in the chat: the messages' and the one beside the message box. */
 .msg .avatar, .composer-avatar .avatar { --avatar: var(--chat-avatar); }
 .msg { display: flex; gap: 10px; padding: 10px var(--sp-1); }
-:root:not(.no-dividers, .bubbles) .msg + .msg { border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
+/* The space between messages (a layout's). */
+.msg + .msg { margin-top: var(--message-gap); }
 .msg .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
 .msg-content { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
 /* The picture, and under it the message's place, size and writing time. */
@@ -680,9 +690,8 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 .msg.user .text { color: var(--user-text); }
 .msg.char { background: var(--character-bg, none); }
 .msg.user { background: var(--user-bg, none); }
-.msg:is(.char, .user) { border-radius: var(--radius); }
 /* Bubbles (a layout's): the message, not its row, has the background. */
-.bubbles .msg { background: none; padding: 6px var(--sp-1); }
+.bubbles .msg { background: none; padding: 0 var(--sp-1); }
 /* The same color as a row would have (none unset: then just its outline).
    Wide ones fill the row. */
 .bubbles .msg .body {
@@ -691,6 +700,16 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 }
 .bubbles .msg.user .body { background: var(--user-bg, none); }
 .bubbles .msg.editing .body, .wide-bubbles .msg .body { flex: 1; }
+/* The avatar in a bubble of its own: exactly as wide as the avatar, its
+   top corners the avatar's, reaching down over the message's stats. Its
+   line is inside it, so nothing sticks out past the avatar. */
+.bubbles .msg-side {
+  --round: calc(var(--chat-avatar) * var(--avatar-round));
+  align-self: flex-start; padding-bottom: var(--sp-2);
+  background: var(--character-bg, none); box-shadow: inset 0 0 0 1px var(--border);
+  border-radius: var(--round) var(--round) var(--radius-lg) var(--radius-lg);
+}
+.bubbles .msg.user .msg-side { background: var(--user-bg, none); }
 /* Your messages on the right (a layout's), their picture after them. */
 .user-right .msg.user { flex-direction: row-reverse; }
 .user-right .msg.user header { flex-direction: row-reverse; }
@@ -698,7 +717,8 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
 .msg .actions { margin-left: auto; display: flex; gap: 2px; opacity: 0.35; transition: opacity 0.15s; }
 .msg:hover .actions, .msg:focus-within .actions, .msg .actions.editing { opacity: 1; }
 .msg .actions.editing { flex-wrap: wrap; justify-content: flex-end; align-items: center; }
-.msg.editing { background: color-mix(in srgb, var(--accent) 5%, transparent); border-radius: var(--radius); }
+.msg.editing { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.bubbles .msg.editing { border-radius: var(--radius-lg); }
 .msg header .choose { min-width: 0; }
 .reasoning { padding: var(--sp-1) 10px; border-left: 3px solid var(--border); font-size: 0.9rem; }
 .reasoning summary { color: var(--muted); }
@@ -918,11 +938,12 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
 .sketch-msg { display: flex; gap: 3px; align-items: flex-start; }
 .sketch-avatar { width: 9px; height: 9px; flex-shrink: 0; background: var(--muted); }
 .layout-sketch.portrait .sketch-avatar { width: 6px; }
-/* Rows: a line of text each, and a line between them. */
-.sketch-text { flex: 1; height: 3px; margin-top: 2px; border-radius: 2px; background: var(--muted); opacity: 0.6; }
-.layout-sketch:not(.bubbles, .no-dividers) .sketch-msg + .sketch-msg { border-top: 1px solid var(--border); padding-top: 3px; }
-.layout-sketch.bubbles .sketch-text { flex: 0 1 65%; height: 9px; margin-top: 0; border-radius: 4px; opacity: 1; background: var(--panel-2); border: 1px solid var(--border); }
-.layout-sketch.bubbles.wide-bubbles .sketch-text { flex: 1; }
+/* Rows: each message a band across. Bubbles: a bubble beside the avatar,
+   as wide as its text (one long, one short) or all as wide. */
+.layout-sketch:not(.bubbles) .sketch-msg { margin: 0 -4px; padding: 1px 4px; background: var(--panel-2); }
+.layout-sketch:not(.bubbles) .sketch-text { display: none; }
+.layout-sketch.bubbles .sketch-text { flex: 1; height: 9px; border-radius: 4px; background: var(--panel-2); border: 1px solid var(--border); }
+.layout-sketch.bubbles:not(.wide-bubbles) .sketch-msg.user .sketch-text { flex: 0 1 60%; }
 .layout-sketch.user-right .sketch-msg.user { flex-direction: row-reverse; }
 .theme-swatches {
   display: inline-flex; gap: 3px; padding: 5px; flex-shrink: 0;
@@ -933,14 +954,19 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
 .theme-color { display: flex; align-items: center; gap: var(--sp-3); }
 /* Unset: its picker shows what it is instead, struck through (in black
    and white, to be seen on any color). */
-.theme-color.unset .color-swatch { position: relative; }
-.theme-color.unset .color-swatch::after {
-  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
-  background: repeating-linear-gradient(135deg, rgb(0 0 0 / 0.45) 0 1.5px, rgb(255 255 255 / 0.45) 1.5px 3px, transparent 3px 8px);
+/* Unset, a swatch is empty: with a dot of the color it follows, or struck
+   out when it's no color. On the field color, so either shows the same
+   whatever the colors are. */
+.color-swatch:is(.follows, .unset) {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; background: var(--panel-2);
+}
+.color-dot { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--border); }
+.color-swatch.unset::after {
+  content: ""; position: absolute; width: 60%; height: 1.5px; border-radius: 1px; background: var(--muted); transform: rotate(-45deg);
 }
 
 /* The color picker (color_picker.rs). */
-.color-picker { position: relative; flex-shrink: 0; }
+.color-picker { position: relative; flex-shrink: 0; display: flex; }
 /* Its color inside its border, not under it, so the round corners stay
    clean. */
 .color-swatch {

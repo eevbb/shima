@@ -150,8 +150,9 @@ pub struct Message {
     /// Index of the swipe being shown (and sent to the model).
     pub active: usize,
     pub created_at: u64,
-    /// `seq` of the last event that changed this message. Edits carry the
-    /// rev they were based on, so stale edits can be rejected.
+    /// `seq` of the last event that changed this message's swipes (which
+    /// one is shown aside: that changes no text). Edits carry the rev they
+    /// were based on, so stale edits can be rejected.
     #[serde(default)]
     pub rev: u64,
 }
@@ -417,8 +418,8 @@ impl Chat {
                 if swipe >= m.swipes.len() {
                     return Err(ApplyError::NoSuchSwipe);
                 }
+                // Not a new rev: the swipes' text is as it was.
                 m.active = swipe;
-                m.rev = seq;
             }
             ChatOp::SwipeDeleted { message_id, swipe } => {
                 let m = self.message_mut(message_id)?;
@@ -869,9 +870,11 @@ mod tests {
         assert_eq!(c.messages[0].text(), "a2");
         assert_eq!(c.messages[0].rev, 3);
         assert_eq!(c.messages[1].rev, 2);
+        c.apply(ev(4, ChatOp::SwipeSelected { message_id: m, swipe: 0 })).unwrap();
+        assert_eq!((c.messages[0].active, c.messages[0].rev), (0, 3));
 
-        let err = c.apply(ev(5, ChatOp::Renamed { title: "x".into() })).unwrap_err();
-        assert_eq!(err, ApplyError::OutOfOrder { expected: 4, got: 5 });
+        let err = c.apply(ev(6, ChatOp::Renamed { title: "x".into() })).unwrap_err();
+        assert_eq!(err, ApplyError::OutOfOrder { expected: 5, got: 6 });
     }
 
     #[test]

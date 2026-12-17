@@ -224,12 +224,17 @@ impl Channel {
         if self.mode == Mode::Hsv && self.index == 0 {
             return "linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)".into();
         }
-        // See-through colors over a checkerboard.
-        format!(
-            "linear-gradient(to right, {}, {}), {CHECKERS}",
-            self.set(c, 0.0).to_hex(),
-            self.set(c, 1.0).to_hex()
-        )
+        // Alpha's goes from see-through, over a checkerboard; the others'
+        // show the color without its opacity.
+        if self.index == ALPHA {
+            return format!(
+                "linear-gradient(to right, {}, {}), {CHECKERS}",
+                self.set(c, 0.0).to_hex(),
+                self.set(c, 1.0).to_hex()
+            );
+        }
+        let c = c.opaque();
+        format!("linear-gradient(to right, {}, {})", self.set(c, 0.0).to_hex(), self.set(c, 1.0).to_hex())
     }
 }
 
@@ -280,11 +285,26 @@ fn step(ev: &web_sys::KeyboardEvent) -> f64 {
     if ev.shift_key() { 0.1 } else { 0.01 }
 }
 
+/// What a picker's swatch shows.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Swatch {
+    /// Its color.
+    #[default]
+    Set,
+    /// It's unset, and is this other color: a dot of it.
+    Follows(String),
+    /// It's unset, and no color: struck out.
+    Unset,
+}
+
 #[component]
 pub fn ColorPicker(
-    /// `#rrggbb`.
+    /// `#rrggbb` or `#rrggbbaa`: the color, or where an unset one starts.
     #[prop(into)]
     value: Signal<String>,
+    /// What its swatch shows, if not its color.
+    #[prop(optional, into)]
+    swatch: Signal<Swatch>,
     on_change: impl Fn(String) + Copy + Send + Sync + 'static,
     /// What the color is for.
     label: &'static str,
@@ -414,9 +434,16 @@ pub fn ColorPicker(
                 close();
             }>
             <button type="button" class="color-swatch" node_ref=button aria-label=label aria-haspopup="dialog"
+                class:follows=move || matches!(swatch.get(), Swatch::Follows(_))
+                class:unset=move || swatch.get() == Swatch::Unset
                 aria-expanded=move || open.get().to_string()
-                style:background=move || over_checkers(&value.get())
-                on:click=move |_| open.update(|o| *o = !*o)></button>
+                style:background=move || (swatch.get() == Swatch::Set).then(|| over_checkers(&value.get()))
+                on:click=move |_| open.update(|o| *o = !*o)>
+                {move || match swatch.get() {
+                    Swatch::Follows(c) => Some(view! { <span class="color-dot" style:background=over_checkers(&c) /> }),
+                    _ => None,
+                }}
+            </button>
             {move || open.get().then(|| view! {
                 <div class="color-pop" role="dialog" aria-label=label node_ref=pop>
                     <div class="color-square" tabindex="0" role="slider" aria-label="Saturation and brightness"

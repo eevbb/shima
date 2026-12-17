@@ -16,11 +16,11 @@ pub struct Layout {
     /// How round the avatars' corners are: a percent of their width (50
     /// makes a square a circle).
     pub avatar_corners: u32,
-    /// Each message in a bubble.
+    /// Each message in a bubble (else in a row).
     pub bubbles: bool,
     pub bubble_width: BubbleWidth,
-    /// A line between messages (without bubbles).
-    pub dividers: bool,
+    /// The space between messages, in px.
+    pub message_gap: u32,
     /// Your messages on the right, their avatar after them.
     pub user_right: bool,
     /// How wide the chat is at most, in px; `None` = as wide as there's room.
@@ -59,7 +59,7 @@ impl Default for Layout {
             avatar_corners: 16,
             bubbles: false,
             bubble_width: BubbleWidth::Text,
-            dividers: true,
+            message_gap: 8,
             user_right: false,
             chat_width: Some(900),
             updated_at: 0,
@@ -69,6 +69,7 @@ impl Default for Layout {
 
 pub const AVATAR_SIZES: (u32, u32) = (24, 200);
 pub const CHAT_WIDTHS: (u32, u32) = (480, 2400);
+pub const MESSAGE_GAPS: (u32, u32) = (0, 40);
 
 /// The id of the built-in layout used when none is chosen.
 pub const DEFAULT_LAYOUT: Uuid = Uuid::nil();
@@ -98,6 +99,7 @@ impl Layout {
     pub fn clamped(mut self) -> Self {
         self.avatar_size = self.avatar_size.clamp(AVATAR_SIZES.0, AVATAR_SIZES.1);
         self.avatar_corners = self.avatar_corners.min(50);
+        self.message_gap = self.message_gap.min(MESSAGE_GAPS.1);
         self.chat_width = self.chat_width.map(|w| w.clamp(CHAT_WIDTHS.0, CHAT_WIDTHS.1));
         self
     }
@@ -116,9 +118,11 @@ impl Layout {
         };
         let width = self.chat_width.map_or_else(|| "none".to_owned(), |w| format!("{w}px"));
         format!(
-            "--chat-avatar: {}px; --avatar-ratio: {ratio}; --avatar-round: {}; --chat-width: {width};",
+            "--chat-avatar: {}px; --avatar-ratio: {ratio}; --avatar-round: {}; --chat-width: {width}; \
+             --message-gap: {}px;",
             self.avatar_size,
             f64::from(self.avatar_corners) / 100.0,
+            self.message_gap,
         )
     }
 
@@ -130,9 +134,6 @@ impl Layout {
         }
         if self.bubble_width == BubbleWidth::Full {
             out.push("wide-bubbles");
-        }
-        if !self.dividers {
-            out.push("no-dividers");
         }
         if self.user_right {
             out.push("user-right");
@@ -150,12 +151,14 @@ mod tests {
         let rows = &built_in()[0];
         assert_eq!(
             rows.css(),
-            "--chat-avatar: 80px; --avatar-ratio: 2 / 3; --avatar-round: 0.16; --chat-width: 900px;"
+            "--chat-avatar: 80px; --avatar-ratio: 2 / 3; --avatar-round: 0.16; --chat-width: 900px; \
+             --message-gap: 8px;"
         );
         assert!(rows.classes().is_empty());
         assert_eq!(built_in()[1].classes(), ["bubbles", "user-right"]);
-        let plain = Layout { dividers: false, bubble_width: BubbleWidth::Full, ..Layout::default() };
-        assert_eq!(plain.classes(), ["wide-bubbles", "no-dividers"]);
+        let plain = Layout { bubble_width: BubbleWidth::Full, message_gap: 99, ..Layout::default() };
+        assert_eq!(plain.classes(), ["wide-bubbles"]);
+        assert_eq!(plain.clamped().message_gap, MESSAGE_GAPS.1);
         let wide = Layout { chat_width: None, avatar_size: 1, ..Layout::default() }.clamped();
         assert!(wide.css().contains("--chat-width: none;"));
         assert_eq!(wide.avatar_size, AVATAR_SIZES.0);

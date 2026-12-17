@@ -214,21 +214,24 @@ async fn two_watchers_see_the_same_live_chat() {
         messages[messages.len() - 2..].iter().map(|m| m["content"].as_str().unwrap()).collect();
     assert_eq!(last_two, ["Hi Mo.", "Hey"]);
 
-    // An edit based on an old revision is refused.
+    // An edit based on an old revision is refused; showing another swipe
+    // changes no text, so it doesn't make one old.
     let edit =
         |rev| ChatCommand::Edit { message_id: greeting.id, swipe: 0, text: "x".into(), expected_rev: rev };
     state
         .chats
         .send(&state, chat.id, command(2, ChatCommand::SelectSwipe { message_id: greeting.id, swipe: 1 }))
         .ok();
-    state.chats.send(&state, chat.id, command(3, edit(greeting.rev))).ok();
-    let error = a
-        .until(|m| match m {
-            ServerMsg::CommandResult { request_id: 3, error } => Some(error),
+    let result = |id| {
+        move |m: ServerMsg| match m {
+            ServerMsg::CommandResult { request_id, error } if request_id == id => Some(error),
             _ => None,
-        })
-        .await;
-    assert!(error.unwrap().contains("changed elsewhere"));
+        }
+    };
+    state.chats.send(&state, chat.id, command(3, edit(greeting.rev))).ok();
+    assert_eq!(a.until(result(3)).await, None);
+    state.chats.send(&state, chat.id, command(4, edit(greeting.rev))).ok();
+    assert!(a.until(result(4)).await.unwrap().contains("changed elsewhere"));
 
     // A client that saw up to seq 2 gets exactly the events after it.
     let mut c = Client::new();
@@ -237,7 +240,7 @@ async fn two_watchers_see_the_same_live_chat() {
     let ServerMsg::Subscribed { sync: ChatSync::Events { events }, .. } = c.next().await else {
         panic!("expected events")
     };
-    assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [3, 4]);
+    assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [3, 4, 5]);
 
     // Someone else can't open it.
     let stranger = UserInfo { id: Uuid::new_v4(), username: "x".into(), is_admin: false };
@@ -250,7 +253,7 @@ async fn two_watchers_see_the_same_live_chat() {
     let reloaded = ChatHub::load(dir.join("chats")).unwrap();
     assert_eq!(reloaded.summary(chat.id).unwrap().message_count, 3);
     let (on_disk, _) = super::log::read(&reloaded.log_path(chat.id)).unwrap();
-    assert_eq!(on_disk.seq, 4);
+    assert_eq!(on_disk.seq, 5);
     assert_eq!(on_disk.messages[0].active, 1);
 
     // Deleting tells watchers.

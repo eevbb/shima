@@ -3006,8 +3006,12 @@ def check_themes(s, ids):
         f.check(w, wait_var(page, "--muted", root_var(page, "--text")), "an optional color left empty follows another")
         f.check(w, hex_of("Muted text").get_attribute("placeholder") == "Same as text" and muted.evaluate("e => e.classList.contains('unset')"),
                 "and its box says which")
+        f.check(w, muted.locator(".color-swatch.follows .color-dot").count() == 1, "its swatch shows a dot of what it follows")
+        bold_swatch = page.locator(".color-swatch[aria-label=Bold]")
+        f.check(w, bold_swatch.evaluate("e => e.classList.contains('unset')"), "one that's no color is struck out")
         f.check(w, muted.bounding_box()["height"] == height, "its row stays the same height")
-        f.check(w, hex_of("Behind your messages").get_attribute("placeholder") == "None", "message backgrounds are none unset")
+        f.check(w, hex_of("Behind your messages").get_attribute("placeholder") == "None"
+                and hex_of("Chat background").get_attribute("placeholder") == "None", "message and chat backgrounds are none unset")
         hex_of("Chat background").fill("#102030")
         hex_of("Chat background").press("Enter")
         f.check(w, wait_var(page, "--chat-bg", "#102030"), "the chat has a background color of its own")
@@ -3018,7 +3022,8 @@ def check_themes(s, ids):
         f.check(w, wait_var(page, "--bold", ""), "and lose it again")
 
         # The rest of the look: fonts and sizes, and the background.
-        page.locator("select[aria-label=Font]").select_option(label="Serif")
+        f.check(w, page.locator("select[aria-label='Main font'] option").first.inner_text() == "System font", "the system's font is called that")
+        page.locator("select[aria-label='Main font']").select_option(label="Serif")
         f.check(w, page.wait_for_function("getComputedStyle(document.body).fontFamily.startsWith('Georgia')", timeout=3000) is not None,
                 "a font can be picked")
         page.locator("select[aria-label='Message font']").select_option(label="Other…")
@@ -3031,8 +3036,12 @@ def check_themes(s, ids):
         num_of("Message text size").fill("20")
         num_of("Message text size").press("Enter")
         f.check(w, wait_var(page, "--chat-size", "20px"), "the message text size can be set")
-        num_of("Blur behind panels").fill("12")
-        num_of("Blur behind panels").press("Enter")
+        num_of("Transparent panel blur").fill("12")
+        num_of("Transparent panel blur").press("Enter")
+        page.locator("label.look-setting", has_text="Round corners").locator("input[type=checkbox]").uncheck()
+        f.check(w, wait_var(page, "--radius", "0px"), "corners can be square")
+        page.locator("label.look-setting", has_text="Round corners").locator("input[type=checkbox]").check()
+        f.check(w, wait_var(page, "--radius", "8px"), "or round")
         f.check(w, page.wait_for_function("document.documentElement.classList.contains('blurred')", timeout=3000) is not None,
                 "with blur, panels blur what's behind them")
         num_of("The character's picture").fill("40")
@@ -3061,8 +3070,9 @@ def check_themes(s, ids):
         centers = page.evaluate("""() => [document.querySelector('.chat-backdrop'), document.querySelector('.chat')]
             .map(e => { const r = e.getBoundingClientRect(); return Math.round(r.left + r.width / 2); })""")
         f.check(w, abs(centers[0] - centers[1]) <= 1, f"centered on the chat, with the side panel open too ({centers})")
-        f.check(w, page.locator(".chat-split").evaluate("e => getComputedStyle(e).backgroundColor") == "rgb(16, 32, 48)",
-                "over the chat's background")
+        f.check(w, page.locator(".chat").evaluate("e => getComputedStyle(e).backgroundColor") == "rgb(16, 32, 48)"
+                and page.locator(".chat-split").evaluate("e => getComputedStyle(e).backgroundColor") == "rgba(0, 0, 0, 0)",
+                "the chat's column has its background, over the picture")
         s.shot("chat-backdrop", whole=False)
         s.goto("/themes")
         row("Mine").locator("button[title=Copy]").click()
@@ -3116,6 +3126,13 @@ def check_layouts(s, ids):
         body = user.locator(".body")
         f.check(w, user.evaluate("e => getComputedStyle(e).flexDirection") == "row-reverse", "your messages are on the right")
         f.check(w, body.evaluate("e => getComputedStyle(e).borderTopStyle") == "solid", "in bubbles")
+        side = page.locator("article.msg.char .msg-side").last
+        boxes = side.evaluate("""e => [e, e.querySelector('.avatar')].map(x => { const r = x.getBoundingClientRect();
+            return [r.left, r.right, r.top, r.bottom].map(Math.round); })""")
+        (s_l, s_r, s_t, s_b), (a_l, a_r, a_t, a_b) = boxes
+        f.check(w, (s_l, s_r, s_t) == (a_l, a_r, a_t) and s_b > a_b and side.locator(".msg-stats").count() == 1
+                and side.evaluate("e => getComputedStyle(e).boxShadow") != "none",
+                f"the avatar is in a bubble no wider than it, reaching down over the stats ({boxes})")
         avatar = page.locator("article.msg .avatar").first.bounding_box()
         f.check(w, round(avatar["width"]) == 48 and round(avatar["height"]) == 48, f"with square avatars ({avatar})")
         s.shot("chat-bubbles", whole=False)
@@ -3128,12 +3145,12 @@ def check_layouts(s, ids):
         page.locator(".segmented[aria-label=\"Bubbles' width\"] button", has_text="Full").click()
         f.check(w, page.wait_for_function("document.documentElement.classList.contains('wide-bubbles')", timeout=3000) is not None,
                 "bubbles can be as wide as there's room")
-        page.locator("label.look-setting", has_text="Bubbles").locator("input[type=checkbox]").uncheck()
+        page.locator(".segmented[aria-label='Message style'] button", has_text="Rows").click()
         f.check(w, page.wait_for_function("!document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,
                 "a layout is shown while it's edited")
-        page.locator("label.look-setting", has_text="Lines between messages").locator("input[type=checkbox]").uncheck()
-        f.check(w, page.wait_for_function("document.documentElement.classList.contains('no-dividers')", timeout=3000) is not None,
-                "without bubbles, the lines between messages can be left out")
+        page.locator(".look-number input[aria-label='Space between messages as a number']").fill("20")
+        page.locator(".look-number input[aria-label='Space between messages as a number']").press("Enter")
+        f.check(w, wait_var(page, "--message-gap", "20px"), "the space between messages can be set")
         page.locator("label.look-setting", has_text="Full-width chat").locator("input[type=checkbox]").check()
         f.check(w, wait_var(page, "--chat-width", "none"), "the chat can be as wide as there's room")
         page.locator(".segmented button", has_text="Portrait").click()
@@ -3144,7 +3161,7 @@ def check_layouts(s, ids):
         mine = page.url.rsplit("/", 1)[1]
         saved = api.get(f"/api/layouts/{mine}").json()
         f.check(w, not saved["bubbles"] and saved["chat_width"] is None and saved["avatar_size"] == 64
-                and not saved["dividers"] and saved["bubble_width"] == "full", f"it's saved as it's edited ({saved})")
+                and saved["message_gap"] == 20 and saved["bubble_width"] == "full", f"it's saved as it's edited ({saved})")
         s.shot("layout-editor")
         page.locator(".page-head a[title=Back]").click()
         f.check(w, page.wait_for_function("document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,
@@ -3284,6 +3301,24 @@ def check_swipe_keys(s, ids):
     f.check(w, appears(page.locator("article.msg").last.locator(".msg-content.quick")), "the second sliding in quicker")
     page.keyboard.press("ArrowRight")
     f.check(w, wait_count(page, "2/3"), "and Right comes back")
+    # Quick Left, Right, Left: each shown in turn, and the server's answers
+    # to the ones before don't step it back.
+    page.evaluate("window.__counts = []")
+    for key in ["ArrowLeft", "ArrowRight", "ArrowLeft"]:
+        page.keyboard.press(key)
+    page.wait_for_timeout(500)
+    counts = page.evaluate("window.__counts")
+    f.check(w, swipe_count(page) == "1/3" and counts == ["1/3", "2/3", "1/3"],
+            f"quick Left, Right, Left show each in turn and end on the right one ({counts})")
+    page.keyboard.press("ArrowRight")
+    f.check(w, wait_count(page, "2/3"), "Right again")
+    # Edited and left, it doesn't slide in again.
+    last = page.locator("article.msg").last
+    last.locator("button[title=Edit]").click()
+    last.locator("button", has_text="Cancel").click()
+    page.wait_for_timeout(100)
+    f.check(w, page.locator("article.msg").last.locator(".msg-content[class*=slide]").count() == 0,
+            "a message edited and left doesn't slide in again")
     page.locator("article.msg").last.locator(".swipe-count").click()
     page.locator(".modal").wait_for()
     page.keyboard.press("ArrowLeft")
