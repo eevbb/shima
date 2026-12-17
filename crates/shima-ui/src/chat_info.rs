@@ -25,18 +25,15 @@ pub fn MessageStats(
     /// Seconds.
     #[prop(into)]
     took: Signal<Option<f64>>,
-    /// In a line, in the message's header (for when avatars are hidden).
-    #[prop(optional)]
-    inline: bool,
 ) -> impl IntoView {
     view! {
-        <div class="msg-stats" class:inline=inline>
-            {move || place.get().map(|i| view! { <span class="stat-number" title="Its place in the chat">{format!("#{i}")}</span> })}
+        <div class="msg-stats">
+            {move || place.get().map(|i| view! { <span title="Its place in the chat">{format!("#{i}")}</span> })}
             {move || tokens.get().map(|(n, exact)| {
                 let short = format!("{}{}t", if exact { "" } else { "≈" }, format_count(n));
-                view! { <span class="stat-tokens" title=tokens_label(n, exact)>{short}</span> }
+                view! { <span title=tokens_label(n, exact)>{short}</span> }
             })}
-            {move || took.get().map(|s| view! { <span class="stat-timer" title="How long it took to write">{format!("{s:.1}s")}</span> })}
+            {move || took.get().map(|s| view! { <span title="How long it took to write">{format!("{s:.1}s")}</span> })}
         </div>
     }
 }
@@ -79,10 +76,10 @@ pub fn live_tokens(text: Signal<Option<String>>) -> Signal<Option<(usize, bool)>
     out.into()
 }
 
-/// After a reply's time: what wrote it, and why it ended.
-pub fn reply_icons(info: &GenInfo) -> impl IntoView + use<> {
+/// After a reply's time: what wrote it, and why it ended (each if shown).
+pub fn reply_icons(info: &GenInfo, provider: bool, stop: bool) -> impl IntoView + use<> {
     let written = format!("{} · {}", info.connection, info.model);
-    let ended = info.stop_reason().map(|reason| {
+    let ended = info.stop_reason().filter(|_| stop).map(|reason| {
         let (icon, text) = match reason {
             StopReason::Finished => (Ic::Check, "Finished"),
             StopReason::StopSequence => (Ic::Scissors, "Ended at a stop sequence"),
@@ -95,10 +92,13 @@ pub fn reply_icons(info: &GenInfo) -> impl IntoView + use<> {
             Some(raw) if reason != StopReason::Stopped => format!("{text} ({raw})"),
             _ => text.to_owned(),
         };
-        view! { <span class="reply-icon reply-stop" role="img" title=title.clone() aria-label=title><Icon icon /></span> }
+        view! { <span class="reply-icon" role="img" title=title.clone() aria-label=title><Icon icon /></span> }
     });
+    let kind = info.provider;
     view! {
-        <span class="reply-icon reply-provider" role="img" title=written.clone() aria-label=written><ProviderLogo kind=info.provider /></span>
+        {provider.then(|| view! {
+            <span class="reply-icon" role="img" title=written.clone() aria-label=written><ProviderLogo kind /></span>
+        })}
         {ended}
     }
 }

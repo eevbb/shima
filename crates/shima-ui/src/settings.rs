@@ -17,6 +17,7 @@ use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::chats::Avatar;
 use crate::dialog::{Yes, confirm};
 use crate::lorebooks::LorebookPicker;
+use crate::message_settings::MessageSettingsCards;
 use crate::panel::links;
 use crate::recent::recent;
 use crate::regexes::RegexPicker;
@@ -254,6 +255,8 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                 on_change={move |uses: Vec<RegexUse>| f.edit(&|s| s.regexes.clone_from(&uses))}
             />
         </section>
+
+        <MessageSettingsCards form />
     }
 }
 

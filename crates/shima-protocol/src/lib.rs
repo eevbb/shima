@@ -7,6 +7,7 @@
 
 pub mod chat;
 pub mod layouts;
+pub mod messages;
 pub mod presets;
 pub mod regexes;
 pub mod themes;
@@ -501,6 +502,8 @@ pub mod settings {
         pub theme_id: Option<Uuid>,
         /// The layout the app is shown in (shima's own if unset).
         pub layout_id: Option<Uuid>,
+        /// What messages show, and their actions.
+        pub messages: crate::messages::MessageSettings,
     }
 
     impl UserSettings {
@@ -524,6 +527,7 @@ pub mod settings {
         regexes: Vec<crate::regexes::RegexUse>,
         theme_id: Option<Uuid>,
         layout_id: Option<Uuid>,
+        messages: crate::messages::MessageSettings,
         /// Before personas: one name and description.
         display_name: String,
         persona: String,
@@ -552,6 +556,7 @@ pub mod settings {
                 regexes: s.regexes,
                 theme_id: s.theme_id,
                 layout_id: s.layout_id,
+                messages: s.messages.normalized(),
             }
         }
     }

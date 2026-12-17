@@ -98,12 +98,6 @@ impl<T: Look> Looks<T> {
         self.list.with(|l| l.as_ref().and_then(|l| l.iter().find(|t| t.id() == chosen).cloned()))
     }
 
-    /// What the app is shown in: the one being edited, else the one in use,
-    /// else the stylesheet's own.
-    pub fn shown(self) -> T {
-        self.preview.get().or_else(|| self.in_use()).unwrap_or_else(|| T::plain(""))
-    }
-
     fn in_use_id(self) -> Option<Uuid> {
         self.in_use().map(|t| t.id())
     }

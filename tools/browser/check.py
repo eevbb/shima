@@ -3181,31 +3181,15 @@ def check_layouts(s, ids):
         has_class = lambda c, on=True: page.wait_for_function(
             f"document.documentElement.classList.contains('{c}') === {'true' if on else 'false'}", timeout=3000) is not None
         setting = lambda label: page.locator("label.look-setting", has=page.locator(".option-text > span:first-child", has_text=label)).locator("input[type=checkbox]")
-        setting("Tokens").uncheck()
-        setting("Swipe count").check()
-        f.check(w, has_class("hide-tokens") and has_class("hide-swipe-count", False), "message details can be hidden or shown")
-        setting("In the chat").uncheck()
+        setting("Show chat avatars").uncheck()
         f.check(w, has_class("hide-avatar") and page.locator(".look-number input[aria-label='Size as a number']").count() == 0,
                 "avatars can be hidden in the chat, and their size goes with them")
-        # An action dragged above the line becomes a button.
-        actions = page.locator(".action-order")
-        names = lambda: [t.strip() for t in actions.locator(".action-row").all_inner_texts()]
-        f.check(w, names()[0] == "Edit" and names()[1].startswith("Below"), f"Edit is a button to begin with ({names()})")
-        grip = actions.locator(".action-row", has_text="Branch from here").locator(".handle")
-        grip.scroll_into_view_if_needed()
-        top = actions.locator(".action-row").first.bounding_box()
-        drag(page, grip, top["y"] + 4)
-        page.mouse.up()
-        f.check(w, page.wait_for_function(
-            "document.querySelector('.action-order .action-row').textContent.includes('Branch')", timeout=3000) is not None,
-            f"actions can be reordered across the line ({names()})")
         wait_saved(page)
         mine = page.url.rsplit("/", 1)[1]
         saved = api.get(f"/api/layouts/{mine}").json()
         f.check(w, not saved["bubbles"] and saved["chat_width"] is None and saved["avatar_size"] == 64
                 and saved["message_gap"] == 20 and saved["bubble_width"] == "full" and not saved["borders"]
-                and saved["buttons"] == ["branch", "edit"] and "branch" not in saved["menu"]
-                and set(saved["hidden"]) == {"tokens", "avatar"}, f"it's saved as it's edited ({saved})")
+                and not saved["chat_avatars"], f"it's saved as it's edited ({saved})")
         s.shot("layout-editor")
         page.locator(".page-head a[title=Back]").click()
         f.check(w, page.wait_for_function("document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,
@@ -3216,12 +3200,11 @@ def check_layouts(s, ids):
         f.check(w, has_class("hide-avatar"), "the changed one is used")
         s.goto(f"/chat/{ids['chat']}")
         msg = page.locator("article.msg").last
-        f.check(w, appears(msg.locator(".actions button[aria-label='Branch from here']"))
-                and msg.locator(".actions button[aria-label=Edit]").count() == 1, "its buttons are on messages")
-        f.check(w, not msg.locator(".msg-side").is_visible() and msg.locator(".msg-stats.inline").is_visible()
-                and msg.locator(".msg-stats.inline .stat-tokens").count() in (0, 1)
-                and not page.locator(".composer-avatar").is_visible(),
-                "without avatars, the stats are in the header")
+        page.wait_for_selector("article.msg .msg-stats")
+        side = msg.locator(".msg-side")
+        f.check(w, side.is_visible() and not side.locator(".avatar").is_visible() and side.locator(".msg-stats").is_visible()
+                and side.bounding_box()["width"] < 48 and not page.locator(".composer-avatar").is_visible(),
+                f"without avatars, the stats keep their column, narrow ({side.bounding_box()})")
         msg.locator("header").evaluate("e => e.scrollIntoView({block: 'center'})")
         s.shot("chat-no-avatars", whole=False)
         s.goto("/layouts")
@@ -3235,6 +3218,61 @@ def check_layouts(s, ids):
         for l in api.get("/api/layouts").json():
             if l["name"] not in ("Rows", "Bubbles"):
                 api.delete(f"/api/layouts/{l['id']}")
+
+
+def check_message_settings(s, ids):
+    print(f"- {s.name} message settings")
+    page, f, w = s.page, s.failures, s.where("message settings")
+    api = s.context.request
+    try:
+        s.goto("/settings")
+        setting = lambda label: page.locator("label.look-setting", has=page.locator(".option-text > span:first-child", has_text=label)).locator("input[type=checkbox]")
+        setting("Tokens").uncheck()
+        setting("Swipe count").check()
+        # An action dragged above the line becomes a button.
+        actions = page.locator(".action-order")
+        names = lambda: [t.strip() for t in actions.locator(".action-row").all_inner_texts()]
+        f.check(w, names()[0] == "Edit" and names()[1].startswith("Below"), f"Edit is a button to begin with ({names()})")
+        grip = actions.locator(".action-row", has_text="Branch from here").locator(".handle")
+        grip.scroll_into_view_if_needed()
+        top = actions.locator(".action-row").first.bounding_box()
+        drag(page, grip, top["y"] + 4)
+        page.mouse.up()
+        f.check(w, page.wait_for_function(
+            "document.querySelector('.action-order .action-row').textContent.includes('Branch')", timeout=3000) is not None,
+            f"actions can be reordered across the line ({names()})")
+        wait_saved(page)
+        m = api.get("/api/settings").json()["messages"]
+        f.check(w, m["buttons"] == ["branch", "edit"] and "branch" not in m["menu"] and m["hidden"] == ["tokens"],
+                f"they're saved in the settings ({m})")
+        s.shot("message-settings")
+
+        s.goto(f"/chat/{ids['chat']}")
+        page.wait_for_selector("article.msg .msg-stats")
+        msg = page.locator("article.msg").last
+        f.check(w, appears(msg.locator(".actions button[aria-label='Branch from here']"))
+                and msg.locator(".actions button[aria-label=Edit]").count() == 1, "the buttons are on messages")
+        f.check(w, page.locator(".msg-stats span[title$=tokens]").count() == 0
+                and msg.locator(".msg-stats span", has_text="#").count() == 1, "hidden details aren't shown")
+        # Swipe counts where the arrows aren't: at the bottom, as the arrows are.
+        counted = page.locator("article.msg:not(:last-child) .swipes .swipe-count")
+        f.check(w, counted.count() == page.locator("article.msg:not(:last-child) .swipes").count(),
+                f"earlier messages show only their swipe count ({counted.count()})")
+        # With nothing under the avatars, bubbles have no column bubble.
+        settings = api.get("/api/settings").json()
+        settings["messages"]["hidden"] = ["number", "tokens", "timer"]
+        settings["layout_id"] = "00000000-0000-0000-0000-000000000001"
+        api.put("/api/settings", data=settings)
+        f.check(w, page.wait_for_function("""() => {
+            const side = [...document.querySelectorAll('article.msg .msg-side')].pop();
+            return document.documentElement.classList.contains('bubbles') && !side.querySelector('.msg-stats > *')
+                && getComputedStyle(side).paddingBottom === '0px' && getComputedStyle(side).boxShadow === 'none'; }""",
+            timeout=5000) is not None, "with nothing under the avatars, bubbles show just the avatar")
+        s.no_errors("message settings")
+    finally:
+        settings = api.get("/api/settings").json()
+        settings.pop("messages", None)
+        api.put("/api/settings", data={**settings, "layout_id": None})
 
 
 def check_reasoning(s, ids):
@@ -3450,7 +3488,7 @@ CHECKS = [
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info,
-    check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_layouts, check_reasoning,
+    check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_layouts, check_message_settings, check_reasoning,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

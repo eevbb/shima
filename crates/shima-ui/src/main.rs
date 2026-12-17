@@ -21,6 +21,7 @@ mod looks;
 mod lorebooks;
 mod mark;
 mod markdown;
+mod message_settings;
 mod nav;
 mod panel;
 mod presets;

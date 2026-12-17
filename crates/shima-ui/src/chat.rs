@@ -14,7 +14,7 @@ use shima_protocol::chat::{
     Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply, more_reasoning,
     more_reasoning_ms,
 };
-use shima_protocol::layouts::{Layout, MessageAction};
+use shima_protocol::messages::{Detail, MessageAction, MessageSettings};
 use shima_protocol::presets::{AssembledPrompt, MessageTokens};
 use shima_protocol::regexes::UsedRegex;
 use shima_protocol::settings::{Persona, UserSettings};
@@ -30,10 +30,9 @@ use crate::chat_info::{ContextRing, MessageStats, live_tokens, reply_icons};
 use crate::chats::{Avatar, character_avatar};
 use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
-use crate::layout::action_look;
-use crate::looks::Looks;
 use crate::lorebooks::{Locked, LockedBook, LoreSwitch, LorebookPicker};
 use crate::markdown::to_html;
+use crate::message_settings::action_look;
 use crate::panel::{Here, SidePanel, close_chat_href, links};
 use crate::recent::recent;
 use crate::regexes::{sample_env, summary as regex_summary};
@@ -1249,11 +1248,11 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         }
     };
     // Which are buttons and which are in the menu (the layout's).
-    let looks = expect_context::<Looks<Layout>>();
-    let arranged = Memo::new(move |_| {
-        let l = looks.shown();
-        (l.buttons, l.menu)
-    });
+    // What messages show, and which actions are buttons (the settings').
+    let shown =
+        Memo::new(move |_| ctx.settings.with(|s| s.as_ref().map(|s| s.messages.clone()).unwrap_or_default()));
+    let shows = move |d: Detail| shown.with(|m| m.shows(d));
+    let arranged = Memo::new(move |_| shown.with(|m: &MessageSettings| (m.buttons.clone(), m.menu.clone())));
     let buttons = move || {
         is_last.track();
         arranged
@@ -1281,7 +1280,21 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let generating = move || ctx.view.generation.with(Option::is_some);
     // Swipes: only on the last message, which is the one replies swipe.
     let swipes = move || {
-        (is_last.get() && !editing.get() && (is_character || count > 1)).then(|| {
+        let arrows = is_last.get() && !editing.get() && (is_character || count > 1);
+        // Elsewhere, just their count, if it's shown.
+        if !arrows {
+            return (count > 1 && !editing.get() && shows(Detail::SwipeCount)).then(|| {
+                view! {
+                    <div class="swipes">
+                        <button class="swipe-count" title="All swipes" on:click=move |_| ctx.swipe_list.set(Some(id))>
+                            {format!("{}/{}", active + 1, count)}
+                        </button>
+                    </div>
+                }
+                .into_any()
+            });
+        }
+        Some({
             view! {
                 <div class="swipes">
                     <button class="icon" title="Previous swipe (Left)" disabled=move || active == 0 || generating()
@@ -1317,6 +1330,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                     })}
                 </div>
             }
+            .into_any()
         })
     };
     let created = swipe.created_at;
@@ -1327,16 +1341,30 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     });
     let live_count = live_tokens(live_text);
     let stored = ctx.tokens_of(id);
-    let tokens =
-        Signal::derive(move || if live_text.with(Option::is_some) { live_count.get() } else { stored.get() });
+    let tokens = Signal::derive(move || {
+        if !shows(Detail::Tokens) {
+            None
+        } else if live_text.with(Option::is_some) {
+            live_count.get()
+        } else {
+            stored.get()
+        }
+    });
     let gen_info = swipe.gen_info.clone();
     // Seconds it took, or (while a swipe or continue is written into it) so far.
     let took = Signal::derive(move || match live() {
+        _ if !shows(Detail::Timer) => None,
         Some(g) => Some(((ctx.now.get() - crate::util::ms_to_js(g.started_at)) / 1000.0).max(0.0)),
         None => gen_info.as_ref().map(|g| crate::util::ms_to_js(g.elapsed_ms) / 1000.0),
     });
     let gen_info = swipe.gen_info.clone();
-    let place = Signal::derive(move || ctx.view.chat.with(|c| c.as_ref().and_then(|c| c.index_of(id))));
+    let place = Signal::derive(move || {
+        if shows(Detail::Number) {
+            ctx.view.chat.with(|c| c.as_ref().and_then(|c| c.index_of(id)))
+        } else {
+            None
+        }
+    });
     let time_title = match &swipe.gen_info {
         Some(g) => format!("{} · {} · {}", when(created), g.connection, g.model),
         None => when(created),
@@ -1412,17 +1440,10 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             } else {
                 view! {
                     <span class="name">{name.clone()}</span>
-                    <span class="muted small nowrap msg-time" title=time_title.clone()>{move || ago(created)}</span>
-                    {gen_info.as_ref().map(reply_icons)}
-                    // The swipe count, where the swipe arrows aren't.
-                    {move || (count > 1 && !is_last.get()).then(|| view! {
-                        <button class="swipe-count msg-swipe-count" title="All swipes"
-                            on:click=move |_| ctx.swipe_list.set(Some(id))>
-                            {format!("{}/{}", active + 1, count)}
-                        </button>
+                    {shows(Detail::Time).then(|| view! {
+                        <span class="muted small nowrap" title=time_title.clone()>{move || ago(created)}</span>
                     })}
-                    // Without avatars, the stats under them are here.
-                    <MessageStats inline=true place tokens took />
+                    {gen_info.as_ref().map(|g| reply_icons(g, shows(Detail::Provider), shows(Detail::StopReason)))}
                     <span class="actions">
                         {buttons}
                         {move || has_menu().then(|| view! { <Menu items=menu title="More for this message" /> })}
