@@ -20,6 +20,7 @@ pub fn routes<T: Item>() -> Router<AppState> {
         .route("/", get(list::<T>).post(create::<T>))
         .route("/{id}", get(get_one::<T>).put(update::<T>).delete(remove::<T>))
         .route("/{id}/copy", post(copy::<T>))
+        .route("/built-in/{id}", post(restore::<T>))
 }
 
 impl From<LibraryError> for ApiErr {
@@ -85,6 +86,17 @@ async fn copy<T: Item>(
     Json(body): Json<CopyBody>,
 ) -> ApiResult<Json<T>> {
     let item = T::library(&state).copy(id, body.name).await?;
+    state.notify(T::RESOURCE);
+    Ok(Json(item))
+}
+
+/// `POST /built-in/{id}`: the built-in one `id` again (`Library::restore`).
+async fn restore<T: Item>(
+    AuthUser(_): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<T>> {
+    let item = T::library(&state).restore(id).await?;
     state.notify(T::RESOURCE);
     Ok(Json(item))
 }

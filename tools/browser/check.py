@@ -2912,7 +2912,11 @@ def check_themes(s, ids):
         item("Dark").click()
         f.check(w, appears(row("Dark")), "a deleted one can be imported again")
         dark = [t for t in api.get("/api/themes").json() if t["name"] == "Dark"]
-        f.check(w, len(dark) == 1 and dark[0]["id"] != built_in["Dark"], "as a new theme")
+        f.check(w, len(dark) == 1 and dark[0]["id"] == built_in["Dark"] and dark[0]["updated_at"] == 0,
+                f"as it came, with its id: later versions of shima update it ({dark})")
+        light = [t for t in api.get("/api/themes").json() if t["name"] == "Light"]
+        f.check(w, len(light) == 2 and sum(t["id"] == built_in["Light"] for t in light) == 1,
+                "a changed one, beside it as a copy")
         for t in api.get("/api/themes").json():
             if t["name"] == "Light" and t["id"] != built_in["Light"]:
                 api.delete(f"/api/themes/{t['id']}")

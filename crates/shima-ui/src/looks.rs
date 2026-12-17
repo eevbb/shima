@@ -201,18 +201,18 @@ pub fn looks_page<T: Look>() -> impl IntoView {
             None => spawn_local(async move { opened(api::create_in(&T::plain(&name)).await) }),
         }
     };
-    // Each built-in one, to import again as a new one; not while one just
-    // like it is here.
+    // Each built-in one, to import again; not while one just like it is
+    // here.
     let import_items = move || {
         let list = looks.list();
         T::built_in()
             .into_iter()
             .map(|original| {
                 let here = list.iter().any(|t| t.name() == original.name() && t.looks_like(&original));
+                let id = original.id();
                 MenuItem::new(format!("Import {}", original.name()), Ic::Download, move || {
-                    let original = original.clone();
                     spawn_local(async move {
-                        if let Err(e) = api::create_in(&original).await {
+                        if let Err(e) = api::restore_in::<T>(id).await {
                             error.set(Some(e));
                         }
                     });

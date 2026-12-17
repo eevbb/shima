@@ -1,9 +1,18 @@
 //! Named things kept one file each, `<dir>/<id>.json`, that come with some
 //! built in: themes (`data/themes`) and layouts (`data/layouts`).
+//!
+//! Built-in ones:
+//! - Each is added once, when the version of shima that has it first runs.
+//!   After that it's like any other: changed, or deleted (it stays so).
+//! - They're written with `updated_at` 0, and every save stamps it: 0 means
+//!   it's as shima made it. One like that is updated when a later version
+//!   of shima changes it; one changed or deleted is left so.
+//! - Imported again ([`Library::restore`]), one gets its own id back if it
+//!   was deleted, and with it later updates; else it comes as a copy.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -28,6 +37,9 @@ pub trait Item: Clone + PartialEq + Serialize + DeserializeOwned + Send + Sync +
     fn set_id(&mut self, id: Uuid);
     fn name(&self) -> &str;
     fn set_name(&mut self, name: String);
+    /// When it was last saved; 0 if it never was (a built-in one, as it
+    /// came).
+    fn updated(&self) -> u64;
     fn set_updated(&mut self, at: u64);
     fn built_in() -> Vec<Self>;
     /// It made valid and tidy, or why it can't be.
@@ -69,9 +81,14 @@ impl<T: Item> Library<T> {
                 Err(e) => tracing::warn!("skipping {} {}: {e:#}", T::WHAT, path.display()),
             }
         }
-        // Each built-in one is added once; after that it's like any other
-        // (deleted, it stays so; it can be imported again as a new one). The
-        // file lists those added, one id a line; empty, it's from before it
+        Self::add_built_in(&dir, &mut items)?;
+        Ok(Self { dir, items: RwLock::new(items) })
+    }
+
+    /// Adds the built-in ones new to this install, and updates those as
+    /// they came that shima has changed since (see the module's notes).
+    fn add_built_in(dir: &Path, items: &mut HashMap<Uuid, Arc<T>>) -> anyhow::Result<()> {
+        // The ids of those added, one a line; empty, it's from before it
         // listed them, when there were two, with the ids 0 and 1.
         let added_path = dir.join(".built-in-added");
         let mut added: Vec<Uuid> = match std::fs::read_to_string(&added_path) {
@@ -79,21 +96,35 @@ impl<T: Item> Library<T> {
             Ok(text) => text.lines().filter_map(|l| Uuid::parse_str(l.trim()).ok()).collect(),
             Err(_) => Vec::new(),
         };
-        let new: Vec<T> = T::built_in().into_iter().filter(|b| !added.contains(&b.id())).collect();
-        if !new.is_empty() {
-            for item in new {
-                added.push(item.id());
-                if let Entry::Vacant(slot) = items.entry(item.id()) {
-                    let path = dir.join(format!("{}.json", item.id()));
-                    std::fs::write(&path, serde_json::to_vec_pretty(&item)?)
-                        .with_context(|| format!("writing {}", path.display()))?;
-                    slot.insert(Arc::new(item));
+        let write = |item: &T| -> anyhow::Result<()> {
+            let path = dir.join(format!("{}.json", item.id()));
+            std::fs::write(&path, serde_json::to_vec_pretty(item)?)
+                .with_context(|| format!("writing {}", path.display()))
+        };
+        let mut listed = false;
+        for built_in in T::built_in() {
+            let id = built_in.id();
+            if !added.contains(&id) {
+                added.push(id);
+                listed = true;
+                if let Entry::Vacant(slot) = items.entry(id) {
+                    write(&built_in)?;
+                    slot.insert(Arc::new(built_in));
                 }
+            } else if let Some(item) = items.get_mut(&id)
+                && item.updated() == 0
+                && **item != built_in
+            {
+                tracing::info!("updating the built-in {} {}", T::WHAT, built_in.name());
+                write(&built_in)?;
+                *item = Arc::new(built_in);
             }
+        }
+        if listed {
             let list = added.iter().map(Uuid::to_string).collect::<Vec<_>>().join("\n");
             std::fs::write(&added_path, list).with_context(|| format!("writing {}", added_path.display()))?;
         }
-        Ok(Self { dir, items: RwLock::new(items) })
+        Ok(())
     }
 
     pub async fn list(&self) -> Vec<T> {
@@ -149,6 +180,18 @@ impl<T: Item> Library<T> {
         self.save(item).await
     }
 
+    /// The built-in one `id` again: as it came, with its id, if that's
+    /// free (so later versions of shima update it); else as a copy.
+    pub async fn restore(&self, id: Uuid) -> Result<T, LibraryError> {
+        let mut item =
+            T::built_in().into_iter().find(|b| b.id() == id).ok_or(LibraryError::NotFound(T::WHAT))?;
+        if self.get(id).await.is_some() {
+            item.set_id(Uuid::new_v4());
+            item.set_updated(now_ms());
+        }
+        self.save(item).await
+    }
+
     pub async fn delete(&self, id: Uuid) -> Result<(), LibraryError> {
         let mut items = self.items.write().await;
         if !items.contains_key(&id) {
@@ -176,6 +219,9 @@ impl Item for Theme {
     }
     fn set_name(&mut self, name: String) {
         self.name = name;
+    }
+    fn updated(&self) -> u64 {
+        self.updated_at
     }
     fn set_updated(&mut self, at: u64) {
         self.updated_at = at;
@@ -223,6 +269,9 @@ impl Item for Layout {
     }
     fn set_name(&mut self, name: String) {
         self.name = name;
+    }
+    fn updated(&self) -> u64 {
+        self.updated_at
     }
     fn set_updated(&mut self, at: u64) {
         self.updated_at = at;
@@ -301,6 +350,42 @@ mod tests {
         assert_eq!(reloaded.list().await, vec![made.clone()]);
         reloaded.delete(made.id).await.unwrap();
         assert!(Library::<Theme>::load(dir.clone()).unwrap().list().await.is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn built_in_ones_are_updated_unless_changed_and_can_be_had_again() {
+        let dir = std::env::temp_dir().join(format!("shima-test-{}", Uuid::new_v4()));
+        let built_in = themes::built_in();
+        let (a, b, c) = (&built_in[2], &built_in[3], &built_in[4]);
+        Library::<Theme>::load(dir.clone()).unwrap();
+        // As an earlier version of shima made them: `a` as it came, `b`
+        // changed since; `c` deleted.
+        let older = |t: &Theme, updated_at| {
+            let mut old = t.clone();
+            old.colors.text = "#123456".into();
+            old.updated_at = updated_at;
+            std::fs::write(dir.join(format!("{}.json", t.id)), serde_json::to_vec(&old).unwrap()).unwrap();
+        };
+        older(a, 0);
+        older(b, 1234);
+        std::fs::remove_file(dir.join(format!("{}.json", c.id))).unwrap();
+
+        let store = Library::<Theme>::load(dir.clone()).unwrap();
+        assert_eq!(*store.get(a.id).await.unwrap(), *a, "as it came: updated");
+        assert_eq!(store.get(b.id).await.unwrap().colors.text, "#123456", "changed: kept");
+        assert!(store.get(c.id).await.is_none(), "deleted: stays so");
+
+        // Had again: deleted, as it came, with its id (and so later updates).
+        assert_eq!(store.restore(c.id).await.unwrap(), *c);
+        // Changed, as a copy beside it.
+        let copy = store.restore(b.id).await.unwrap();
+        assert_ne!(copy.id, b.id);
+        assert_eq!((&copy.name, &copy.colors), (&b.name, &b.colors));
+        assert_eq!(store.get(b.id).await.unwrap().colors.text, "#123456");
+        assert!(matches!(store.restore(Uuid::new_v4()).await, Err(LibraryError::NotFound(_))));
+        let reloaded = Library::<Theme>::load(dir.clone()).unwrap();
+        assert_eq!(*reloaded.get(c.id).await.unwrap(), *c);
         std::fs::remove_dir_all(dir).ok();
     }
 }

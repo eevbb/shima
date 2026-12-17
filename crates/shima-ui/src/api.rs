@@ -478,6 +478,11 @@ pub async fn copy_in<T: Library>(id: Uuid, name: &str) -> Result<T, String> {
     post_json(&format!("{}/{id}/copy", T::API), &serde_json::json!({ "name": name })).await
 }
 
+/// The built-in one `id` again: with its id if that's free, else as a copy.
+pub async fn restore_in<T: Library>(id: Uuid) -> Result<T, String> {
+    post_json(&format!("{}/built-in/{id}", T::API), &serde_json::json!({})).await
+}
+
 pub async fn delete_in<T: Library>(id: Uuid) -> Result<(), String> {
     delete(&format!("{}/{id}", T::API)).await
 }
