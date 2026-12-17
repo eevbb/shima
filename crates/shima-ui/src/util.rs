@@ -198,6 +198,18 @@ pub fn initial(name: &str) -> String {
     name.chars().next().map_or_else(|| "?".into(), |c| c.to_uppercase().collect())
 }
 
+/// What this browser keeps under `key` (its local storage), if anything.
+pub fn stored(key: &str) -> Option<String> {
+    window().local_storage().ok().flatten()?.get_item(key).ok().flatten()
+}
+
+/// Keeps `value` under `key` in this browser (its local storage).
+pub fn store(key: &str, value: &str) {
+    if let Ok(Some(s)) = window().local_storage() {
+        let _ = s.set_item(key, value);
+    }
+}
+
 /// Copy text to the clipboard. Over plain HTTP (a phone on the LAN) the
 /// Clipboard API isn't available, so fall back to a hidden textarea.
 pub fn copy_text(text: &str) -> bool {

@@ -146,8 +146,14 @@ pub fn links() -> Links {
 }
 
 impl Links {
-    /// Where `path` (a page's own path, e.g. `/presets/<id>`) is shown.
+    /// Where `path` (a page's own path, e.g. `/presets/<id>`) is shown. A
+    /// chat (`/chat/<id>`) opens as [`Links::chat`] does: what's open now
+    /// comes along beside it.
     pub fn to(self, path: &str) -> String {
+        if let Some(id) = path.strip_prefix("/chat/").filter(|id| !id.is_empty() && !id.contains(['/', '?']))
+        {
+            return self.chat(id);
+        }
         match self.base.zip(panel_path(path)) {
             Some((base, page)) => format!("{}{page}", base.get_value()),
             None => path.to_owned(),
@@ -164,16 +170,15 @@ impl Links {
 
     /// Goes to `path`, as a link to it would.
     pub fn go(self, path: &str) {
-        self.navigate.get_value()(&self.to(path), NavigateOptions::default());
+        let href = untrack(|| self.to(path));
+        self.navigate.get_value()(&href, NavigateOptions::default());
     }
 
     /// Goes to `path` in place of the current entry in the history (for
     /// what's kept in the address as it changes, like a search).
     pub fn replace(self, path: &str) {
-        self.navigate.get_value()(
-            &self.to(path),
-            NavigateOptions { replace: true, ..NavigateOptions::default() },
-        );
+        let href = untrack(|| self.to(path));
+        self.navigate.get_value()(&href, NavigateOptions { replace: true, ..NavigateOptions::default() });
     }
 
     /// Back to the page before, as the browser's Back would, when that's

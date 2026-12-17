@@ -16,7 +16,10 @@ use crate::logos::ProviderLogo;
 use crate::panel::links;
 use crate::socket::Socket;
 use crate::ui::{Actions, PageHeader};
-use crate::util::{ago, copy_text, when};
+use crate::util::{ago, copy_text, store, stored, when};
+
+/// How requests are shown, kept in this browser: "json", else messages.
+const REQUEST_VIEW_KEY: &str = "shima.log-request-view";
 
 /// "512 B", "3.4 KB", "1.2 MB".
 fn bytes(n: usize) -> String {
@@ -180,9 +183,7 @@ fn LogView(entry: LogEntry) -> impl IntoView {
     let title = format!("{} · {}", s.connection, s.model);
     let started = s.started_at;
     let chat = match s.what {
-        LogWhat::Reply { chat_id } => {
-            Some(view! { <a href=links.to(&format!("/chat/{chat_id}"))>"the chat"</a>" · " })
-        }
+        LogWhat::Reply { chat_id } => Some(view! { <a href=move || links.chat(chat_id)>"the chat"</a>" · " }),
         LogWhat::ConnectionTest => None,
     };
     view! {
@@ -216,7 +217,7 @@ fn LogView(entry: LogEntry) -> impl IntoView {
 fn Request(json: String) -> impl IntoView {
     let parsed: Option<Value> = serde_json::from_str(&json).ok();
     let parts = parsed.as_ref().and_then(messages);
-    let as_json = RwSignal::new(parts.is_none());
+    let as_json = RwSignal::new(parts.is_none() || stored(REQUEST_VIEW_KEY).as_deref() == Some("json"));
     let copy = StoredValue::new(json.clone());
     let highlighted = highlight(&json, "json");
     let settings = parsed.as_ref().map(settings).unwrap_or_default();
@@ -229,7 +230,10 @@ fn Request(json: String) -> impl IntoView {
                     <div class="segmented" role="group" aria-label="Request shown as">
                         {[(false, "Messages"), (true, "JSON")].map(|(on, text)| view! {
                             <button type="button" class="small" aria-pressed=move || (as_json.get() == on).to_string()
-                                on:click=move |_| as_json.set(on)>{text}</button>
+                                on:click=move |_| {
+                                    as_json.set(on);
+                                    store(REQUEST_VIEW_KEY, if on { "json" } else { "messages" });
+                                }>{text}</button>
                         })}
                     </div>
                 })}

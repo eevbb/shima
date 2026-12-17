@@ -3441,6 +3441,15 @@ def check_logs(s, ids):
     f.check(w, json_text.is_visible() and '"messages": [' in json_text.inner_text() and "sk-" not in json_text.inner_text(),
             "and as it was sent")
     s.shot("log-reply", whole=False)
+    log_id = mine()
+    s.goto(f"/logs/{log_id}")
+    f.check(w, appears(request.locator(".segmented button[aria-pressed=true]", has_text="JSON")), "JSON stays chosen")
+    request.locator(".segmented button", has_text="Messages").click()
+    # Its chat opens with the log beside it (on a phone, on its own).
+    page.locator(".log-where a", has_text="the chat").click()
+    want = f"/chat/{chat}/logs/{log_id}" if wide else f"/chat/{chat}"
+    f.check(w, page.wait_for_function(f"location.pathname === '{want}'", timeout=3000) is not None
+            and appears(page.locator("article.msg")), f"the chat opens, the log kept beside it ({want})")
 
     # A connection test: its response in one piece.
     mock = next(c for c in api.get("/api/connections").json() if c["name"] == "Mock")

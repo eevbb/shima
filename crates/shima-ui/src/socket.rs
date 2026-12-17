@@ -72,7 +72,11 @@ pub struct Socket {
     /// How far the server's clock is ahead of this browser's (ms).
     clock_offset: StoredValue<f64>,
     /// Bumped when a list changes on the server; resources track these.
-    versions: RwSignal<HashMap<Resource, u32>>,
+    /// One signal each: a change to one refetches only what reads it.
+    versions: StoredValue<HashMap<Resource, RwSignal<u32>>>,
+    /// The socket's own owner, which those signals are made in: not the
+    /// first component to read one, which may go before the others.
+    owner: StoredValue<Owner>,
     conn: StoredValue<Option<Conn>, LocalStorage>,
     stopped: StoredValue<bool>,
     failures: StoredValue<u32>,
@@ -97,7 +101,8 @@ impl Socket {
             state: RwSignal::new(ConnState::Connecting),
             rtt_ms: RwSignal::new(None),
             clock_offset: StoredValue::new(0.0),
-            versions: RwSignal::new(HashMap::new()),
+            versions: StoredValue::new(HashMap::new()),
+            owner: StoredValue::new(Owner::current().unwrap_or_default()),
             conn: StoredValue::new_local(None),
             stopped: StoredValue::new(false),
             failures: StoredValue::new(0),
@@ -165,7 +170,9 @@ impl Socket {
                     self.subscribe(view);
                 }
                 if reconnected {
-                    self.versions.update(|v| v.values_mut().for_each(|n| *n += 1));
+                    for n in self.versions.with_value(|v| v.values().copied().collect::<Vec<_>>()) {
+                        n.update(|n| *n += 1);
+                    }
                 }
             }
             ServerMsg::Pong { nonce, server_time } => {
@@ -226,7 +233,7 @@ impl Socket {
                 }
             }
             ServerMsg::Changed { resource } => {
-                self.versions.update(|v| *v.entry(resource).or_default() += 1);
+                self.version_of(resource).update(|n| *n += 1);
             }
             ServerMsg::ChatClosed { chat_id, reason } => {
                 if let Some(view) = self.view_of(chat_id) {
@@ -355,7 +362,18 @@ impl Socket {
     /// A number that changes whenever `resource` changes on the server.
     /// Reading it in a resource's fetcher refetches on changes.
     pub fn version(self, resource: Resource) -> u32 {
-        self.versions.with(|v| v.get(&resource).copied().unwrap_or(0))
+        self.version_of(resource).get()
+    }
+
+    fn version_of(self, resource: Resource) -> RwSignal<u32> {
+        if let Some(n) = self.versions.with_value(|v| v.get(&resource).copied()) {
+            return n;
+        }
+        let n = self.owner.with_value(|o| o.with(|| RwSignal::new(0)));
+        self.versions.update_value(|v| {
+            v.insert(resource, n);
+        });
+        n
     }
 
     fn on_disconnect(self) {
