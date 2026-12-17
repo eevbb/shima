@@ -708,6 +708,26 @@ impl Palette {
         0.299 * r + 0.587 * g + 0.114 * b > 140.0
     }
 
+    /// The scrollbars' color: opaque, the text's mixed into the background
+    /// as little as gives 3:1 contrast (as controls need) against the
+    /// background, the chat's and the panels' (as they show over it).
+    pub fn scrollbar(&self) -> String {
+        let bg = rgba(&self.background).map_or([0.0; 3], |(c, _)| c);
+        let over_bg = |hex: Option<String>| hex.as_deref().and_then(rgba).map(|(c, a)| mix(c, bg, a));
+        let surfaces: Vec<[f64; 3]> = std::iter::once(Some(bg))
+            .chain(["--chat-bg", "--panel", "--panel-2"].map(|v| over_bg(self.shown(v))))
+            .flatten()
+            .collect();
+        let text = rgba(&self.text).map_or([255.0; 3], |(c, a)| mix(c, bg, a));
+        let thumb = (8..=20)
+            .map(|step| mix(text, bg, f64::from(step) / 20.0))
+            .find(|c| surfaces.iter().all(|s| contrast(*c, *s) >= 3.0))
+            .unwrap_or(text);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0..=255
+        let [r, g, b] = thumb.map(|v| v.round() as u8);
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+
     /// The stylesheet's variables set to these colors.
     pub fn css(&self) -> String {
         let mut out: Vec<String> = COLORS
@@ -723,13 +743,60 @@ impl Palette {
             FILLS.iter().filter(|v| self.blurs(v)).map(|v| format!("--blur-{}: blur(var(--blur));", &v[2..])),
         );
         out.push(if self.is_light() { "color-scheme: light;".into() } else { "color-scheme: dark;".into() });
+        out.push(format!("--scrollbar: {};", self.scrollbar()));
         out.join(" ")
     }
+}
+
+/// A color's `[r, g, b]` (0–255) and alpha (0–1), from `#rrggbb` or
+/// `#rrggbbaa`.
+fn rgba(hex: &str) -> Option<([f64; 3], f64)> {
+    let hex = hex.strip_prefix('#')?;
+    let part = |i: usize| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).map(f64::from);
+    let alpha = if hex.len() == 8 { part(6)? / 255.0 } else { 1.0 };
+    Some(([part(0)?, part(2)?, part(4)?], alpha))
+}
+
+/// `a` over `b`, `a` weighing `share` (0–1).
+fn mix(a: [f64; 3], b: [f64; 3], share: f64) -> [f64; 3] {
+    [0, 1, 2].map(|i| a[i] * share + b[i] * (1.0 - share))
+}
+
+/// The contrast ratio of two colors (1–21), as WCAG has it.
+fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let luminance = |c: [f64; 3]| {
+        let [r, g, b] = c.map(|v| {
+            let v = v / 255.0;
+            if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrollbars_stand_out() {
+        for t in built_in() {
+            let p = &t.colors;
+            let thumb = rgba(&p.scrollbar()).unwrap().0;
+            let bg = rgba(&p.background).unwrap().0;
+            for v in ["--bg", "--chat-bg", "--panel", "--panel-2"] {
+                if let Some((c, a)) = p.shown(v).as_deref().and_then(rgba) {
+                    let ratio = contrast(thumb, mix(c, bg, a));
+                    assert!(ratio >= 3.0, "{}: {v} {ratio:.2}", t.name);
+                }
+            }
+        }
+        assert!((contrast([0.0; 3], [255.0; 3]) - 21.0).abs() < 0.01);
+        // The stylesheet's, before a theme is shown, is shima's own.
+        let own = format!("--scrollbar: {};", Palette::default().scrollbar());
+        assert!(include_str!("../../shima-ui/style.css").contains(&own), "style.css should have {own}");
+    }
 
     #[test]
     fn colors_and_lightness() {

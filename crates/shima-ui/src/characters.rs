@@ -14,7 +14,7 @@ use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
 use crate::api::{self, Versioned};
-use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
+use crate::autosave::{Autosave, AutosaveBar, Spec, downloader};
 use crate::chats::{Avatar, by_activity, character_avatar, chat_list, chats_href, start_chat};
 use crate::dialog::{Yes, confirm};
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker, LorebookRow};
@@ -24,7 +24,7 @@ use crate::recent::recent;
 use crate::regexes::RegexPicker;
 use crate::socket::Socket;
 use crate::tokens::token_counts;
-use crate::ui::{Actions, Choose, Field, Ic, Icon, Lead, ListInput, Modal, PageHeader, Pick};
+use crate::ui::{Actions, Choose, Field, Ic, Icon, Lead, ListInput, Menu, MenuItem, Modal, PageHeader, Pick};
 use crate::util::{ago, chosen_file, keep_scroll, plural, when};
 
 /// The characters page's address: the search, the character open and its
@@ -555,7 +555,19 @@ fn CharacterDetailView(
             }
         });
     };
-    let save_first = download_saved();
+    let download = downloader();
+    let exports = move || {
+        [
+            ("PNG card (V3 + V2)", "png"),
+            ("CHARX", "charx"),
+            ("JSON (V3)", "json_v3"),
+            ("JSON (V2)", "json_v2"),
+        ]
+        .map(|(label, format)| {
+            MenuItem::new(label, Ic::Download, move || download(api::export_url(id, format)))
+        })
+        .to_vec()
+    };
     let card_tab = move || {
         view! {
             <AutosaveBar auto />
@@ -590,15 +602,7 @@ fn CharacterDetailView(
             <section class="card stack">
                 <h2>"Card file"</h2>
                 <div class="row wrap">
-                    <details class="menu">
-                        <summary class="button secondary">"Export"</summary>
-                        <div class="menu-items left">
-                            <a href=api::export_url(id, "png") download on:click=save_first>"PNG card (V3 + V2)"</a>
-                            <a href=api::export_url(id, "charx") download on:click=save_first>"CHARX"</a>
-                            <a href=api::export_url(id, "json_v3") download on:click=save_first>"JSON (V3)"</a>
-                            <a href=api::export_url(id, "json_v2") download on:click=save_first>"JSON (V2)"</a>
-                        </div>
-                    </details>
+                    <Menu items=exports title="Export" label="Export" icon=Ic::Download class="secondary" />
                     <button class="danger" on:click=delete>"Delete character"</button>
                 </div>
             </section>

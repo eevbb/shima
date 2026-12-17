@@ -659,6 +659,33 @@ def check_preset_editor(s, ids):
         .filter(e => e.scrollHeight > e.clientHeight + 1).map(e => e.textContent)""")
     f.check(w, not clipped, f"block names aren't cut off at the bottom ({clipped})")
 
+    # Saving status, Revert and Checkpoint: on the left, also wrapped below
+    # the name.
+    bar, title = page.locator(".page-head .autosave").bounding_box(), page.locator(".page-head .page-title").bounding_box()
+    wrapped = bar["y"] >= title["y"] + title["height"] - 1
+    f.check(w, not wrapped or bar["x"] < title["x"], f"the saving status is on the left ({'wrapped' if wrapped else 'beside'}, {bar['x']:.0f})")
+
+    # A block folds open smoothly to its full height (its text box fits its
+    # text once shown): no jump at the end.
+    heights = page.locator("li.block.standard", has_text="Main prompt").first.evaluate("""async li => {
+        li.querySelector('.block-name').click();
+        const out = [];
+        for (let i = 0; i < 40; i++) {
+            await new Promise(r => requestAnimationFrame(r));
+            const fold = li.querySelector('.fold');
+            if (!fold) continue;
+            out.push([Math.round(fold.getBoundingClientRect().height), fold.style.height !== '']);
+            if (!fold.style.height && out.length > 2) break;
+        }
+        li.querySelector('.block-name').click();
+        return out;
+    }""")
+    moving = [h for h, m in heights if m]
+    end = heights[-1][0] if heights else 0
+    f.check(w, len(moving) > 3 and all(a <= b for a, b in zip(moving, moving[1:])) and end - moving[-1] <= 3,
+            f"a block folds open to its full height, no jump at the end ({moving[-3:]} -> {end})")
+    page.wait_for_timeout(300)
+
     # Rename a custom block, close it, reopen it: the new name stays.
     row = page.locator("li.block.custom", has_text="Style guide").first
     row.locator(".block-name").first.click()
@@ -2628,6 +2655,20 @@ def check_character_page(s, ids):
     example.fill("")
     f.check(w, page.get_by_text("New chats open with the first").count() == 0, "no greetings explanation")
     f.check(w, page.locator(".field-label", has_text="First message").count() == 0, "no separate first message field")
+    # Saving status, Revert and Checkpoint: on the left.
+    bar, card = page.locator(".autosave").bounding_box(), page.locator(".character-hub .card").first.bounding_box()
+    first_button = page.locator(".autosave button").first.bounding_box()
+    f.check(w, abs(bar["x"] - card["x"]) <= 2 and abs(first_button["x"] - bar["x"]) <= 2,
+            f"the saving status is on the left ({first_button['x']:.0f}, card at {card['x']:.0f})")
+    # The card exports from a menu, as other menus are.
+    page.locator("button[aria-label=Export]").click()
+    exports = page.locator(".action-menu [role=menuitem]")
+    f.check(w, exports.all_inner_texts() == ["PNG card (V3 + V2)", "CHARX", "JSON (V3)", "JSON (V2)"],
+            f"Export lists the formats ({exports.all_inner_texts()})")
+    with page.expect_download() as download:
+        exports.filter(has_text="JSON (V3)").click()
+    f.check(w, download.value.suggested_filename.endswith(".json"), f"and downloads one ({download.value.suggested_filename})")
+
     # Greetings: one at a time, as swipes are.
     greetings = page.locator(".field.greetings")
     box, count = greetings.locator("textarea"), greetings.locator(".swipe-count")
@@ -3451,6 +3492,11 @@ def check_theme_gallery(s, ids):
             page.wait_for_timeout(400)  # the colors ease in
             slug = t["name"].lower().replace(" ", "-")
             s.shot(f"theme-{slug}", whole=False)
+            thumb = page.evaluate("""() => {
+                const s = getComputedStyle(document.documentElement);
+                return [s.getPropertyValue('--scrollbar').trim(), s.scrollbarColor];
+            }""")
+            f.check(w, thumb[0].startswith("#") and thumb[1].startswith("rgb"), f"{t['name']}: the scrollbars are the theme's ({thumb})")
         s.no_errors("theme gallery")
     finally:
         settings = api.get("/api/settings").json()

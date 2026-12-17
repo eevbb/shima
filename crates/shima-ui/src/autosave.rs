@@ -523,6 +523,7 @@ impl Saves {
 /// saved are saved first, so the file has them.
 pub fn download_saved() -> impl Fn(leptos::ev::MouseEvent) + Copy + 'static {
     let saves = expect_context::<crate::socket::Socket>().saves;
+    let download = downloader();
     move |ev| {
         if saves.all_saved() {
             return;
@@ -532,20 +533,31 @@ pub fn download_saved() -> impl Fn(leptos::ev::MouseEvent) + Copy + 'static {
             return;
         };
         ev.prevent_default();
-        let (href, name) = (link.href(), link.download());
+        download(link.href());
+    }
+}
+
+/// Downloads the file at a URL, as a download link would, changes being
+/// saved saved first, so the file has them.
+pub fn downloader() -> impl Fn(String) + Copy + Send + Sync + 'static {
+    let saves = expect_context::<crate::socket::Socket>().saves;
+    move |href| {
+        let get = move || {
+            if let Ok(a) = document().create_element("a") {
+                let a: web_sys::HtmlAnchorElement = a.unchecked_into();
+                a.set_href(&href);
+                a.set_download("");
+                a.click();
+            }
+        };
+        if saves.all_saved() {
+            get();
+            return;
+        }
         leptos::task::spawn_local(async move {
             match saves.flush_all().await {
-                Ok(()) => {
-                    if let Ok(a) = document().create_element("a") {
-                        let a: web_sys::HtmlAnchorElement = a.unchecked_into();
-                        a.set_href(&href);
-                        a.set_download(&name);
-                        a.click();
-                    }
-                }
-                Err(e) => {
-                    crate::dialog::notify(format!("{e} The file wasn't downloaded."));
-                }
+                Ok(()) => get(),
+                Err(e) => crate::dialog::notify(format!("{e} The file wasn't downloaded.")),
             }
         });
     }

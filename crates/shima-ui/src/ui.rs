@@ -1040,6 +1040,9 @@ pub fn Menu(
     /// The button's classes: an icon button by default.
     #[prop(default = "icon")]
     class: &'static str,
+    /// Text after the button's icon (for a button that isn't just one).
+    #[prop(optional)]
+    label: Option<&'static str>,
     #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
     let open = RwSignal::new(None::<(f64, f64, bool)>);
@@ -1143,6 +1146,7 @@ pub fn Menu(
             on:click=toggle
         >
             <Icon icon />
+            {label}
         </button>
         {move || open.get().map(|(right, y, below)| {
             let style = if below { format!("right: {right}px; top: {y}px") } else { format!("right: {right}px; bottom: {y}px") };

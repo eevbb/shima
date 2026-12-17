@@ -1,10 +1,10 @@
 //! Foldouts fold open and shut: `<details>` (all of them, by one listener)
-//! and [`Fold`]. Heights are animated from code, measured, so it works in
-//! every browser (CSS can't move to or from `auto` in all of them).
+//! and [`Fold`]. Heights are animated from code, measured each frame, so it
+//! works in every browser (CSS can't move to or from `auto` in all of them)
+//! and follows content still growing as it opens.
 
 use leptos::html;
 use leptos::prelude::*;
-use std::time::Duration;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::HtmlElement;
@@ -26,46 +26,77 @@ fn full_height(el: &HtmlElement) -> i32 {
     el.scroll_height() + el.offset_height() - el.client_height()
 }
 
-/// Moves `el`'s height from `from` to `to` (px), fading from `fade.0` to
+/// Where a slide goes.
+#[derive(Clone, Copy)]
+enum To {
+    Height(i32),
+    /// As tall as its content, measured each frame: it may still be
+    /// growing (text boxes fit their text once shown).
+    Content,
+}
+
+/// Moves `el`'s height from `from` (px) to `to`, fading from `fade.0` to
 /// `fade.1` if given, then calls `done`, its own height again. A later
 /// slide of the same element takes over (the earlier one's `done` isn't
 /// called).
-fn slide(el: &HtmlElement, from: i32, to: i32, fade: Option<(f64, f64)>, done: impl FnOnce() + 'static) {
-    let style = el.style();
+fn slide(el: &HtmlElement, from: i32, to: To, fade: Option<(f64, f64)>, done: impl FnOnce() + 'static) {
     let turn = el.get_attribute("data-slide").and_then(|n| n.parse::<u32>().ok()).unwrap_or(0) + 1;
     let _ = el.set_attribute("data-slide", &turn.to_string());
-    let _ = style.set_property("transition", "none");
+    let style = el.style();
     let _ = style.set_property("overflow", "clip");
     let _ = style.set_property("height", &format!("{from}px"));
     if let Some((start, _)) = fade {
         let _ = style.set_property("opacity", &start.to_string());
     }
-    // Laid out where it starts, then moving to where it ends.
-    let _ = el.offset_height();
-    let _ = style.set_property("transition", &format!("height {FOLD_MS}ms ease, opacity {FOLD_MS}ms ease"));
-    let _ = style.set_property("height", &format!("{to}px"));
-    if let Some((_, end)) = fade {
-        let _ = style.set_property("opacity", &end.to_string());
-    }
-    let el = el.clone();
-    set_timeout(
-        move || {
-            if el.get_attribute("data-slide").as_deref() != Some(&turn.to_string()) {
-                return;
-            }
-            let _ = el.remove_attribute("data-slide");
-            let style = el.style();
-            for p in ["transition", "overflow", "height", "opacity"] {
-                let _ = style.remove_property(p);
-            }
-            done();
-        },
-        Duration::from_millis(FOLD_MS),
-    );
+    let step = Step { el: el.clone(), turn, start: js_sys::Date::now(), from: f64::from(from), to, fade };
+    step.next(Box::new(done));
 }
 
-/// Every `<details>` (but menus) folds open and shut when its summary is
-/// clicked (or pressed: that's a click too).
+/// A slide under way.
+struct Step {
+    el: HtmlElement,
+    turn: u32,
+    start: f64,
+    from: f64,
+    to: To,
+    fade: Option<(f64, f64)>,
+}
+
+impl Step {
+    fn next(self, done: Box<dyn FnOnce()>) {
+        request_animation_frame(move || {
+            let el = &self.el;
+            if el.get_attribute("data-slide").as_deref() != Some(&self.turn.to_string()) {
+                return;
+            }
+            #[allow(clippy::cast_precision_loss)] // FOLD_MS is small
+            let t = ((js_sys::Date::now() - self.start) / FOLD_MS as f64).min(1.0);
+            // Easing out: quick, then settling.
+            let eased = 1.0 - (1.0 - t).powi(3);
+            let style = el.style();
+            if t >= 1.0 {
+                let _ = el.remove_attribute("data-slide");
+                for p in ["overflow", "height", "opacity"] {
+                    let _ = style.remove_property(p);
+                }
+                done();
+                return;
+            }
+            let to = match self.to {
+                To::Height(h) => f64::from(h),
+                To::Content => f64::from(full_height(el)),
+            };
+            let _ = style.set_property("height", &format!("{:.1}px", self.from + (to - self.from) * eased));
+            if let Some((a, b)) = self.fade {
+                let _ = style.set_property("opacity", &format!("{:.3}", a + (b - a) * eased));
+            }
+            self.next(done);
+        });
+    }
+}
+
+/// Every `<details>` folds open and shut when its summary is clicked (or
+/// pressed: that's a click too).
 pub fn install_details() {
     let on_click = Closure::<dyn Fn(web_sys::MouseEvent)>::new(|ev: web_sys::MouseEvent| {
         let Some(target) = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
@@ -79,7 +110,7 @@ pub fn install_details() {
         else {
             return;
         };
-        if details.class_list().contains("menu") || !folds_move() {
+        if !folds_move() {
             return;
         }
         ev.prevent_default();
@@ -93,7 +124,7 @@ pub fn install_details() {
             details.set_open(true);
             let _ = el.set_attribute("data-shutting", "");
             let d = details.clone();
-            slide(el, from, to, None, move || {
+            slide(el, from, To::Height(to), None, move || {
                 let _ = d.remove_attribute("data-shutting");
                 d.set_open(false);
             });
@@ -101,9 +132,7 @@ pub fn install_details() {
             // Opening, or open again while still shutting.
             let _ = el.remove_attribute("data-shutting");
             details.set_open(true);
-            let _ = el.style().remove_property("height");
-            let to = full_height(el);
-            slide(el, from, to, None, || {});
+            slide(el, from, To::Content, None, || {});
         }
     });
     let _ = document().add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref());
@@ -128,15 +157,14 @@ pub fn Fold(#[prop(into)] open: Signal<bool>, children: ChildrenFn) -> impl Into
         match (now, el) {
             (true, Some(el)) if folds_move() => {
                 // Open again while still shutting.
-                let to = full_height(&el);
-                slide(&el, el.offset_height(), to, Some((1.0, 1.0)), || {});
+                slide(&el, el.offset_height(), To::Content, Some((1.0, 1.0)), || {});
             }
             (true, _) => {
                 unfold.set_value(folds_move());
                 shown.set(true);
             }
             (false, Some(el)) if folds_move() => {
-                slide(&el, el.offset_height(), 0, Some((1.0, 0.0)), move || {
+                slide(&el, el.offset_height(), To::Height(0), Some((1.0, 0.0)), move || {
                     if !open.get_untracked() {
                         shown.set(false);
                     }
@@ -152,8 +180,7 @@ pub fn Fold(#[prop(into)] open: Signal<bool>, children: ChildrenFn) -> impl Into
             && unfold.get_value()
         {
             unfold.set_value(false);
-            let to = full_height(&el);
-            slide(&el, 0, to, Some((0.0, 1.0)), || {});
+            slide(&el, 0, To::Content, Some((0.0, 1.0)), || {});
         }
     });
     view! {

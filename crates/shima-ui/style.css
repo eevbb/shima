@@ -23,12 +23,15 @@
   --warn: #e0b45c;
   --quote: #e8c48a;
   --on-accent: #111111;
+  --scrollbar: #737478;
   /* Colors a theme may leave unset: these follow others. (Bold, underline
      and the message backgrounds have no default: see their rules.) */
   --italic: var(--muted);
   --user-text: var(--text);
   --character-text: var(--text);
   color-scheme: dark;
+  /* The theme's (themes.rs `scrollbar`), on whatever is behind it. */
+  scrollbar-color: var(--scrollbar) transparent;
 
   /* The rest of a theme (themes.rs, `Style`). */
   --font: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -445,7 +448,9 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 
 /* Saving as you go (autosave.rs): Revert changes, Checkpoint, and the
    status, wide enough for "Saving…" so the buttons stay put. */
-.autosave { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; justify-content: flex-end; }
+/* On the left, also wrapped below a page's title. */
+.autosave { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; justify-content: flex-start; }
+.page-actions:has(> .autosave) { margin-left: 0; justify-content: flex-start; }
 .autosave-state { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 4.5em; }
 .autosave .notice { display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--muted); }
 
@@ -531,15 +536,10 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 .lore-pick.drag-ghost, .action-row.drag-ghost { padding-right: var(--sp-2); background: var(--panel); border: 1px solid var(--accent); border-radius: var(--radius); }
 .lore-pick > input[type=checkbox] { margin: 0; }
 .lore-add { position: relative; align-self: flex-start; }
-.menu { position: relative; }
-.menu summary { list-style: none; }
-.menu summary::-webkit-details-marker { display: none; }
 .menu-items {
   position: absolute; z-index: 5; top: calc(100% + var(--sp-1)); right: 0; min-width: 200px;
   display: flex; flex-direction: column; background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-1);
 }
-.menu-items a { padding: var(--sp-2) var(--sp-3); color: var(--text); border-radius: 6px; }
-.menu-items a:hover { background: var(--panel); text-decoration: none; }
 .menu-items.left { right: auto; left: 0; min-width: 260px; max-width: min(360px, calc(100vw - 2 * var(--sp-4))); }
 .menu-item {
   justify-content: flex-start; background: transparent; border: none; color: var(--text); font-weight: 400;
