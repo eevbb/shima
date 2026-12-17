@@ -4,7 +4,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::use_query_map;
 use shima_protocol::characters::CharacterSummary;
-use shima_protocol::chat::{CastSummary, ChatSummary, NewChat, join_names};
+use shima_protocol::chat::{CastSummary, ChatSummary, NewChat};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -38,15 +38,14 @@ pub fn cast_avatar(c: &CastSummary) -> Option<String> {
 /// on top.
 #[component]
 pub fn CastAvatars(cast: Vec<CastSummary>) -> impl IntoView {
-    let one = cast.len() == 1;
-    let avatars = cast.into_iter().take(3).map(|c| {
-        let url = cast_avatar(&c);
-        view! { <Avatar name=c.name url /> }
-    });
-    if one {
-        return avatars.collect_view().into_any();
-    }
-    view! { <span class="avatars">{avatars.collect_view()}</span> }.into_any()
+    crate::cast::stacked(
+        cast.into_iter()
+            .map(|c| {
+                let url = cast_avatar(&c);
+                (c.name, url)
+            })
+            .collect(),
+    )
 }
 
 /// Chat summaries, kept current: they show their character's name and
@@ -81,12 +80,12 @@ pub fn chats_href(character: Option<Uuid>) -> String {
     character.map_or_else(|| "/".to_owned(), |id| format!("/?character={id}"))
 }
 
-/// A new chat's title: "2026/12/14 18:05:09 - Chat with Aki", in local time
-/// (so chats with one character sort by when they started).
-pub fn new_chat_title(name: &str) -> String {
+/// A new chat's title: when it was started, "2026/12/14 18:05:09" in local
+/// time.
+pub fn new_chat_title() -> String {
     let d = js_sys::Date::new_0();
     format!(
-        "{}/{:02}/{:02} {:02}:{:02}:{:02} - Chat with {name}",
+        "{}/{:02}/{:02} {:02}:{:02}:{:02}",
         d.get_full_year(),
         d.get_month() + 1,
         d.get_date(),
@@ -96,15 +95,9 @@ pub fn new_chat_title(name: &str) -> String {
     )
 }
 
-/// Start a chat with a character and open it.
-pub fn start_chat(links: Links, character_id: Uuid, name: &str, error: RwSignal<Option<String>>) {
-    start_group_chat(links, vec![character_id], name, error);
-}
-
-/// Start a chat with these characters (the first leads), named for them,
-/// and open it.
-pub fn start_group_chat(links: Links, characters: Vec<Uuid>, names: &str, error: RwSignal<Option<String>>) {
-    let title = Some(new_chat_title(names));
+/// Start a chat with these characters (the first leads) and open it.
+pub fn start_chat(links: Links, characters: Vec<Uuid>, error: RwSignal<Option<String>>) {
+    let title = Some(new_chat_title());
     spawn_local(async move {
         match api::create_chat(&NewChat { characters, title }).await {
             Ok(chat) => links.go_chat(chat.id),
@@ -130,18 +123,6 @@ pub fn ChatsPage() -> impl IntoView {
     let picking = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let links = links();
-    // Picking several for a group chat, and those picked, in order.
-    let grouping = RwSignal::new(false);
-    let picked = RwSignal::new(Vec::<(Uuid, String)>::new());
-    let open_picker = move |group: bool| {
-        grouping.set(group);
-        picked.set(Vec::new());
-        picking.set(true);
-    };
-    let start_group = move |_| {
-        let (ids, names): (Vec<Uuid>, Vec<String>) = picked.get_untracked().into_iter().unzip();
-        start_group_chat(links, ids, &join_names(names.iter().map(String::as_str)), error);
-    };
     // The filter lives in the address (`/?character=<id>`), so a chat's back
     // button and the browser's both come back to it.
     let query = use_query_map();
@@ -188,19 +169,9 @@ pub fn ChatsPage() -> impl IntoView {
             view! {
                 <section class="card">
                     <div class="row">
-                        <h2 class="grow">{move || if grouping.get() { "Group chat with…" } else { "Chat with…" }}</h2>
+                        <h2 class="grow">"Chat with…"</h2>
                         <button class="secondary" on:click=move |_| picking.set(false)>"Cancel"</button>
-                        {move || grouping.get().then(|| view! {
-                            <button
-                                title="The first picked leads: its greetings start the chat"
-                                disabled={move || picked.with(|p| p.len() < 2)}
-                                on:click=start_group
-                            >
-                                "Start"
-                            </button>
-                        })}
                     </div>
-                    {move || grouping.get().then(|| view! { <p class="muted small">"Pick two or more, in the order they reply."</p> })}
                     <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                         {move || characters().map(|r| match r {
                             Err(e) => view! { <p class="error">{e}</p> }.into_any(),
@@ -215,32 +186,15 @@ pub fn ChatsPage() -> impl IntoView {
                                 <ul class="list">
                                     {list.into_iter().map(|c| {
                                         let id = c.id;
-                                        let name = c.name.clone();
                                         let url = character_avatar(&c);
-                                        let place = move || picked.with(|p| p.iter().position(|(x, _)| *x == id));
-                                        let click = move |_| {
-                                            if !grouping.get_untracked() {
-                                                start_chat(links, id, &name, error);
-                                            } else if place().is_some() {
-                                                picked.update(|p| p.retain(|(x, _)| *x != id));
-                                            } else {
-                                                picked.update(|p| p.push((id, name.clone())));
-                                            }
-                                        };
                                         view! {
                                             <li>
-                                                <button
-                                                    class="list-item"
-                                                    class:active=move || place().is_some()
-                                                    aria-pressed=move || grouping.get().then(|| if place().is_some() { "true" } else { "false" })
-                                                    on:click=click
-                                                >
+                                                <button class="list-item" on:click=move |_| start_chat(links, vec![id], error)>
                                                     <Avatar name=c.name.clone() url />
                                                     <span class="grow">
                                                         <strong>{c.name.clone()}</strong>
                                                         <span class="muted clamp">{c.preview.clone()}</span>
                                                     </span>
-                                                    {move || place().map(|i| view! { <span class="pick-order" title="Its place in the cast">{i + 1}</span> })}
                                                 </button>
                                             </li>
                                         }
@@ -273,7 +227,10 @@ pub fn ChatsPage() -> impl IntoView {
                     <CastAvatars cast=chat.cast.clone() />
                     <span class="grow">
                         <span class="row-between">
-                            <strong class="clamp">{chat.title.clone()}</strong>
+                            <span class="clamp chat-row-title">
+                                <strong>{chat.names()}</strong>
+                                <span class="muted">{chat.title.clone()}</span>
+                            </span>
                             <span class="muted small nowrap" title=when(chat.updated_at)>{let at = chat.updated_at; move || ago(at)}</span>
                         </span>
                         <span class="muted clamp">{chat.preview.clone()}</span>
@@ -293,8 +250,7 @@ pub fn ChatsPage() -> impl IntoView {
                         "Import"
                         <input type="file" accept=".jsonl,application/jsonl,text/plain" hidden on:change=import />
                     </label>
-                    <button class="secondary" on:click=move |_| open_picker(true)>"New group chat"</button>
-                    <button on:click=move |_| open_picker(false)>"New chat"</button>
+                    <button on:click=move |_| picking.set(true)>"New chat"</button>
                 </Actions>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}

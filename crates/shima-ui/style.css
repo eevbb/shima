@@ -473,9 +473,10 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 }
 .list li + li .list-item { border-top: 1px solid var(--border); }
 .list-item:hover { background: var(--panel-2); text-decoration: none; }
-.list-item.active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .list-item .grow { display: flex; flex-direction: column; gap: 2px; }
 .list-item .grow strong { display: flex; align-items: center; gap: var(--sp-2); }
+/* A chat: who it's with, then its title. */
+.list-item .chat-row-title strong { display: inline; margin-right: var(--sp-2); }
 /* A line with something at each end (a chat's title, and when). */
 .row-between { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); min-width: 0; }
 .row-between > .clamp { min-width: 0; }
@@ -554,13 +555,9 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 .cast-member.muted > .avatar, .cast-member.muted .grow > .row { opacity: 0.55; }
 .cast-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .cast-chance { display: inline-flex; flex-direction: row; white-space: nowrap; align-items: center; gap: var(--sp-1); color: var(--muted); font-size: 0.9em; }
-.cast-chance input { flex: none; width: 3.2em; min-height: 0; padding: 2px var(--sp-1); text-align: right; }
-/* Its place in a group being picked. */
-.pick-order {
-  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
-  min-width: 1.6em; height: 1.6em; border-radius: 999px;
-  background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 0.85em;
-}
+.cast-chance input[type=range] { flex: none; width: 7.5em; min-height: 0; padding: 0; accent-color: var(--accent); }
+.cast-percent { min-width: 2.8em; text-align: right; font-variant-numeric: tabular-nums; }
+.cast-next { margin: 0; }
 .lore-add { position: relative; align-self: flex-start; }
 .cast-add { position: relative; }
 .menu-items {

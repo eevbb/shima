@@ -164,6 +164,64 @@ impl Default for SamplingSettings {
     }
 }
 
+/// When each chat message in the prompt starts with its author's name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", from = "NamesWire")]
+pub enum NamesInPrompt {
+    #[default]
+    Never,
+    /// In chats with several characters.
+    Groups,
+    Always,
+}
+
+impl NamesInPrompt {
+    pub const ALL: [NamesInPrompt; 3] = [Self::Never, Self::Groups, Self::Always];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Never => "Never",
+            Self::Groups => "With several characters",
+            Self::Always => "Always",
+        }
+    }
+
+    /// Whether names are sent, in a chat with this many characters.
+    pub fn applies(self, characters: usize) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Groups => characters > 1,
+            Self::Always => true,
+        }
+    }
+}
+
+/// As saved: before groups, a switch.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NamesWire {
+    Switch(bool),
+    Mode(NamesMode),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NamesMode {
+    Never,
+    Groups,
+    Always,
+}
+
+impl From<NamesWire> for NamesInPrompt {
+    fn from(wire: NamesWire) -> Self {
+        match wire {
+            NamesWire::Switch(true) | NamesWire::Mode(NamesMode::Always) => Self::Always,
+            NamesWire::Switch(false) | NamesWire::Mode(NamesMode::Never) => Self::Never,
+            NamesWire::Mode(NamesMode::Groups) => Self::Groups,
+        }
+    }
+}
+
 /// How much a model thinks before it replies.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -201,8 +259,8 @@ impl Reasoning {
 pub struct ReplySettings {
     /// Show the reply as it's written, rather than all at once.
     pub stream: bool,
-    /// Start each chat message in the prompt with `Name: `.
-    pub names_in_prompt: bool,
+    /// When each chat message in the prompt starts with `Name: `.
+    pub names_in_prompt: NamesInPrompt,
     /// Remove `{{char}}:` from the start of replies.
     pub strip_char_name: bool,
     /// Send consecutive system messages as one.
@@ -216,7 +274,7 @@ impl Default for ReplySettings {
     fn default() -> Self {
         Self {
             stream: true,
-            names_in_prompt: false,
+            names_in_prompt: NamesInPrompt::Never,
             strip_char_name: true,
             squash_system: false,
             reasoning: Reasoning::Default,

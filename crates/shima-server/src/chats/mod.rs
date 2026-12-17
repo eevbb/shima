@@ -22,7 +22,7 @@ use shima_core::macros::{RenderMode, render};
 use shima_protocol::UserInfo;
 use shima_protocol::chat::{
     Author, CastMember, CharacterId, Chat, ChatEvent, ChatHeader, ChatId, ChatOp, ChatSummary, Message,
-    MessageId, Swipe, join_names,
+    MessageId, Swipe,
 };
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -256,11 +256,8 @@ impl ChatHub {
             ops.push(ChatOp::MessageAdded { message });
         }
         let title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
-        // The UI sends "Chat with <names> - <its local time>"; the server has no
-        // time zone to write one in.
-        let title = title.unwrap_or_else(|| {
-            format!("Chat with {}", join_names(characters.iter().map(|id| names[id].as_str())))
-        });
+        // The UI sends its local time; the server has no time zone, so UTC.
+        let title = title.unwrap_or_else(|| format!("{} UTC", time_title(now)));
         let cast = characters.into_iter().map(CastMember::new).collect();
         let mut header = ChatHeader::new(Uuid::new_v4(), user.id, cast, title, now);
         // The lead's persona for new chats.
@@ -390,3 +387,21 @@ impl ChatHub {
 
 #[cfg(test)]
 mod tests;
+
+/// `2026/12/14 18:05:09` for a time in ms since the epoch (UTC).
+fn time_title(ms: u64) -> String {
+    let secs = ms / 1000;
+    let days = i64::try_from(secs / 86_400).unwrap_or_default();
+    let (h, m, s) = (secs % 86_400 / 3600, secs % 3600 / 60, secs % 60);
+    // Days to a civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year}/{month:02}/{day:02} {h:02}:{m:02}:{s:02}")
+}

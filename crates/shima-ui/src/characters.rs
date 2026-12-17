@@ -15,7 +15,7 @@ use wasm_bindgen::JsCast;
 
 use crate::api::{self, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec, downloader};
-use crate::chats::{Avatar, by_activity, character_avatar, chat_list, chats_href, start_chat};
+use crate::chats::{Avatar, CastAvatars, by_activity, character_avatar, chat_list, chats_href, start_chat};
 use crate::dialog::{Yes, confirm};
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker, LorebookRow};
 use crate::markdown::to_html;
@@ -516,6 +516,7 @@ fn CharacterDetailView(
                             {list.into_iter().map(|c| view! {
                                 <li>
                                     <a class="list-item" href={let chat = c.id; move || links.chat(chat)}>
+                                        <CastAvatars cast=c.cast.clone() />
                                         <span class="grow">
                                             <span class="row-between">
                                                 <strong class="clamp">{c.title.clone()}</strong>
@@ -634,7 +635,7 @@ fn CharacterDetailView(
                     <span class="muted small">{extras}</span>
                     <span class="muted small">{move || format!("{} · updated {}", plural(greetings(), "greeting"), ago(updated()))}</span>
                     <div class="row wrap">
-                        <button on:click=move |_| start_chat(links, id, &name(), error)>"New chat"</button>
+                        <button on:click=move |_| start_chat(links, vec![id], error)>"New chat"</button>
                     </div>
                 </div>
             </section>

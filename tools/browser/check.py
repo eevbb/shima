@@ -2705,12 +2705,12 @@ def check_character_page(s, ids):
     saved = s.context.request.get(f"/api/characters/{ids['aki']}").json()["fields"]
     f.check(w, saved["first_mes"] == "Second" and saved["alternate_greetings"] == [first],
             f"the first one saves as the first message ({saved['first_mes'][:12]!r}, {len(saved['alternate_greetings'])} others)")
-    # A new chat is named after the character and when it started.
+    # A new chat is named for when it started.
     page.locator(".character-head button", has_text="New chat").click()
     page.wait_for_selector(".chat-title")
     title = page.locator(".chat-title").inner_text().strip()
-    f.check(w, re.fullmatch(r"\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} - Chat with Aki", title) is not None,
-            f"a new chat is titled '<date time> - Chat with <name>' ({title!r})")
+    f.check(w, re.fullmatch(r"\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}", title) is not None,
+            f"a new chat is titled '<date time>' ({title!r})")
     s.no_errors("character page")
 
 
@@ -2894,7 +2894,6 @@ def check_group_chat(s, ids):
     api = s.context.request
     bran = next(c["id"] for c in api.get("/api/characters").json() if c["name"].startswith("Brannoch"))
     chat = api.post("/api/chats", data={"characters": [ids["aki"], bran]}).json()
-    f.check(w, chat["title"].startswith("Chat with Aki and Brannoch"), f"named for both ({chat['title']})")
     s.goto(f"/chat/{chat['id']}")
     page.wait_for_selector("article.msg")
     page.locator(".composer textarea").fill("Hello, both of you.")
@@ -2936,8 +2935,21 @@ def check_group_chat(s, ids):
     members.first.wait_for()
     f.check(w, members.count() == 2 and members.first.locator(".tag", has_text="lead").count() == 1,
             "the cast lists both, the first leading")
+    nxt = page.locator(".cast-next")
+    f.check(w, nxt.inner_text().startswith("Your next message gets replies from Aki, then Brannoch"),
+            f"it says who replies next ({nxt.inner_text()!r})")
+    f.check(w, "?tab=" in (members.first.locator("a").first.get_attribute("href") or ""),
+            "a name opens its character at the tab last open")
+    slider = members.nth(1).locator("input[type=range]")
+    slider.fill("50")
+    # What it says comes from the chat as saved.
+    page.wait_for_function("document.querySelector('.cast-next').textContent.includes('Wastes (50% chance)')", timeout=5000)
+    f.check(w, members.nth(1).locator(".cast-percent").inner_text() == "50%", "the chance slider sets it")
+    slider.fill("100")
+    page.wait_for_function("!document.querySelector('.cast-next').textContent.includes('chance')", timeout=5000)
     page.locator(".cast-editor button", has_text="Mute all").click()
     page.wait_for_function("document.querySelectorAll('.cast-member.muted').length === 2", timeout=5000)
+    f.check(w, nxt.inner_text().startswith("Everyone is muted"), f"muted, it says so ({nxt.inner_text()!r})")
     s.shot("group-cast", whole=False)
     cast_panel(False)
     page.locator(".composer textarea").fill("Quiet, please.")
@@ -2975,28 +2987,54 @@ def check_group_chat(s, ids):
     f.check(w, last.locator(".msg-side .avatars .avatar").count() == 2, "with both pictures")
     s.shot("group-together", whole=False)
 
+    # Reordering the cast leaves the chat where it is, though what's above
+    # it changes (the lead's notes).
+    cast_panel(True)
+    page.evaluate("""() => {
+        const m = document.querySelector('.messages');
+        m.scrollTop = m.scrollHeight / 3;
+    }""")
+    page.wait_for_timeout(100)
+    where = """() => {
+        const m = document.querySelector('.messages');
+        const top = m.getBoundingClientRect().top;
+        const first = [...m.querySelectorAll('article.msg')].find(a => a.getBoundingClientRect().bottom > top + 50);
+        return [first.dataset.msg, Math.round(first.getBoundingClientRect().top), document.querySelectorAll('.creator-notes').length];
+    }"""
+    before = page.evaluate(where)
+    first = members.first.bounding_box()
+    drag(page, members.nth(1).locator(".handle"), first["y"] + 4)
+    page.mouse.up()
+    page.wait_for_function("document.querySelector('.cast-member .clamp').textContent.startsWith('Brannoch')", timeout=5000)
+    page.wait_for_timeout(500)
+    after = page.evaluate(where)
+    f.check(w, before[2] == 1 and after[2] == 0 and before[:2] == after[:2],
+            f"reordering the cast doesn't move the chat ({before} → {after})")
+    first = members.first.bounding_box()
+    drag(page, members.nth(1).locator(".handle"), first["y"] + 4)
+    page.mouse.up()
+    page.wait_for_function("document.querySelector('.cast-member .clamp').textContent.startsWith('Aki')", timeout=5000)
+    cast_panel(False)
+
     # The chats list shows both, and either character's filter finds it.
     for who in (ids["aki"], bran):
         go(page, f"/?character={who}")
         row = page.locator(".list-item", has_text=chat["title"])
         f.check(w, appears(row), f"the chat is listed with each of its characters ({who})")
     f.check(w, row.locator(".avatars .avatar").count() == 2, "with both pictures")
+    go(page, f"/characters/{bran}")
+    row = page.locator(".list-item", has_text=chat["title"])
+    f.check(w, appears(row.locator(".avatars .avatar")), "a character's chats show their pictures")
 
-    # Starting one from the chats page: pick them in order.
-    go(page, "/")
-    page.locator(".page-head button", has_text="New group chat").click()
-    start = page.locator("section.card button", has_text="Start")
-    f.check(w, start.is_disabled(), "a group needs two")
-    picker = page.locator("section.card")
-    picker.locator(".list-item", has_text="Brannoch").click()
-    picker.locator(".list-item", has_text="Aki").first.click()
-    orders = picker.locator(".list-item .pick-order").all_inner_texts()
-    f.check(w, sorted(orders) == ["1", "2"], f"the order picked shows ({orders})")
-    start.click()
-    page.wait_for_url("**/chat/**", timeout=5000)
+    # A new chat with the same cast, from its panel, named for when.
+    go(page, f"/chat/{chat['id']}")
+    cast_panel(True)
+    page.locator(".cast-editor button", has_text="New chat with this cast").click()
+    page.wait_for_function("id => location.pathname.startsWith('/chat/') && !location.pathname.includes(id)", arg=chat["id"], timeout=5000)
     head = page.locator(".chat-head")
-    head.locator(".avatars").wait_for(timeout=5000)
-    f.check(w, "Chat with Brannoch" in head.inner_text(), "named for them, the first picked first")
+    f.check(w, appears(head.locator(".avatars")), "the new chat has the cast")
+    f.check(w, re.search(r"\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}", head.inner_text()) is not None,
+            f"named for when it started ({head.inner_text()!r})")
     s.no_errors("group chat")
 
 

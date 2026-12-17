@@ -1,16 +1,15 @@
 //! A chat's cast: who's in it, in what order, and who replies.
 
 use leptos::prelude::*;
-use leptos::task::spawn_local;
-use shima_protocol::chat::{CastMember, ChatCommand, NewChat, ReplyMode, join_names};
+use shima_protocol::chat::{CastMember, ChatCommand, ReplyMode, join_names};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::api;
-use crate::chats::{Avatar, by_activity, character_avatar, chat_list, new_chat_title};
+use crate::chats::{Avatar, by_activity, character_avatar, chat_list, start_chat};
 use crate::panel::links;
 use crate::socket::Socket;
-use crate::ui::{Ic, Icon, Lead, NumberField, Pick, Reorder, SearchList, num};
+use crate::ui::{Ic, Icon, Lead, Pick, Reorder, SearchList};
 
 /// A character in a chat, as shown.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,9 +27,51 @@ impl Member {
     }
 }
 
-/// A whole percentage.
-fn percent(s: &str) -> Result<u8, ()> {
-    num::req::<u8>(s).and_then(|n| if n <= 100 { Ok(n) } else { Err(()) })
+/// What happens after you send a message: who replies, and how surely.
+fn next_replies(members: &[Member], mode: ReplyMode, last: Option<Uuid>) -> String {
+    let unmuted: Vec<&Member> = members.iter().filter(|m| !m.muted).collect();
+    if unmuted.is_empty() {
+        return "Everyone is muted: nothing gets a reply until you choose who replies.".to_owned();
+    }
+    if mode == ReplyMode::AllInOne {
+        let names = join_names(unmuted.iter().map(|m| m.name.as_str()));
+        return format!("Your next message gets one reply for {names}.");
+    }
+    // Those who may reply, in order; the one who just wrote doesn't go first.
+    let mut turns: Vec<&Member> = unmuted.iter().copied().filter(|m| m.chance > 0).collect();
+    if turns.len() > 1 && turns.first().map(|m| m.id) == last {
+        turns.rotate_left(1);
+    }
+    // When no chance comes up, the first of the most likely replies.
+    let best = |m: &&&Member| std::cmp::Reverse(m.chance);
+    let fallback = (!turns.iter().any(|m| m.chance == 100))
+        .then(|| {
+            unmuted
+                .iter()
+                .filter(|m| Some(m.id) != last)
+                .min_by_key(best)
+                .or_else(|| unmuted.iter().min_by_key(best))
+        })
+        .flatten();
+    let sure = |m: &Member| m.chance == 100 || (turns.len() == 1 && fallback.is_some_and(|f| f.id == m.id));
+    let shown =
+        |m: &Member| if sure(m) { m.name.clone() } else { format!("{} ({}% chance)", m.name, m.chance) };
+    let names: Vec<String> = turns.iter().map(|m| shown(m)).collect();
+    match (names.as_slice(), fallback) {
+        ([], Some(f)) => format!("Your next message gets a reply from {}.", f.name),
+        ([one], f) if f.is_none_or(|f| sure(f)) => format!("Your next message gets a reply from {one}."),
+        ([one], Some(f)) => {
+            format!("Your next message gets a reply from {one}. If no chance comes up, {} replies.", f.name)
+        }
+        ([rest @ .., end], f) => {
+            let text = format!("Your next message gets replies from {}, then {end}.", rest.join(", then "));
+            match f {
+                Some(f) => format!("{text} If no chance comes up, {} replies.", f.name),
+                None => text,
+            }
+        }
+        ([], None) => String::new(),
+    }
 }
 
 /// Pictures overlapping, the first on top; one alone as it is.
@@ -51,6 +92,9 @@ pub fn CastEditor(
     /// How the cast replies.
     #[prop(into)]
     replies: Signal<ReplyMode>,
+    /// The character that wrote last.
+    #[prop(into)]
+    last_writer: Signal<Option<Uuid>>,
     run: Callback<ChatCommand>,
     /// A reply is being written.
     #[prop(into)]
@@ -59,6 +103,9 @@ pub fn CastEditor(
 ) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let links = links();
+    // A character's page, at the tab last open beside the chat.
+    let tab = use_context::<crate::chat::ChatCharacterTab>();
+    let page = move |id: Uuid| tab.map_or_else(|| format!("/characters/{id}"), |t| t.href(id));
     let reorder = Reorder::new();
     let group = move || members.with(|m| m.len() > 1);
     let set = move |change: &dyn Fn(&mut Vec<CastMember>)| {
@@ -112,17 +159,8 @@ pub fn CastEditor(
             }
         });
     };
-    let new_chat = move |_| {
-        let (characters, names): (Vec<Uuid>, Vec<String>) =
-            members.with_untracked(|m| m.iter().map(|m| (m.id, m.name.clone())).unzip());
-        let title = Some(new_chat_title(&join_names(names.iter().map(String::as_str))));
-        spawn_local(async move {
-            match api::create_chat(&NewChat { characters, title }).await {
-                Ok(chat) => links.go_chat(chat.id),
-                Err(e) => error.set(Some(e)),
-            }
-        });
-    };
+    let new_chat =
+        move |_| start_chat(links, members.with_untracked(|m| m.iter().map(|m| m.id).collect()), error);
 
     // On a phone the panel covers the chat: closed, to see the reply.
     let reply_now = move |id: Uuid| {
@@ -137,27 +175,29 @@ pub fn CastEditor(
         let id = m.id;
         let name = m.name.clone();
         let moving = reorder.is_moving(place);
-        let chance = m.chance;
+        // Shown while sliding; set when let go.
+        let chance = RwSignal::new(m.chance);
         view! {
             <li class="cast-member" class:muted=m.muted class:moving=moving data-sort=place.to_string()>
                 {move || if group() { reorder.grip(place, reorder_to).into_any() } else { Reorder::no_grip().into_any() }}
                 <Avatar name=m.name.clone() url=m.picture.clone() />
                 <div class="grow stack tight">
                     <div class="row">
-                        <a class="clamp" href=links.to(&format!("/characters/{id}"))>{m.name.clone()}</a>
+                        <a class="clamp" href=move || links.to(&page(id))>{m.name.clone()}</a>
                         {(place == 0 && group()).then(|| view! { <span class="tag" title="Its greetings start new chats, and its choices are the chat's">"lead"</span> })}
                     </div>
                     <div class="cast-controls">
                         {group().then(|| view! {
                             <label class="cast-chance" title="How likely it is to reply to a message">
-                                <NumberField
-                                    value=Signal::derive(move || chance)
-                                    format=num::show
-                                    parse=percent
-                                    on_change=move |n: u8| edit(id, |m, n| m.chance = n, n)
-                                    class="chance"
-                                />
-                                "% chance"
+                                <input type="range" min="0" max="100" step="10" aria-label="Chance to reply"
+                                    prop:value=move || chance.get()
+                                    on:input=move |ev| {
+                                        if let Ok(n) = event_target_value(&ev).parse() {
+                                            chance.set(n);
+                                        }
+                                    }
+                                    on:change=move |_| edit(id, |m, n| m.chance = n, chance.get_untracked()) />
+                                <span class="cast-percent">{move || format!("{}%", chance.get())}</span>
                             </label>
                             <button
                                 class="secondary small"
@@ -209,6 +249,7 @@ pub fn CastEditor(
                         })}
                     </div>
                 </div>
+                <p class="muted small cast-next">{move || members.with(|m| next_replies(m, replies.get(), last_writer.get()))}</p>
             })}
             <ul class="cast-list" node_ref=reorder.list()>
                 {move || reorder.arrange(members.get(), |m| m.id).into_iter().map(row).collect_view()}
@@ -239,5 +280,45 @@ pub fn CastEditor(
                 })}
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(n: u128, name: &str, chance: u8, muted: bool) -> Member {
+        Member { id: Uuid::from_u128(n), name: name.into(), picture: None, muted, chance }
+    }
+
+    #[test]
+    fn says_who_replies_next() {
+        let each = ReplyMode::EachCharacter;
+        let cast = [member(1, "Aki", 100, false), member(2, "Ren", 100, false), member(3, "Mio", 100, true)];
+        assert_eq!(next_replies(&cast, each, None), "Your next message gets replies from Aki, then Ren.");
+        // The one who just wrote goes last.
+        assert_eq!(
+            next_replies(&cast, each, Some(Uuid::from_u128(1))),
+            "Your next message gets replies from Ren, then Aki."
+        );
+        assert_eq!(
+            next_replies(&cast, ReplyMode::AllInOne, None),
+            "Your next message gets one reply for Aki and Ren."
+        );
+        let chancy = [member(1, "Aki", 50, false), member(2, "Ren", 0, false)];
+        assert_eq!(next_replies(&chancy, each, None), "Your next message gets a reply from Aki.");
+        let both = [member(1, "Aki", 50, false), member(2, "Ren", 20, false)];
+        assert_eq!(
+            next_replies(&both, each, None),
+            "Your next message gets replies from Aki (50% chance), then Ren (20% chance). If no chance comes up, \
+             Aki replies."
+        );
+        let never = [member(1, "Aki", 0, false), member(2, "Ren", 0, false)];
+        assert_eq!(
+            next_replies(&never, each, Some(Uuid::from_u128(1))),
+            "Your next message gets a reply from Ren."
+        );
+        let muted = [member(1, "Aki", 100, true)];
+        assert!(next_replies(&muted, each, None).starts_with("Everyone is muted"));
     }
 }

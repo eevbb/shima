@@ -280,7 +280,7 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
                     | BlockKind::ExampleDialogue
             )
     };
-    let names = preset.reply.names_in_prompt || input.group.len() > 1;
+    let names = preset.reply.names_in_prompt.applies(input.group.len().max(1));
 
     // Blocks before and after the history, and those injected at a depth.
     // Example dialogues are numbered: they only go in if there's room.
@@ -411,6 +411,7 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
 mod tests {
     use super::*;
     use crate::card::CardData;
+    use shima_protocol::presets::NamesInPrompt;
     use uuid::Uuid;
 
     fn card() -> CharacterCard {
@@ -483,7 +484,7 @@ mod tests {
     #[test]
     fn names_start_messages_when_asked() {
         let (card, mut preset) = (card(), Preset::default_named("Default"));
-        preset.reply.names_in_prompt = true;
+        preset.reply.names_in_prompt = NamesInPrompt::Always;
         let history = [h(Role::Assistant, "Hi"), h(Role::User, "Hello"), h(Role::System, "Night falls.")];
         let out = assemble(&input(&preset, &card, &history));
         let chat: Vec<&str> = out
@@ -509,6 +510,12 @@ mod tests {
         assert!(texts(&alone).contains(&"Hi"));
 
         let group = ["Ren", "Aki", "Mio"];
+        let out = assemble(&PromptInput { group: &group, ..input(&preset, &card, &history) });
+        assert!(texts(&out).contains(&"Hi"), "no names unless asked");
+        preset.reply.names_in_prompt = NamesInPrompt::Groups;
+        let alone = assemble(&input(&preset, &card, &history));
+        let t = texts(&alone);
+        assert!(t.contains(&"Hi"), "nor alone when asked for groups ({t:?})");
         let out = assemble(&PromptInput { group: &group, ..input(&preset, &card, &history) });
         let t = texts(&out);
         assert!(t.contains(&"Bob: Hi") && t.contains(&"Ann: Hello"), "names start messages ({t:?})");
@@ -540,7 +547,7 @@ mod tests {
                 "Ren's description:\nRen is a wolf.",
                 "Scenario:\nMo meets Aki.",
                 "Example dialogue:\nMo: hi\nAki: hello",
-                "Ann: Hello",
+                "Hello",
                 // No card's post-history instructions: each is for one character.
                 "[Write the next reply only as Aki and Ren.]",
             ]

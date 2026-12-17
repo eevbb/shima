@@ -11,7 +11,9 @@ use leptos::task::spawn_local;
 use leptos_router::hooks::use_params_map;
 use shima_protocol::Role;
 use shima_protocol::connections::{ProviderKind, SamplingParam};
-use shima_protocol::presets::{BlockKind, Preset, PromptBlock, Reasoning, ReplySettings, TokensRequest};
+use shima_protocol::presets::{
+    BlockKind, NamesInPrompt, Preset, PromptBlock, Reasoning, ReplySettings, TokensRequest,
+};
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -549,8 +551,7 @@ const INFO_SHOW_REASONING: &str = "Ask for the model's thoughts and keep them wi
 Some models only give a summary, and some none at all.";
 const INFO_STREAM: &str = "Show the reply as it's written. Off, it appears all at once when it's done.";
 const INFO_NAMES: &str = "Each chat message is sent as \"Name: message\". This helps some models tell who said what, \
-but makes others write names too. Chats with several characters always send names, and a reply ends where \
-the model starts writing someone else's line.";
+but makes others write names too. \"With several characters\" sends names only in chats with more than one.";
 const INFO_STRIP_NAME: &str = "Some models start their reply with the character's name, like \"Aki: Hello!\". \
 This removes it.";
 const INFO_SQUASH: &str = "Blocks sent one after another as system messages are joined into one. Some models \
@@ -1269,6 +1270,7 @@ fn RepliesSection(provider: Memo<ProviderKind>) -> impl IntoView {
         }
     };
     let reasoning = move || preset.with(|p| p.reply.reasoning);
+    let names = move || preset.with(|p| p.reply.names_in_prompt);
     let not_sent = move || {
         (!provider.get().supports_reasoning()).then(|| view! { <span class="tag warn">"not sent"</span> })
     };
@@ -1288,12 +1290,23 @@ fn RepliesSection(provider: Memo<ProviderKind>) -> impl IntoView {
                         }).collect_view()}
                     </select>
                 </Field>
+                <Field label="Names before messages" info=INFO_NAMES>
+                    <select on:change=move |ev| {
+                        let i: usize = event_target_value(&ev).parse().unwrap_or(0);
+                        let n = NamesInPrompt::ALL.get(i).copied().unwrap_or_default();
+                        ed.edit(|p| p.reply.names_in_prompt = n);
+                    }>
+                        {NamesInPrompt::ALL.iter().enumerate().map(|(i, n)| {
+                            let n = *n;
+                            view! { <option value=i.to_string() selected=move || names() == n>{n.label()}</option> }
+                        }).collect_view()}
+                    </select>
+                </Field>
             </div>
             <Show when=move || reasoning() != Reasoning::Off>
                 {check(|r| r.show_reasoning, |r, on| r.show_reasoning = on, "Show reasoning", INFO_SHOW_REASONING)}
             </Show>
             {check(|r| r.stream, |r, on| r.stream = on, "Stream replies as they're written", INFO_STREAM)}
-            {check(|r| r.names_in_prompt, |r, on| r.names_in_prompt = on, "Start each message in the prompt with its author's name (always with several characters)", INFO_NAMES)}
             {check(|r| r.strip_char_name, |r, on| r.strip_char_name = on, "Remove the character's name from the start of replies", INFO_STRIP_NAME)}
             {check(|r| r.squash_system, |r, on| r.squash_system = on, "Merge system messages that follow each other", INFO_SQUASH)}
         </section>

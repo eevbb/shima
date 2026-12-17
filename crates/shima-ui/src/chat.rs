@@ -696,7 +696,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                         tool(Some("/cast".into()), None, "Cast".into(), "The characters in this chat, and who replies")
                     } else {
                         tool(
-                            character_id.get().map(|c| format!("/characters/{c}?tab={}", character_tab.0.get())),
+                            character_id.get().map(|c| character_tab.href(c)),
                             Some("/characters"),
                             "Character".into(),
                             "This chat's character",
@@ -1026,6 +1026,11 @@ impl ChatCharacterTab {
         Self(RwSignal::new(tab))
     }
 
+    /// A character's page, at the tab last open.
+    pub fn href(self, id: Uuid) -> String {
+        format!("/characters/{id}?tab={}", self.0.get())
+    }
+
     pub fn set(self, tab: &str) {
         self.0.set(tab.to_owned());
         if let Ok(Some(s)) = window().local_storage() {
@@ -1067,6 +1072,13 @@ fn CastSection(ctx: Ctx) -> impl IntoView {
         <CastEditor
             members=ctx.members
             replies=Signal::derive(move || ctx.view.chat.with(|c| c.as_ref().map(|c| c.header.replies).unwrap_or_default()))
+            last_writer=Signal::derive(move || ctx.view.chat.with(|c| {
+                let c = c.as_ref()?;
+                match &c.messages.last()?.author {
+                    Author::Character { character_id, .. } => character_id.or(c.header.lead()),
+                    _ => None,
+                }
+            }))
             run=Callback::new(move |command| ctx.run(command))
             busy=Signal::derive(move || ctx.view.generation.with(Option::is_some))
             error=ctx.error
@@ -2042,6 +2054,9 @@ struct ChatScroll {
     /// under it (see `keep_still`). Trimmed away as you scroll back up, so
     /// it never shows as blank space.
     hold: StoredValue<i32>,
+    /// The first message in view and where its top was in the list: if
+    /// something above it changes size, it's kept where it was in the view.
+    seen: StoredValue<Option<(String, i32)>>,
 }
 
 impl ChatScroll {
@@ -2054,6 +2069,7 @@ impl ChatScroll {
             pinned: StoredValue::new(None),
             anchor: StoredValue::new(None),
             hold: StoredValue::new(0),
+            seen: StoredValue::new(None),
         };
 
         // Opening the chat, and messages being added or removed.
@@ -2125,6 +2141,9 @@ impl ChatScroll {
             if observer.with_value(Option::is_some) {
                 return;
             }
+            // Away from the bottom, what's in view stays put: something above
+            // it changing size (a new lead's notes, a picture loading) mustn't
+            // move it.
             let callback = Closure::<dyn FnMut()>::new(move || {
                 if !this.alive() {
                     return;
@@ -2132,6 +2151,8 @@ impl ChatScroll {
                 this.fit();
                 if this.at_bottom.get_value() && this.anchor.get_value().is_none() {
                     this.to_bottom();
+                } else {
+                    this.keep_seen();
                 }
             });
             if let Ok(ro) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
@@ -2168,6 +2189,7 @@ impl ChatScroll {
         if self.hold.get_value() > 0 {
             self.fit();
         }
+        self.note_seen();
         if let Some(el) = self.scroller.get_untracked() {
             if self.pinned.get_value() == Some(el.scroll_top()) {
                 return;
@@ -2219,21 +2241,54 @@ impl ChatScroll {
         // Where the message's top is in the view.
         let on_screen = msg.offset_top() - el.scroll_top();
         change();
-        self.later(move |_| {
-            let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked())
-            else {
-                return;
-            };
-            let Some(msg) = find(&el) else { return };
-            let top = msg.offset_top() - on_screen;
-            // How much room below the messages that position needs.
-            let below = top + el.client_height() - (el.scroll_height() - spacer.offset_height());
-            self.hold.set_value(below.max(0));
-            self.size_spacer();
-            el.set_scroll_top(top);
-            self.pinned.set_value(Some(el.scroll_top()));
-            self.at_bottom.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
-        });
+        self.later(move |s| s.put(&id.to_string(), on_screen));
+    }
+
+    /// Scroll so message `id`'s top is `on_screen` down the view, the spacer
+    /// holding any room that needs below the messages.
+    fn put(self, id: &str, on_screen: i32) {
+        let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked()) else {
+            return;
+        };
+        let msg = el.query_selector(&format!("[data-msg=\"{id}\"]")).ok().flatten();
+        let Some(msg) = msg.and_then(|m| m.dyn_into::<web_sys::HtmlElement>().ok()) else { return };
+        let top = msg.offset_top() - on_screen;
+        if top == el.scroll_top() {
+            return;
+        }
+        // How much room below the messages that position needs.
+        let below = top + el.client_height() - (el.scroll_height() - spacer.offset_height());
+        self.hold.set_value(below.max(0));
+        self.size_spacer();
+        el.set_scroll_top(top);
+        self.pinned.set_value(Some(el.scroll_top()));
+        self.at_bottom.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
+        self.note_seen();
+    }
+
+    /// Note the first message in view, and where it is in the list.
+    fn note_seen(self) {
+        let Some(el) = self.scroller.get_untracked() else { return };
+        let top = el.scroll_top();
+        let Ok(list) = el.query_selector_all("[data-msg]") else { return };
+        let seen = (0..list.length())
+            .filter_map(|i| list.item(i)?.dyn_into::<web_sys::HtmlElement>().ok())
+            .find(|m| m.offset_top() + m.offset_height() > top)
+            .and_then(|m| Some((m.get_attribute("data-msg")?, m.offset_top())));
+        self.seen.set_value(seen);
+    }
+
+    /// If what's above the message in view changed size, scroll by as much,
+    /// so it stays where it was.
+    fn keep_seen(self) {
+        let (Some((id, was)), Some(el)) = (self.seen.get_value(), self.scroller.get_untracked()) else {
+            return;
+        };
+        let msg = el.query_selector(&format!("[data-msg=\"{id}\"]")).ok().flatten();
+        let Some(msg) = msg.and_then(|m| m.dyn_into::<web_sys::HtmlElement>().ok()) else { return };
+        if msg.offset_top() != was {
+            self.put(&id, was - el.scroll_top());
+        }
     }
 
     /// Size the spacer so the anchored reply can sit at the top of the list,

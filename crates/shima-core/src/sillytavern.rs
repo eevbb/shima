@@ -9,7 +9,7 @@
 use serde_json::{Map, Value};
 use shima_protocol::Role;
 use shima_protocol::chat::Swipe;
-use shima_protocol::presets::{BlockKind, Preset, PromptBlock, Reasoning};
+use shima_protocol::presets::{BlockKind, NamesInPrompt, Preset, PromptBlock, Reasoning};
 use shima_protocol::regexes::{Affects, RegexFlags, RegexKind, RegexMode, RegexScript};
 
 use crate::lorebook::{Lorebook, LorebookEntry};
@@ -269,7 +269,7 @@ pub fn preset(value: &Value, name: &str) -> Result<Preset, ImportError> {
     }
     // 2 is "message content": `Name: ` before each message.
     if let Some(names) = int_of(value, "names_behavior") {
-        r.names_in_prompt = names == 2;
+        r.names_in_prompt = if names == 2 { NamesInPrompt::Always } else { NamesInPrompt::Never };
     }
     r.reasoning = match str_of(value, "reasoning_effort") {
         Some("min" | "low") => Reasoning::Low,
@@ -723,7 +723,9 @@ mod tests {
         assert_eq!(p.sampling.temperature, Some(0.9));
         assert_eq!(p.sampling.top_k, None);
         assert_eq!((p.sampling.context_tokens, p.sampling.max_tokens), (16000, 300));
-        assert!(!p.reply.stream && p.reply.names_in_prompt && p.reply.strip_char_name);
+        assert!(
+            !p.reply.stream && p.reply.names_in_prompt == NamesInPrompt::Always && p.reply.strip_char_name
+        );
         assert_eq!(p.reply.reasoning, Reasoning::High);
     }
 

@@ -452,7 +452,7 @@ async fn a_cast_replies_in_turn_each_as_itself() {
     let aki = state.characters.create(new("Aki")).await.unwrap();
     let ren = state.characters.create(new("Ren")).await.unwrap();
     let chat = state.chats.create(&state, &user, vec![aki, ren], None).await.unwrap();
-    assert_eq!(chat.title, "Chat with Aki and Ren");
+    assert!(chat.title.ends_with(" UTC"), "named for when ({})", chat.title);
     assert_eq!(chat.preview, "Aki waves.", "the lead greets");
 
     let mut c = Client::new();
@@ -494,7 +494,7 @@ async fn a_cast_replies_in_turn_each_as_itself() {
     let stop = messages[2].current().gen_info.as_ref().and_then(|g| g.finish_reason.clone());
     assert_eq!(stop.as_deref(), Some("stop_sequence"));
 
-    // Each reply's prompt is the speaker's, with names and the nudge last.
+    // Each reply's prompt is the speaker's, with the nudge last.
     let requests = mock.received_requests().await.unwrap();
     let request = |i: usize| -> Vec<String> {
         let body: serde_json::Value = serde_json::from_slice(&requests[i].body).unwrap();
@@ -507,12 +507,9 @@ async fn a_cast_replies_in_turn_each_as_itself() {
     };
     let (first, second) = (request(0), request(1));
     assert_eq!(first.last().unwrap(), "[Write the next reply only as Aki.]");
-    assert!(
-        first.contains(&"Aki: Aki waves.".to_owned()) && first.contains(&"Mo: Hi all".to_owned()),
-        "{first:?}"
-    );
+    assert!(first.contains(&"Aki waves.".to_owned()) && first.contains(&"Hi all".to_owned()), "{first:?}");
     assert_eq!(second.last().unwrap(), "[Write the next reply only as Ren.]");
-    assert!(second.contains(&"Aki: Sure.".to_owned()), "{second:?}");
+    assert!(second.contains(&"Sure.".to_owned()), "{second:?}");
 
     // One character on demand; another swipe keeps its writer.
     state
@@ -636,4 +633,10 @@ async fn a_cast_can_reply_all_in_one() {
     assert!(all.contains("Aki is here.") && all.contains("Ren is here."), "{texts:?}");
     assert_eq!(*texts.last().unwrap(), "[Write the next reply only as Aki and Ren.]");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_time_reads_as_a_date() {
+    assert_eq!(super::time_title(0), "1970/01/01 00:00:00");
+    assert_eq!(super::time_title(1_709_229_909_000), "2024/02/29 18:05:09");
 }
