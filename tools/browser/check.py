@@ -1065,10 +1065,7 @@ def check_chat_actions(s, ids):
             f"an earlier message: swipes list, add above, no swipe delete ({items})")
     swipes_item = page.locator(".action-menu [role=menuitem]", has_text="Swipes")
     note = swipes_item.locator(".note")
-    f.check(w, note.count() == 1 and note.inner_text().strip().isdigit() and note.locator("svg").count() == 1,
-            "the Swipes item shows how many there are, with the swipes icon")
-    f.check(w, note.evaluate("e => getComputedStyle(e.querySelector('svg')).color === getComputedStyle(e).color"),
-            "...in the same color as the number")
+    f.check(w, note.count() == 1 and note.inner_text().strip().isdigit(), "the Swipes item shows how many there are")
     swipes_item.click()
     modal = page.locator(".modal[aria-label=Swipes]")
     n = modal.locator(".swipe-item").count()
@@ -1473,7 +1470,7 @@ def check_importers(s, ids):
     msgs = page.locator("article.msg")
     f.check(w, msgs.count() == 2 and "Welcome back." in msgs.first.inner_text(), "a SillyTavern chat imports and opens")
     f.check(w, "Aki - tea" in page.locator(".chat-title").inner_text(), "named after its file")
-    f.check(w, msgs.first.locator(".swipe-count").count() == 0 and msgs.first.evaluate("e => e.classList.contains('char')"),
+    f.check(w, msgs.first.locator(".swipes").count() == 0 and msgs.first.evaluate("e => e.classList.contains('char')"),
             "its messages keep their authors")
     f.check(w, msgs.last.evaluate("e => e.classList.contains('user')") and "Mo" in msgs.last.locator(".name").inner_text(),
             "your messages are yours")
@@ -3181,16 +3178,55 @@ def check_layouts(s, ids):
         page.locator(".look-number input[aria-label='Size as a number']").fill("64")
         page.locator(".look-number input[aria-label='Size as a number']").press("Enter")
         f.check(w, wait_var(page, "--chat-avatar", "64px") and wait_var(page, "--avatar-ratio", "2 / 3"), "and the avatars changed")
+        has_class = lambda c, on=True: page.wait_for_function(
+            f"document.documentElement.classList.contains('{c}') === {'true' if on else 'false'}", timeout=3000) is not None
+        setting = lambda label: page.locator("label.look-setting", has=page.locator(".option-text > span:first-child", has_text=label)).locator("input[type=checkbox]")
+        setting("Tokens").uncheck()
+        setting("Swipe count").check()
+        f.check(w, has_class("hide-tokens") and has_class("hide-swipe-count", False), "message details can be hidden or shown")
+        setting("In the chat").uncheck()
+        f.check(w, has_class("hide-avatar") and page.locator(".look-number input[aria-label='Size as a number']").count() == 0,
+                "avatars can be hidden in the chat, and their size goes with them")
+        # An action dragged above the line becomes a button.
+        actions = page.locator(".action-order")
+        names = lambda: [t.strip() for t in actions.locator(".action-row").all_inner_texts()]
+        f.check(w, names()[0] == "Edit" and names()[1].startswith("Below"), f"Edit is a button to begin with ({names()})")
+        grip = actions.locator(".action-row", has_text="Branch from here").locator(".handle")
+        grip.scroll_into_view_if_needed()
+        top = actions.locator(".action-row").first.bounding_box()
+        drag(page, grip, top["y"] + 4)
+        page.mouse.up()
+        f.check(w, page.wait_for_function(
+            "document.querySelector('.action-order .action-row').textContent.includes('Branch')", timeout=3000) is not None,
+            f"actions can be reordered across the line ({names()})")
         wait_saved(page)
         mine = page.url.rsplit("/", 1)[1]
         saved = api.get(f"/api/layouts/{mine}").json()
         f.check(w, not saved["bubbles"] and saved["chat_width"] is None and saved["avatar_size"] == 64
-                and saved["message_gap"] == 20 and saved["bubble_width"] == "full" and not saved["borders"], f"it's saved as it's edited ({saved})")
+                and saved["message_gap"] == 20 and saved["bubble_width"] == "full" and not saved["borders"]
+                and saved["buttons"] == ["branch", "edit"] and "branch" not in saved["menu"]
+                and set(saved["hidden"]) == {"tokens", "avatar"}, f"it's saved as it's edited ({saved})")
         s.shot("layout-editor")
         page.locator(".page-head a[title=Back]").click()
         f.check(w, page.wait_for_function("document.documentElement.classList.contains('bubbles')", timeout=3000) is not None,
                 "leaving it goes back to the one in use")
         f.check(w, row("Bubbles (copy)").locator(".look-text", has_text="Built in").count() == 0, "changed ones don't")
+        # In a chat.
+        row("Bubbles (copy)").locator("button", has_text="Use").click()
+        f.check(w, has_class("hide-avatar"), "the changed one is used")
+        s.goto(f"/chat/{ids['chat']}")
+        msg = page.locator("article.msg").last
+        f.check(w, appears(msg.locator(".actions button[aria-label='Branch from here']"))
+                and msg.locator(".actions button[aria-label=Edit]").count() == 1, "its buttons are on messages")
+        f.check(w, not msg.locator(".msg-side").is_visible() and msg.locator(".msg-stats.inline").is_visible()
+                and msg.locator(".msg-stats.inline .stat-tokens").count() in (0, 1)
+                and not page.locator(".composer-avatar").is_visible(),
+                "without avatars, the stats are in the header")
+        msg.locator("header").evaluate("e => e.scrollIntoView({block: 'center'})")
+        s.shot("chat-no-avatars", whole=False)
+        s.goto("/layouts")
+        row("Bubbles").locator("button", has_text="Use").click()
+        f.check(w, has_class("hide-avatar", False), "and the other again")
         s.shot("layouts", whole=False)
         s.no_errors("layouts")
     finally:

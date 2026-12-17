@@ -1,6 +1,8 @@
 //! Layouts: how the app's parts are arranged and sized (colors and fonts
 //! are themes').
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -27,7 +29,79 @@ pub struct Layout {
     pub user_right: bool,
     /// How wide the chat is at most, in px; `None` = as wide as there's room.
     pub chat_width: Option<u32>,
+    /// What messages don't show.
+    pub hidden: BTreeSet<Detail>,
+    /// What can be done to a message: these as buttons on it, in order…
+    pub buttons: Vec<MessageAction>,
+    /// …and these in its ⋯ menu.
+    pub menu: Vec<MessageAction>,
     pub updated_at: u64,
+}
+
+/// Something a message shows besides its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Detail {
+    Avatar,
+    Time,
+    Provider,
+    StopReason,
+    Number,
+    Tokens,
+    Timer,
+    /// Its swipe count, on messages without the swipe arrows.
+    SwipeCount,
+}
+
+impl Detail {
+    pub const ALL: [Detail; 8] = [
+        Detail::Avatar,
+        Detail::Time,
+        Detail::Provider,
+        Detail::StopReason,
+        Detail::Number,
+        Detail::Tokens,
+        Detail::Timer,
+        Detail::SwipeCount,
+    ];
+
+    /// The page's class while it's hidden.
+    pub fn hidden_class(self) -> &'static str {
+        match self {
+            Detail::Avatar => "hide-avatar",
+            Detail::Time => "hide-time",
+            Detail::Provider => "hide-provider",
+            Detail::StopReason => "hide-stop-reason",
+            Detail::Number => "hide-number",
+            Detail::Tokens => "hide-tokens",
+            Detail::Timer => "hide-timer",
+            Detail::SwipeCount => "hide-swipe-count",
+        }
+    }
+}
+
+/// Something that can be done to a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageAction {
+    Edit,
+    /// The list of its swipes.
+    Swipes,
+    AddAbove,
+    Branch,
+    DeleteSwipe,
+    DeleteMessage,
+}
+
+impl MessageAction {
+    pub const ALL: [MessageAction; 6] = [
+        MessageAction::Edit,
+        MessageAction::Swipes,
+        MessageAction::AddAbove,
+        MessageAction::Branch,
+        MessageAction::DeleteSwipe,
+        MessageAction::DeleteMessage,
+    ];
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +139,9 @@ impl Default for Layout {
             message_gap: 8,
             user_right: false,
             chat_width: Some(900),
+            hidden: BTreeSet::from([Detail::SwipeCount]),
+            buttons: vec![MessageAction::Edit],
+            menu: MessageAction::ALL[1..].to_vec(),
             updated_at: 0,
         }
     }
@@ -105,6 +182,21 @@ impl Layout {
         self.avatar_corners = self.avatar_corners.min(50);
         self.message_gap = self.message_gap.min(MESSAGE_GAPS.1);
         self.chat_width = self.chat_width.map(|w| w.clamp(CHAT_WIDTHS.0, CHAT_WIDTHS.1));
+        // Each action once: as a button, or else in the menu.
+        let mut seen = Vec::new();
+        self.buttons.retain(|a| {
+            !seen.contains(a) && {
+                seen.push(*a);
+                true
+            }
+        });
+        self.menu.retain(|a| {
+            !seen.contains(a) && {
+                seen.push(*a);
+                true
+            }
+        });
+        self.menu.extend(MessageAction::ALL.into_iter().filter(|a| !seen.contains(a)));
         self
     }
 
@@ -145,6 +237,7 @@ impl Layout {
         if self.user_right {
             out.push("user-right");
         }
+        out.extend(self.hidden.iter().map(|d| d.hidden_class()));
         out
     }
 }
@@ -161,14 +254,32 @@ mod tests {
             "--chat-avatar: 80px; --avatar-ratio: 2 / 3; --avatar-round: 0.16; --chat-width: 900px; \
              --message-gap: 8px;"
         );
-        assert!(rows.classes().is_empty());
-        assert_eq!(built_in()[1].classes(), ["bubbles", "message-borders", "user-right"]);
-        let plain = Layout { bubble_width: BubbleWidth::Full, message_gap: 99, ..Layout::default() };
-        assert_eq!(plain.classes(), ["wide-bubbles"]);
+        assert_eq!(rows.classes(), ["hide-swipe-count"]);
+        assert_eq!(built_in()[1].classes(), ["bubbles", "message-borders", "user-right", "hide-swipe-count"]);
+        let plain = Layout {
+            bubble_width: BubbleWidth::Full,
+            message_gap: 99,
+            hidden: BTreeSet::from([Detail::Tokens, Detail::Avatar]),
+            ..Layout::default()
+        };
+        assert_eq!(plain.classes(), ["wide-bubbles", "hide-avatar", "hide-tokens"]);
         assert_eq!(plain.clamped().message_gap, MESSAGE_GAPS.1);
         let wide = Layout { chat_width: None, avatar_size: 1, ..Layout::default() }.clamped();
         assert!(wide.css().contains("--chat-width: none;"));
         assert_eq!(wide.avatar_size, AVATAR_SIZES.0);
         assert!(rows.looks_like(&Layout { name: "Other".into(), ..rows.clone() }));
+    }
+
+    #[test]
+    fn each_action_once() {
+        use MessageAction::*;
+        let l = Layout {
+            buttons: vec![Branch, Edit, Branch],
+            menu: vec![Edit, DeleteMessage],
+            ..Layout::default()
+        }
+        .clamped();
+        assert_eq!(l.buttons, [Branch, Edit]);
+        assert_eq!(l.menu, [DeleteMessage, Swipes, AddAbove, DeleteSwipe]);
     }
 }

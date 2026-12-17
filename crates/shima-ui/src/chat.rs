@@ -14,6 +14,7 @@ use shima_protocol::chat::{
     Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply, more_reasoning,
     more_reasoning_ms,
 };
+use shima_protocol::layouts::{Layout, MessageAction};
 use shima_protocol::presets::{AssembledPrompt, MessageTokens};
 use shima_protocol::regexes::UsedRegex;
 use shima_protocol::settings::{Persona, UserSettings};
@@ -29,6 +30,8 @@ use crate::chat_info::{ContextRing, MessageStats, live_tokens, reply_icons};
 use crate::chats::{Avatar, character_avatar};
 use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
+use crate::layout::action_look;
+use crate::looks::Looks;
 use crate::lorebooks::{Locked, LockedBook, LoreSwitch, LorebookPicker};
 use crate::markdown::to_html;
 use crate::panel::{Here, SidePanel, close_chat_href, links};
@@ -1190,9 +1193,9 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let drag = SwipeDrag::new();
     drag.listen(&ctx);
 
-    let text_for_edit = message.text().to_owned();
-    let start_edit = move |_| {
-        let text = text_for_edit.clone();
+    let text_for_edit = StoredValue::new(message.text().to_owned());
+    let start_edit = move || {
+        let text = text_for_edit.get_value();
         let drafts = ctx.drafts;
         ctx.scroll.keep_still(id, move || {
             drafts.update(|d| {
@@ -1210,38 +1213,69 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             }
         });
     };
-    let menu = move || {
-        let mut items = vec![
-            MenuItem::new("Swipes", Ic::Document, move || ctx.swipe_list.set(Some(id)))
-                .note(count.to_string(), Some(Ic::Swipes)),
-            MenuItem::new("Add a message above", Ic::InsertAbove, move || ctx.insert_above(id)),
-            MenuItem::new("Branch from here", Ic::Branch, branch),
-        ];
-        // Swipes belong to the last message (the one replies swipe).
-        if count > 1 && is_last.get_untracked() {
-            items.push(
-                MenuItem::new("Delete this swipe", Ic::Trash, move || {
+    // Each action, if it can be done to this message.
+    let action = move |a: MessageAction| {
+        let (label, icon) = action_look(a);
+        match a {
+            MessageAction::Edit => Some(MenuItem::new(label, icon, start_edit)),
+            MessageAction::Swipes => Some(
+                MenuItem::new(label, icon, move || ctx.swipe_list.set(Some(id)))
+                    .note(count.to_string(), None),
+            ),
+            MessageAction::AddAbove => Some(MenuItem::new(label, icon, move || ctx.insert_above(id))),
+            MessageAction::Branch => Some(MenuItem::new(label, icon, branch)),
+            // Swipes belong to the last message (the one replies swipe).
+            MessageAction::DeleteSwipe => (count > 1 && is_last.get_untracked()).then(|| {
+                MenuItem::new(label, icon, move || {
                     confirm("Delete the swipe shown? The others stay.", Yes::Danger("Delete"), move || {
                         ctx.run(ChatCommand::DeleteSwipe { message_id: id, swipe: active });
                     });
                 })
+                .danger()
+            }),
+            MessageAction::DeleteMessage => Some(
+                MenuItem::new(label, icon, move || {
+                    let question = if count > 1 {
+                        format!("Delete this message, with all {count} of its swipes?")
+                    } else {
+                        "Delete this message?".to_owned()
+                    };
+                    confirm(question, Yes::Danger("Delete"), move || {
+                        ctx.run(ChatCommand::DeleteMessage { message_id: id });
+                    });
+                })
                 .danger(),
-            );
+            ),
         }
-        items.push(
-            MenuItem::new("Delete message", Ic::Trash, move || {
-                let question = if count > 1 {
-                    format!("Delete this message, with all {count} of its swipes?")
-                } else {
-                    "Delete this message?".to_owned()
-                };
-                confirm(question, Yes::Danger("Delete"), move || {
-                    ctx.run(ChatCommand::DeleteMessage { message_id: id });
-                });
+    };
+    // Which are buttons and which are in the menu (the layout's).
+    let looks = expect_context::<Looks<Layout>>();
+    let arranged = Memo::new(move |_| {
+        let l = looks.shown();
+        (l.buttons, l.menu)
+    });
+    let buttons = move || {
+        is_last.track();
+        arranged
+            .get()
+            .0
+            .into_iter()
+            .filter_map(action)
+            .map(|item| {
+                let MenuItem { label, icon, danger, action, .. } = item;
+                view! {
+                    <button class="icon" class:danger=danger title=label.clone() aria-label=label
+                        on:click=move |_| action.run(())>
+                        <Icon icon />
+                    </button>
+                }
             })
-            .danger(),
-        );
-        items
+            .collect_view()
+    };
+    let menu = move || arranged.get_untracked().1.into_iter().filter_map(action).collect::<Vec<_>>();
+    let has_menu = move || {
+        is_last.track();
+        arranged.with(|(_, m)| m.iter().any(|a| action(*a).is_some()))
     };
 
     let generating = move || ctx.view.generation.with(Option::is_some);
@@ -1302,6 +1336,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         None => gen_info.as_ref().map(|g| crate::util::ms_to_js(g.elapsed_ms) / 1000.0),
     });
     let gen_info = swipe.gen_info.clone();
+    let place = Signal::derive(move || ctx.view.chat.with(|c| c.as_ref().and_then(|c| c.index_of(id))));
     let time_title = match &swipe.gen_info {
         Some(g) => format!("{} · {} · {}", when(created), g.connection, g.model),
         None => when(created),
@@ -1377,11 +1412,20 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             } else {
                 view! {
                     <span class="name">{name.clone()}</span>
-                    <span class="muted small nowrap" title=time_title.clone()>{move || ago(created)}</span>
+                    <span class="muted small nowrap msg-time" title=time_title.clone()>{move || ago(created)}</span>
                     {gen_info.as_ref().map(reply_icons)}
+                    // The swipe count, where the swipe arrows aren't.
+                    {move || (count > 1 && !is_last.get()).then(|| view! {
+                        <button class="swipe-count msg-swipe-count" title="All swipes"
+                            on:click=move |_| ctx.swipe_list.set(Some(id))>
+                            {format!("{}/{}", active + 1, count)}
+                        </button>
+                    })}
+                    // Without avatars, the stats under them are here.
+                    <MessageStats inline=true place tokens took />
                     <span class="actions">
-                        <button class="icon" title="Edit" on:click=start_edit.clone()><Icon icon=Ic::Edit /></button>
-                        <Menu items=menu title="More for this message" />
+                        {buttons}
+                        {move || has_menu().then(|| view! { <Menu items=menu title="More for this message" /> })}
                     </span>
                 }
                 .into_any()
@@ -1414,11 +1458,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                     view! { <Avatar name=name.clone() url /> }
                 }
             }
-            <MessageStats
-                place=Signal::derive(move || ctx.view.chat.with(|c| c.as_ref().and_then(|c| c.index_of(id))))
-                tokens
-                took
-            />
+            <MessageStats place tokens took />
             </div>
             <div class="body">
                 <header>{header}</header>

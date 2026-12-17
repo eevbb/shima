@@ -60,6 +60,8 @@ pub enum Ic {
     /// A new swipe.
     Regenerate,
     Swipes,
+    /// Delete one swipe: the stack of cards, the front one crossed out.
+    DeleteSwipe,
     /// A regex script: `.*`.
     Regex,
     Palette,
@@ -116,6 +118,9 @@ impl Ic {
             // A stack of cards.
             Ic::Swipes => {
                 "M8 4h12a1 1 0 0 1 1 1v12M4 8h12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"
+            }
+            Ic::DeleteSwipe => {
+                "M8 4h12a1 1 0 0 1 1 1v12M4 8h12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1zM7.5 11.5l5 5M12.5 11.5l-5 5"
             }
             Ic::Regenerate => {
                 "M3 12a9 9 0 0 1 15.36-6.36L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16M3 21v-5h5"
