@@ -50,6 +50,10 @@ pub trait Item: Clone + PartialEq + Serialize + DeserializeOwned + Send + Sync +
     fn built_in() -> Vec<Self>;
     /// It made valid and tidy, or why it can't be.
     fn tidy(self) -> Result<Self, String>;
+    /// It with what has no effect left out, to compare it by what it does.
+    fn effective(self) -> Self {
+        self
+    }
     fn library(state: &AppState) -> &Library<Self>;
 }
 
@@ -233,10 +237,10 @@ impl<T: Item> Library<T> {
     }
 }
 
-/// `item`'s content: what it is, its id, when it was saved and its link
+/// `item`'s content: what it does, its id, when it was saved and its link
 /// aside.
 fn content<T: Item>(item: &T) -> T {
-    let mut c = item.clone();
+    let mut c = item.clone().effective();
     c.set_id(Uuid::nil());
     c.set_updated(0);
     c.set_built_in(None);
@@ -299,6 +303,17 @@ impl Item for Theme {
         }
         self.style = self.style.clamped();
         Ok(self)
+    }
+
+    /// A blur kept for a color that isn't set (its toggle remembers it)
+    /// blurs nothing.
+    fn effective(mut self) -> Self {
+        let inert: Vec<String> =
+            self.colors.blurred.iter().filter(|v| !self.colors.blurs(v)).cloned().collect();
+        for v in inert {
+            self.colors.blurred.remove(&v);
+        }
+        self
     }
 
     fn library(state: &AppState) -> &Library<Self> {
@@ -424,6 +439,11 @@ mod tests {
         changed.colors.text = "#123456".into();
         assert_eq!(store.update(one.id, changed).await.unwrap().built_in, None);
         assert_eq!(store.update(one.id, one.clone()).await.unwrap().built_in, Some(one.id));
+        // A blur for a color it doesn't set blurs nothing: still linked.
+        assert_eq!(one.colors.chat_background, None);
+        let mut inert = one.clone();
+        inert.colors.blurred.insert("--chat-bg".into());
+        assert_eq!(store.update(one.id, inert).await.unwrap().built_in, Some(one.id));
         // Had again while it's here: another item, linked too.
         let again = store.restore(one.id).await.unwrap();
         assert_ne!(again.id, one.id);
