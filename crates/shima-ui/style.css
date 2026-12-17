@@ -701,9 +701,10 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
 /* Without avatars (a layout's), no column beside messages: their stats go
    under them (`.msg-foot`). */
 .hide-avatar :is(.msg-side, .composer-avatar), .layout-sketch.hide-avatar .sketch-avatar { display: none; }
-/* The bottom of a message: its stats, and across from them its swipes. */
-/* Out toward the message's edges, apart from its text. */
-.msg-foot { display: flex; align-items: center; gap: var(--sp-2); margin: auto calc(-1 * var(--sp-2)) -6px; }
+/* The bottom of a message: its stats, and across from them its swipes;
+   out toward the message's edges, apart from its text. The stats, shorter
+   than the swipes' buttons, sit down at the edge. */
+.msg-foot { display: flex; align-items: flex-end; gap: var(--sp-2); margin: auto calc(-1 * var(--sp-2)) -6px; }
 .msg-foot:not(:has(> .swipes, > .msg-stats > *)) { display: none; }
 .msg-foot .msg-stats { flex-direction: row; gap: var(--sp-2); font-size: 0.68rem; }
 .msg-foot .swipes { margin-left: auto; }

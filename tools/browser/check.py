@@ -3224,11 +3224,12 @@ def check_layouts(s, ids):
         f.check(w, not msg.locator(".msg-side").is_visible() and not page.locator(".composer-avatar").is_visible(),
                 "without avatars, there's no column beside messages")
         boxes = foot.evaluate("""e => [e.querySelector('.msg-stats'), e.querySelector('.swipes')].map(x => {
-            const r = x.getBoundingClientRect(); return [r.left, r.right, r.top + r.height / 2].map(Math.round); })""")
+            const r = x.getBoundingClientRect(); return [r.left, r.right, r.bottom].map(Math.round); })""")
         (st_l, st_r, st_y), (sw_l, sw_r, sw_y) = boxes
         stats_flow = foot.locator(".msg-stats").evaluate("e => getComputedStyle(e).flexDirection")
-        f.check(w, st_r < sw_l and abs(st_y - sw_y) <= 2 and stats_flow == "row",
-                f"the stats go under the message in a line, across from the swipes ({boxes}, {stats_flow})")
+        edge = round(msg.bounding_box()["y"] + msg.bounding_box()["height"])
+        f.check(w, st_r < sw_l and st_y == sw_y and 0 < edge - st_y <= 8 and stats_flow == "row",
+                f"the stats go under the message in a line, across from the swipes, near its edge ({boxes}, {edge}, {stats_flow})")
         mine = page.locator("article.msg.user .body > .msg-foot:has(.msg-stats > *)").last
         if mine.count():
             flow = mine.evaluate("e => getComputedStyle(e).flexDirection")
