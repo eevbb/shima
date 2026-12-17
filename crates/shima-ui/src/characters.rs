@@ -18,6 +18,7 @@ use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
 use crate::chats::{Avatar, by_activity, character_avatar, chat_list, chats_href, start_chat};
 use crate::dialog::{Yes, confirm};
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker, LorebookRow};
+use crate::markdown::to_html;
 use crate::panel::{Here, links, with_param};
 use crate::recent::recent;
 use crate::regexes::RegexPicker;
@@ -1051,57 +1052,52 @@ fn CharacterForm(
         }
     };
 
-    let greeting_indices = move || (0..greeting_list.with(Vec::len)).collect::<Vec<usize>>();
-    let greeting_row = move |i: usize| {
-        let value = move || greeting_list.with(|a| a.get(i).cloned().unwrap_or_default());
-        let on_input = move |ev: leptos::ev::Event| {
-            let v = event_target_value(&ev);
-            greeting_list.update(|a| {
-                if let Some(s) = a.get_mut(i) {
-                    *s = v;
-                }
-            });
-        };
-        let remove = move |_| {
-            greeting_list.update(|a| {
-                if i < a.len() {
-                    a.remove(i);
-                }
-            });
-        };
-        // Rows are keyed by position: moving one swaps the texts.
-        let swap = move |with: usize| {
-            greeting_list.update(|a| {
-                if i < a.len() && with < a.len() {
-                    a.swap(i, with);
-                }
-            });
-        };
-        let last = move || greeting_list.with(Vec::len).saturating_sub(1);
-        let tokens = move || {
-            count_of(PROMPT_FIELDS.len() + i, value()).map(|t| view! { <span class="tag tokens">{t}</span> })
-        };
-        view! {
-            <div class="greeting">
-                <div class="row-between small">
-                    <span class="muted">{if i == 0 { "First greeting".to_owned() } else { format!("Greeting {}", i + 1) }}</span>
-                    {tokens}
-                </div>
-                <div class="row top">
-                    <textarea class="grow fold-empty" placeholder=" " rows=4 aria-label=format!("Greeting {}", i + 1) prop:value=value on:input=on_input></textarea>
-                    <div class="icon-column">
-                        <button type="button" class="icon" title="Remove" on:click=remove><Icon icon=Ic::Close /></button>
-                        <button type="button" class="icon" title="Move up" disabled=i == 0 on:click=move |_| swap(i.wrapping_sub(1))>
-                            <Icon icon=Ic::Up />
-                        </button>
-                        <button type="button" class="icon" title="Move down" disabled={move || i >= last()} on:click=move |_| swap(i + 1)>
-                            <Icon icon=Ic::Down />
-                        </button>
-                    </div>
-                </div>
-            </div>
+    // One greeting at a time, as a message's swipes are; the list has them all.
+    let at = RwSignal::new(0_usize);
+    let listing = RwSignal::new(false);
+    let greetings = move || greeting_list.with(Vec::len);
+    // Back within the list when it gets shorter.
+    Effect::new(move |_| {
+        let last = greetings().saturating_sub(1);
+        if at.get_untracked() > last {
+            at.set(last);
         }
+    });
+    let greeting = move || greeting_list.with(|a| a.get(at.get()).cloned().unwrap_or_default());
+    // With none yet, typing makes the first.
+    let on_greeting = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        let i = at.get_untracked();
+        greeting_list.update(|a| match a.get_mut(i) {
+            Some(s) => *s = v,
+            None => a.push(v),
+        });
     };
+    let greeting_nav = ViewFn::from(move || {
+        view! {
+            <div class="swipes">
+                <button type="button" class="icon" title="Previous greeting" disabled=move || at.get() == 0
+                    on:click=move |_| at.update(|i| *i = i.saturating_sub(1))>
+                    <Icon icon=Ic::Back />
+                </button>
+                <button type="button" class="swipe-count" title="All greetings" on:click=move |_| listing.set(true)>
+                    {move || format!("{}/{}", at.get() + 1, greetings().max(1))}
+                </button>
+                <button type="button" class="icon" title="Next greeting" disabled={move || at.get() + 1 >= greetings()}
+                    on:click=move |_| at.update(|i| *i += 1)>
+                    <Icon icon=Ic::Forward />
+                </button>
+                <button type="button" class="icon" title="Add a greeting"
+                    on:click=move |_| {
+                        greeting_list.update(|a| a.push(String::new()));
+                        at.set(greetings() - 1);
+                    }>
+                    <Icon icon=Ic::Plus />
+                </button>
+            </div>
+            {move || count_of(PROMPT_FIELDS.len() + at.get(), greeting()).map(|t| view! { <span class="tag tokens">{t}</span> })}
+        }
+    });
 
     view! {
         <div class="card stack">
@@ -1132,20 +1128,14 @@ fn CharacterForm(
             {area(0, "", 8)}
             {area(1, "", 3)}
             {area(2, "", 3)}
-            <details class="field greetings">
-                <summary class="field-head">
-                    <span class="field-label">{move || match greeting_list.with(|g| g.iter().filter(|t| !t.trim().is_empty()).count()) {
-                        0 => "Greetings".to_owned(),
-                        n => format!("Greetings ({n})"),
-                    }}</span>
-                </summary>
-                <div class="stack" role="group" aria-label="Greetings">
-                    <For each=greeting_indices key=|i| *i children=greeting_row />
-                    <button type="button" class="secondary small" on:click=move |_| greeting_list.update(|a| a.push(String::new()))>
-                        "Add a greeting"
-                    </button>
-                </div>
-            </details>
+            <Field label="Greetings" group=true class="greetings" badge=greeting_nav>
+                <textarea class="fold-empty" placeholder=" " rows=4
+                    aria-label=move || if at.get() == 0 { "First greeting".to_owned() } else { format!("Greeting {}", at.get() + 1) }
+                    prop:value=greeting on:input=on_greeting></textarea>
+            </Field>
+            <Show when=move || listing.get()>
+                <GreetingList list=greeting_list at on_close=move || listing.set(false) />
+            </Show>
             {area(3, "Start each example with `<START>`. They're left out, last first, when the chat needs the room.", 6)}
             {area(4, "Replaces the preset's main prompt. Write `{{original}}` where its text should go.", 3)}
             {area(5, "Replaces the preset's post-history instructions. Write `{{original}}` where its text should go.", 3)}
@@ -1160,5 +1150,106 @@ fn CharacterForm(
                 </Field>
             </div>
         </div>
+    }
+}
+
+/// Every greeting: to read, reorder, pick to edit, add or delete.
+#[component]
+fn GreetingList(
+    list: RwSignal<Vec<String>>,
+    at: RwSignal<usize>,
+    on_close: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    // Moved, the one being edited stays so.
+    let swap = move |i: usize, j: usize| {
+        list.update(|a| a.swap(i, j));
+        at.update(|k| {
+            if *k == i {
+                *k = j;
+            } else if *k == j {
+                *k = i;
+            }
+        });
+    };
+    let remove = move |i: usize| {
+        list.update(|a| {
+            if i < a.len() {
+                a.remove(i);
+            }
+        });
+        at.update(|k| {
+            if *k > i {
+                *k -= 1;
+            }
+        });
+    };
+    let rows = move || {
+        let all = list.get();
+        let count = all.len();
+        all.into_iter()
+            .enumerate()
+            .map(|(i, text)| {
+                let editing = i == at.get();
+                let empty = text.trim().is_empty();
+                view! {
+                    <li class="swipe-item" class:shown=editing>
+                        <div class="swipe-head">
+                            <span class="swipe-title">
+                                <strong>{if i == 0 { "First greeting".to_owned() } else { format!("Greeting {}", i + 1) }}</strong>
+                                {editing.then(|| view! { <span class="tag">"editing"</span> })}
+                            </span>
+                            <span class="swipe-actions">
+                                <button type="button" class="icon" title="Edit this greeting" disabled=editing
+                                    on:click=move |_| {
+                                        at.set(i);
+                                        on_close();
+                                    }>
+                                    <Icon icon=Ic::Check />
+                                </button>
+                                <button type="button" class="icon" title="Move up" disabled=i == 0 on:click=move |_| swap(i, i - 1)>
+                                    <Icon icon=Ic::Up />
+                                </button>
+                                <button type="button" class="icon" title="Move down" disabled=i + 1 == count on:click=move |_| swap(i, i + 1)>
+                                    <Icon icon=Ic::Down />
+                                </button>
+                                <button type="button" class="icon" title="Delete this greeting"
+                                    on:click=move |_| if empty {
+                                        remove(i);
+                                    } else {
+                                        confirm("Delete this greeting?", Yes::Danger("Delete"), move || remove(i));
+                                    }>
+                                    <Icon icon=Ic::Trash />
+                                </button>
+                            </span>
+                        </div>
+                        // Roughly past the height it's cut to: fade it out.
+                        <div class="swipe-text" class:long={text.len() > 420 || text.lines().count() > 6}>
+                            {if empty {
+                                view! { <p class="muted">"(empty)"</p> }.into_any()
+                            } else {
+                                view! { <div class="text" inner_html=to_html(&text)></div> }.into_any()
+                            }}
+                        </div>
+                    </li>
+                }
+            })
+            .collect_view()
+    };
+    view! {
+        <Modal title="Greetings" class="wide" on_close>
+            {move || (list.with(Vec::is_empty)).then(|| view! { <p class="muted">"No greetings yet."</p> })}
+            <ul class="swipe-items">{rows}</ul>
+            <div class="row">
+                <button type="button" class="secondary" title="Add an empty greeting at the end, and edit it"
+                    on:click=move |_| {
+                        list.update(|a| a.push(String::new()));
+                        at.set(list.with_untracked(Vec::len) - 1);
+                        on_close();
+                    }>
+                    <Icon icon=Ic::Plus />
+                    "New greeting"
+                </button>
+            </div>
+        </Modal>
     }
 }

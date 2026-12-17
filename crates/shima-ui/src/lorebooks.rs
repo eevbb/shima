@@ -16,12 +16,13 @@ use uuid::Uuid;
 use crate::api::{self, SaveError, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
 use crate::dialog::{Yes, confirm};
+use crate::fold::Fold;
 use crate::panel::links;
 use crate::recent::recent;
 use crate::socket::Socket;
 use crate::tokens::{token_counts, tokens_label};
 use crate::ui::{
-    Actions, Field, Fold, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick, Reorder, SearchList, num,
+    Actions, Field, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick, Reorder, SearchList, num,
 };
 use crate::util::{chosen_file, plural};
 

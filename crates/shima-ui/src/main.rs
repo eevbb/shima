@@ -12,6 +12,7 @@ mod chats;
 mod color_picker;
 mod connections;
 mod dialog;
+mod fold;
 mod highlight;
 mod history;
 mod inspector;
@@ -51,6 +52,7 @@ fn main() {
     console_error_panic_hook::set_once();
     history::install();
     markdown::install_copy_buttons();
+    fold::install_details();
     track_visual_viewport();
     leptos::mount::mount_to_body(App);
 }

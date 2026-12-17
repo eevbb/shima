@@ -987,8 +987,8 @@ def check_personas(s, ids):
     f.check(w, page.locator(".persona.open", has_text="Sir Reginald").count() == 1, "clicking one opens it")
     page.wait_for_timeout(300)  # opened all the way, so it has somewhere to fold shut from
     page.locator("button", has_text="New persona").click()
-    f.check(w, page.locator(".fold:not(.shut) > .persona-body").count() == 1, "only one is open at a time")
-    folding = page.locator(".fold.shut > .persona-body").count()
+    f.check(w, page.locator(".persona.open .persona-body").count() == 1, "only one is open at a time")
+    folding = page.locator(".persona:not(.open) .persona-body").count()
     page.wait_for_timeout(400)
     f.check(w, folding == 1 and page.locator(".persona-body").count() == 1, f"the other folds shut, then is gone ({folding})")
     # So do <details>: partway open, then partway shut.
@@ -996,15 +996,18 @@ def check_personas(s, ids):
         const d = document.createElement('details');
         d.innerHTML = '<summary>More</summary><div style="height: 200px"></div>';
         document.querySelector('.page').append(d);
-        const h = () => parseFloat(getComputedStyle(d, '::details-content').height);
-        const later = () => new Promise(r => setTimeout(r, 90));
-        d.open = true; await later(); const opening = h();
+        const h = () => d.getBoundingClientRect().height, later = () => new Promise(r => setTimeout(r, 90));
+        const shut = h();
+        d.querySelector('summary').click(); await later(); const opening = h();
         await later(); await later(); const open = h();
-        d.open = false; await later(); const shutting = h();
+        d.querySelector('summary').click(); await later(); const shutting = h(), still = d.open;
+        await later(); await later(); const after = [h(), d.open];
         d.remove();
-        return [opening, open, shutting];
+        return [shut, opening, open, shutting, still, after];
     }""")
-    f.check(w, 0 < heights[0] < 200 and heights[1] == 200 and 0 < heights[2] < 200, f"<details> fold open and shut ({heights})")
+    shut, opening, full, shutting, still, after = heights
+    f.check(w, shut < opening < full and full >= shut + 200 and shut < shutting < full and still and after == [shut, False],
+            f"<details> fold open and shut ({heights})")
     new = page.locator(".persona.open")
     new.locator("label", has_text="Name").locator("input").fill("Vex")
     new.locator("label", has_text="Description").locator("textarea").fill("A thief.")
@@ -2625,16 +2628,33 @@ def check_character_page(s, ids):
     example.fill("")
     f.check(w, page.get_by_text("New chats open with the first").count() == 0, "no greetings explanation")
     f.check(w, page.locator(".field-label", has_text="First message").count() == 0, "no separate first message field")
-    page.locator("details.greetings > summary").click()
-    rows = page.locator("[role=group][aria-label=Greetings] .row.top")
-    first = rows.nth(0).locator("textarea").input_value()
-    f.check(w, rows.count() == 1 and first.startswith(GREETING[:20]), f"the card's greeting is the first ({rows.count()} rows)")
-    page.locator("button", has_text="Add a greeting").click()
-    rows.nth(1).locator("textarea").fill("Second")
-    f.check(w, rows.nth(0).locator("button[title='Move up']").is_disabled(), "the first greeting can't move up")
-    rows.nth(1).locator("button[title='Move up']").click()
-    order = [rows.nth(i).locator("textarea").input_value() for i in range(2)]
-    f.check(w, order == ["Second", first], f"greetings move up ({[o[:12] for o in order]})")
+    # Greetings: one at a time, as swipes are.
+    greetings = page.locator(".field.greetings")
+    box, count = greetings.locator("textarea"), greetings.locator(".swipe-count")
+    first = box.input_value()
+    f.check(w, count.inner_text() == "1/1" and first.startswith(GREETING[:20]),
+            f"the card's greeting is the first ({count.inner_text()})")
+    f.check(w, greetings.locator("button[title='Previous greeting']").is_disabled()
+            and greetings.locator("button[title='Next greeting']").is_disabled(), "with one, no arrows to go by")
+    greetings.locator("button[title='Add a greeting']").click()
+    f.check(w, count.inner_text() == "2/2" and box.input_value() == "", f"adding one shows it, empty ({count.inner_text()})")
+    box.fill("Second")
+    greetings.locator("button[title='Previous greeting']").click()
+    f.check(w, count.inner_text() == "1/2" and box.input_value() == first, "the arrows go between them")
+    # The list: to reorder, and to pick one.
+    count.click()
+    items = page.locator(".modal .swipe-item")
+    f.check(w, items.count() == 2 and items.nth(0).locator(".tag", has_text="editing").count() == 1,
+            "the list has them all, the one edited marked")
+    f.check(w, items.nth(0).locator("button[title='Move up']").is_disabled(), "the first greeting can't move up")
+    items.nth(1).locator("button[title='Move up']").click()
+    f.check(w, page.locator(".modal .swipe-title strong").all_inner_texts() == ["First greeting", "Greeting 2"]
+            and "Second" in items.nth(0).inner_text() and items.nth(1).locator(".tag", has_text="editing").count() == 1,
+            f"greetings move up, the one edited with them ({[t[:40] for t in items.all_inner_texts()]})")
+    s.shot("character-greetings-list", whole=False)
+    items.nth(0).locator("button[title='Edit this greeting']").click()
+    f.check(w, page.locator(".modal").count() == 0 and count.inner_text() == "1/2" and box.input_value() == "Second",
+            "picking one edits it")
     s.shot("character-greetings", whole=False)
     wait_saved(page)
     saved = s.context.request.get(f"/api/characters/{ids['aki']}").json()["fields"]
@@ -2668,12 +2688,8 @@ def check_character_editor(s, ids):
     field("System prompt").locator(".tag.tokens").wait_for(timeout=5000)
     page.wait_for_function(f"!document.querySelector('.token-totals').innerText.includes({json.dumps(text)})", timeout=5000)
     f.check(w, totals.inner_text() != text, f"the totals follow ({totals.inner_text()!r})")
-    # Greetings are folded, saying how many there are.
-    fold = page.locator("details.greetings")
-    f.check(w, fold.evaluate("e => !e.open") and re.search(r"Greetings \(\d+\)", fold.locator("summary").inner_text()),
-            f"greetings start folded, with a count ({fold.locator('summary').inner_text()!r})")
-    fold.locator("summary").click()
-    f.check(w, fold.locator(".greeting .tag.tokens").count() >= 1, "each greeting shows its tokens")
+    # Greetings: the one shown, with its tokens.
+    f.check(w, page.locator(".field.greetings .field-head .tag.tokens").count() == 1, "the greeting shows its tokens")
     # Tags are chips.
     tags = field("Tags")
     tags.locator("input[aria-label='Add a tag']").fill("fox, shrine")

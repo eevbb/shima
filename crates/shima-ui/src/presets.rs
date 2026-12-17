@@ -22,6 +22,7 @@ use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
 use crate::block_order::{self, Layout, Row, Slot, is_history};
 use crate::chats::{chat_avatar, chat_list};
 use crate::dialog::{Yes, confirm};
+use crate::fold::Fold;
 use crate::inspector::PromptInspector;
 use crate::panel::links;
 use crate::recent::recent;
@@ -29,7 +30,7 @@ use crate::regexes::RegexPicker;
 use crate::socket::Socket;
 use crate::tokens::token_counts;
 use crate::ui::{
-    Actions, Choose, Field, FieldLabel, Fold, Hint, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick,
+    Actions, Choose, Field, FieldLabel, Hint, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick,
     RangeField, Stepper, num, rich,
 };
 use crate::util::{chosen_file, new_id};

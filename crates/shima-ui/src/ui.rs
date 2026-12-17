@@ -157,57 +157,6 @@ impl Ic {
     }
 }
 
-/// Its children while `open`, folding open and shut (as `<details>` do):
-/// made when it opens, and kept while it folds shut.
-#[component]
-pub fn Fold(#[prop(into)] open: Signal<bool>, children: ChildrenFn) -> impl IntoView {
-    let shown = RwSignal::new(open.get_untracked());
-    let fold = NodeRef::<html::Div>::new();
-    // Whether it folds shut by moving (the stylesheet's `--folds`): not
-    // for those who want less motion, nor while dragging.
-    let moves = move || {
-        fold.get_untracked()
-            .and_then(|e| window().get_computed_style(&e).ok().flatten())
-            .and_then(|s| s.get_property_value("--folds").ok())
-            .is_some_and(|v| v.trim() == "1")
-    };
-    let gone = move || {
-        if !open.get_untracked() {
-            shown.set(false);
-        }
-    };
-    Effect::new(move |_| {
-        if open.get() {
-            shown.set(true);
-        } else if !moves() {
-            shown.set(false);
-        } else {
-            // Once shut: gone at once when it has no height to fold from
-            // (it had only begun to open), else when that ends
-            // (`transitionend`), or should it not (hidden while it folds,
-            // say) soon anyway.
-            request_animation_frame(move || {
-                if fold.get_untracked().is_none_or(|e| e.offset_height() == 0) {
-                    gone();
-                }
-            });
-            set_timeout(gone, std::time::Duration::from_millis(500));
-        }
-    });
-    view! {
-        {move || shown.get().then(|| {
-            let children = children.clone();
-            view! {
-                <div class="fold" class:shut=move || !open.get() node_ref=fold
-                    on:transitionend=move |ev| if ev.target() == ev.current_target() { gone() }
-                    on:transitioncancel=move |ev| if ev.target() == ev.current_target() { gone() }>
-                    {children()}
-                </div>
-            }
-        })}
-    }
-}
-
 #[component]
 pub fn Icon(icon: Ic) -> impl IntoView {
     let width = match icon {

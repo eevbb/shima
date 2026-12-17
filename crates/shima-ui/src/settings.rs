@@ -16,13 +16,14 @@ use crate::api;
 use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::chats::Avatar;
 use crate::dialog::{Yes, confirm};
+use crate::fold::Fold;
 use crate::lorebooks::LorebookPicker;
 use crate::message_settings::MessageSettingsCards;
 use crate::panel::links;
 use crate::recent::recent;
 use crate::regexes::RegexPicker;
 use crate::socket::{ConnState, Socket};
-use crate::ui::{Actions, Choose, Field, Fold, Ic, Icon, Info, Lead, PageHeader, Pick};
+use crate::ui::{Actions, Choose, Field, Ic, Icon, Info, Lead, PageHeader, Pick};
 use crate::util::{chosen_file, new_id};
 
 /// The settings, loaded once: the page keeps its own copy, saved as it

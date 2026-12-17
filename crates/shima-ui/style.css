@@ -222,17 +222,10 @@ label.inline {
 .fields > .wide { grid-column: 1 / -1; }
 .fields.two { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
 /* A field's token count sits at the end of its label row. */
-.field-head > .tag.tokens, .greeting .tag.tokens { margin-left: auto; }
-/* A fold of fields (the greetings): its summary is the field's label row. */
-details.field > summary.field-head { list-style: none; cursor: pointer; color: var(--muted); }
-details.field > summary.field-head::-webkit-details-marker { display: none; }
-details.field > summary.field-head::before {
-  content: ""; width: 0; height: 0; border: 5px solid transparent; border-left-color: currentColor; border-right: 0;
-  transition: transform 0.15s;
-}
-details.field[open] > summary.field-head::before { transform: rotate(90deg); }
-details.field[open] > summary.field-head { margin-bottom: var(--sp-2); }
-.greeting { display: flex; flex-direction: column; gap: 2px; }
+.field-head > .tag.tokens { margin-left: auto; }
+/* The greetings' arrows there too, before it. */
+.field-head > .swipes { margin-left: auto; }
+.field-head > .swipes + .tag.tokens { margin-left: 0; }
 .token-totals { margin: 0; color: var(--text); }
 
 /* Controls (rule 3) */
@@ -1127,24 +1120,6 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
   @keyframes from-right { from { opacity: 0; transform: translateX(32px); } }
   @keyframes from-left { from { opacity: 0; transform: translateX(-32px); } }
   @keyframes panel-in { from { opacity: 0; transform: translateX(24px); } }
-
-  /* Foldouts fold open and shut: `<details>`, and `Fold` (ui.rs). Clipped
-     only while they move, so what pops out of them isn't cut off. */
-  @keyframes fold-open { from { height: 0; opacity: 0; overflow: clip; } to { overflow: clip; } }
-  :is(details:not(.menu), .fold) { interpolate-size: allow-keywords; }
-  /* Read by `Fold`: whether to wait for it to fold shut. */
-  .fold { --folds: 1; }
-  details:not(.menu)[open]::details-content, .fold { animation: fold-open 0.2s ease; }
-  /* Shutting: its transition is the shut state's, so opening doesn't run it. */
-  details:not(.menu)::details-content {
-    height: 0; opacity: 0; overflow: clip;
-    transition: height 0.2s ease, opacity 0.2s ease, content-visibility 0.2s allow-discrete;
-  }
-  details:not(.menu)[open]::details-content { height: auto; opacity: 1; overflow: visible; }
-  /* Shut while still opening: from where it got to. */
-  .fold.shut { height: 0; opacity: 0; overflow: clip; animation: none; transition: height 0.2s ease, opacity 0.2s ease; }
-  /* While dragging, at once: where things are is where they'll go. */
-  .dragging .fold { --folds: 0; animation: none; }
 
   /* A swipe slides in from the side it was swiped from. */
   .msg-content.slide-from-right { animation: from-right 0.2s ease-out; }
