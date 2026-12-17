@@ -145,6 +145,22 @@ fn LiveDot() -> impl IntoView {
     }
 }
 
+/// shima's mark (as `favicon.svg`), in the theme's colors: as the icon has
+/// them in light and dark, by the theme's (not the system's).
+#[component]
+fn Logo() -> impl IntoView {
+    const SHAPE: &str =
+        "M35 0H283A35 35 0 0 1 283 70H55C48 80 38 88 22 92C29 84 31 76 30 69A35 35 0 0 1 35 0Z";
+    view! {
+        <svg class="logo" viewBox="-6.5 0 382 382" aria-hidden="true">
+            <path class="a" d=SHAPE />
+            <path class="b" d=SHAPE transform="translate(369 96) scale(-1 1)" />
+            <path class="a" d=SHAPE transform="translate(0 193)" />
+            <path class="b" d=SHAPE transform="translate(369 290) scale(-1 1)" />
+        </svg>
+    }
+}
+
 /// The sections down the side, and the page beside them. On a wide screen
 /// the sidebar collapses to icons (remembered); on a phone it's a drawer
 /// opened from a bar at the top. While a chat is open, a section opens in
@@ -220,7 +236,7 @@ pub fn Shell(children: Children) -> impl IntoView {
         <div class="shell" class:drawer-open=drawer>
             <nav class="sidebar" class:collapsed=collapsed aria-label="Sections">
                 <div class="sidebar-top">
-                    <a class="brand" href="/">"shima"</a>
+                    <a class="brand" href="/"><Logo />"shima"</a>
                     <button
                         type="button"
                         class="icon sidebar-toggle"

@@ -91,6 +91,10 @@ a:not(:has(*)):hover { text-decoration: underline; }
 }
 .sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding-left: 10px; }
 .brand { font-weight: 700; font-size: 1.15rem; color: var(--text); }
+.sidebar a.brand { gap: var(--sp-2); }
+.logo { width: 22px; height: 22px; flex-shrink: 0; }
+.logo .a { fill: light-dark(#5c9bd6, #82b6e4); }
+.logo .b { fill: light-dark(#232b3f, #ffffff); }
 .brand:hover { text-decoration: none; }
 .sidebar-group { display: flex; flex-direction: column; gap: 2px; }
 .sidebar-group.bottom { margin-top: auto; }

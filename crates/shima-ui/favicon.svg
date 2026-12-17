@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6.5 0 382 382" width="32" height="32">
+  <title>Shima</title>
+  <style>
+    .a { fill: #82B6E4 }
+    .b { fill: #FFFFFF }
+    @media (prefers-color-scheme: light) {
+      .a { fill: #5C9BD6 }
+      .b { fill: #232B3F }
+    }
+  </style>
+  <defs>
+    <path id="s" d="M35 0H283A35 35 0 0 1 283 70H55C48 80 38 88 22 92C29 84 31 76 30 69A35 35 0 0 1 35 0Z"/>
+  </defs>
+  <use href="#s" class="a"/>
+  <use href="#s" class="b" transform="translate(369 96) scale(-1 1)"/>
+  <use href="#s" class="a" transform="translate(0 193)"/>
+  <use href="#s" class="b" transform="translate(369 290) scale(-1 1)"/>
+</svg>
