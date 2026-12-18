@@ -1559,7 +1559,10 @@ def check_lore_panel(s, ids):
     before = panel.evaluate(overflow)
     books.locator("button", has_text="Add lorebook").click()
     found = panel.locator(".search-pop li[role=option]").all_inner_texts()
-    f.check(w, len(found) == 1 and "Old magic" in found[0], f"the search offers only books not in use ({found})")
+    # (Other checks, running meanwhile, may add books of their own.)
+    in_use = ["Willowmere", "card lorebook", "World\n"]
+    f.check(w, any("Old magic" in t for t in found) and not any(n in t + "\n" for t in found for n in in_use),
+            f"the search offers only books not in use ({found})")
     pop = page.locator(".search-pop").bounding_box()
     vw, vh = page.viewport_size["width"], page.viewport_size["height"]
     f.check(w, pop and pop["x"] >= 0 and pop["x"] + pop["width"] <= vw and pop["y"] >= 0 and pop["y"] + pop["height"] <= vh,
@@ -4082,6 +4085,24 @@ def check_lists(s, ids):
     cast = [[m["character_id"] for m in c["cast"]] for c in new]
     f.check(w, len(cast) == 1 and len(cast[0]) == 2 and cast[0][0] == ids["aki"] and new[0]["id"] in page.url,
             f"it opens, with both, the first picked leading ({cast})")
+    # Beside the chats list, a new chat opens with its own Details there;
+    # on a phone, alone.
+    want = f"/chat/{new[0]['id']}" + ("" if s.name == "phone" else "/details")
+    f.check(w, page.url.endswith(want), f"a new chat opens with its Details beside it ({page.url})")
+
+    # Deleted while open (from the list beside it, or elsewhere): it closes.
+    if s.name != "phone":
+        s.goto(f"/chat/{new[0]['id']}/chats")
+        page.locator(".side-panel .list-item", has_text=new[0]["title"]).first.locator("button[title='Delete chat']").click()
+        answer(page)
+        page.wait_for_url(lambda u: new[0]["id"] not in u, timeout=5000)
+        f.check(w, page.url.endswith("/"), f"deleted from the list beside it, it closes ({page.url})")
+    else:
+        s.goto(f"/chat/{new[0]['id']}")
+        page.locator(".composer-wrap").wait_for(timeout=5000)
+        api.delete(f"/api/chats/{new[0]['id']}")
+        page.wait_for_url(lambda u: new[0]["id"] not in u, timeout=5000)
+        f.check(w, True, "deleted elsewhere, it closes")
     for c in new:
         api.delete(f"/api/chats/{c['id']}")
     s.no_errors("lists")

@@ -843,6 +843,9 @@ pub mod ws {
         ChatClosed {
             chat_id: ChatId,
             reason: String,
+            /// It was deleted: pages showing it close it.
+            #[serde(default)]
+            deleted: bool,
         },
     }
 }

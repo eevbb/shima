@@ -103,7 +103,7 @@ pub fn start_chat(links: Links, characters: Vec<Uuid>, error: RwSignal<Option<St
     let title = Some(new_chat_title());
     spawn_local(async move {
         match api::create_chat(&NewChat { characters, title }).await {
-            Ok(chat) => links.go_chat(chat.id),
+            Ok(chat) => links.go_new_chat(chat.id),
             Err(e) => error.set(Some(e)),
         }
     });

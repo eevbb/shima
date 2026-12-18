@@ -403,6 +403,15 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let socket = expect_context::<Socket>();
     let view = socket.watch(id);
     on_cleanup(move || socket.unwatch(id));
+    // Deleted (here, beside it, or elsewhere): closed, as its close button
+    // would, in place of this address, which is gone.
+    let leave = links();
+    let address = Here::new();
+    Effect::new(move |_| {
+        if view.deleted.get() {
+            leave.replace(&close_chat_href(&untrack(|| address.get())));
+        }
+    });
     // The lead character.
     let character_id = Memo::new(move |_| view.chat.with(|c| c.as_ref().and_then(|c| c.header.lead())));
     let cast = Memo::new(move |_| {

@@ -81,6 +81,15 @@ pub fn chat_href(id: impl std::fmt::Display, here: &str) -> String {
     format!("/chat/{id}{page}")
 }
 
+/// A link to the chat `id`, just started, from `here`: if a panel would
+/// be open beside it (a page comes along, or a chat's own panel is open
+/// here), it shows the new chat's Details.
+pub fn new_chat_href(id: impl std::fmt::Display, here: &str) -> String {
+    let bare = format!("/chat/{id}");
+    let panel_here = chat_base(here).is_some_and(|base| here[base.len()..].len() > 1);
+    if chat_href(&id, here) == bare && !panel_here { bare } else { format!("{bare}/details") }
+}
+
 /// Where closing the chat at `here` goes: its panel's page, on its own, or
 /// the chats list.
 pub fn close_chat_href(here: &str) -> String {
@@ -195,6 +204,14 @@ impl Links {
     /// Opens the chat `id`, taking the page you're on along as its panel.
     pub fn go_chat(self, id: impl std::fmt::Display) {
         let href = untrack(|| self.chat(id));
+        self.navigate.get_value()(&href, NavigateOptions::default());
+    }
+
+    /// Opens the chat `id`, just started: with its Details beside it, where
+    /// a panel would open.
+    pub fn go_new_chat(self, id: impl std::fmt::Display) {
+        let here = untrack(|| self.here.get());
+        let href = new_chat_href(id, if crate::util::narrow_screen() { "" } else { &here });
         self.navigate.get_value()(&href, NavigateOptions::default());
     }
 
@@ -320,6 +337,11 @@ mod tests {
         assert_eq!(chat_href("b", "/chat/a"), "/chat/b");
         assert_eq!(chat_href("b", "/chat/a/presets/3"), "/chat/b/presets/3");
         assert_eq!(chat_href("b", "/chat/a/details"), "/chat/b");
+        assert_eq!(new_chat_href("b", "/characters?c=1"), "/chat/b/details");
+        assert_eq!(new_chat_href("b", "/chat/a/chats"), "/chat/b/details");
+        assert_eq!(new_chat_href("b", "/chat/a/details"), "/chat/b/details");
+        assert_eq!(new_chat_href("b", "/chat/a"), "/chat/b");
+        assert_eq!(new_chat_href("b", ""), "/chat/b");
         assert_eq!(close_chat_href("/chat/a"), "/");
         assert_eq!(close_chat_href("/chat/a/chats?character=1"), "/?character=1");
         assert_eq!(close_chat_href("/chat/a/chats"), "/");

@@ -666,24 +666,16 @@ fn provider_of(api: &str) -> ProviderKind {
     }
 }
 
-/// When a card says it was made: SillyTavern's `create_date`, as
-/// `2024-1-2 @15h 4m 5s 6ms`, or in a form [`parse_time`] reads.
+/// When a card says it was made: SillyTavern's `create_date`, in a form
+/// [`parse_time`] reads.
 pub fn card_created(payload: &Value) -> Option<u64> {
-    let text = str_of(payload, "create_date")?.trim();
-    let human = text.split_once('@').and_then(|(date, time)| {
-        let mut ymd = date.trim().split('-').map(|n| n.trim().parse::<u32>().ok());
-        let (y, mo, d) = (ymd.next()??, ymd.next()??, ymd.next()??);
-        let mut hms =
-            time.split_whitespace().map(|p| p.trim_end_matches(char::is_alphabetic).parse::<u32>().ok());
-        let mut next = || hms.next().flatten().unwrap_or(0);
-        let (h, mi, s, ms) = (next(), next(), next(), next());
-        to_ms(i64::from(y), mo, d, h, mi, s, ms)
-    });
-    human.or_else(|| parse_time(&Value::String(text.to_owned())))
+    payload.get("create_date").and_then(parse_time)
 }
 
-/// SillyTavern has written dates as milliseconds, ISO 8601, and
-/// `"January 2, 2024 3:04pm"` (local time; read as UTC here).
+/// SillyTavern has written dates as milliseconds, ISO 8601,
+/// `"January 2, 2024 3:04pm"` and its own `2024-07-12@01h31m37s123ms`
+/// (see [`parse_humanized`]): the forms it reads itself. The last two are
+/// local time; they're read as UTC here, as SillyTavern does.
 // Positive milliseconds; dropping the fraction is intended.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn parse_time(v: &Value) -> Option<u64> {
@@ -694,11 +686,7 @@ fn parse_time(v: &Value) -> Option<u64> {
             if let Ok(n) = s.parse::<u64>() {
                 return Some(n);
             }
-            // `2024-01-02@15h00m00s`, in file names and chat headers.
-            let st = s.contains('@').then(|| {
-                s.replacen('@', "T", 1).replacen('h', ":", 1).replacen('m', ":", 1).replace('s', "")
-            });
-            parse_iso(st.as_deref().unwrap_or(s)).or_else(|| parse_human(s))
+            parse_humanized(s).or_else(|| parse_iso(s)).or_else(|| parse_human(s))
         }
         _ => None,
     }
@@ -721,6 +709,34 @@ fn to_ms(y: i64, mo: u32, d: u32, h: u32, mi: u32, s: u32, ms: u32) -> Option<u6
     let days = days_from_civil(y, mo, d);
     let secs = days * 86_400 + i64::from(h) * 3600 + i64::from(mi) * 60 + i64::from(s);
     u64::try_from(secs * 1000 + i64::from(ms)).ok()
+}
+
+/// SillyTavern's "humanized" time, in file names, chat headers, cards and
+/// messages: `2024-7-12@01h31m37s`, with milliseconds (`…37s123ms`), and
+/// with spaces (`2024-6-5 @14h 56m 50s 682ms`).
+fn parse_humanized(s: &str) -> Option<u64> {
+    let (date, time) = s.split_once('@')?;
+    let mut ymd = date.trim().split('-').map(|n| n.parse::<u32>().ok());
+    let (y, mo, d) = (ymd.next()??, ymd.next()??, ymd.next()??);
+    if ymd.next().is_some() {
+        return None;
+    }
+    // Each number, with its unit after it.
+    let time: String = time.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut parts = Vec::new();
+    let mut rest = time.as_str();
+    while !rest.is_empty() {
+        let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+        let unit_len = rest[digits..].find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len() - digits);
+        parts.push((rest[..digits].parse::<u32>().ok()?, &rest[digits..digits + unit_len]));
+        rest = &rest[digits + unit_len..];
+    }
+    let units: Vec<&str> = parts.iter().map(|(_, u)| *u).collect();
+    let n = |i: usize| parts.get(i).map_or(0, |(n, _)| *n);
+    match units.as_slice() {
+        ["h", "m", "s"] | ["h", "m", "s", "ms"] => to_ms(i64::from(y), mo, d, n(0), n(1), n(2), n(3)),
+        _ => None,
+    }
 }
 
 /// `2024-01-02T15:04:05.123Z` (the time and fraction optional; an offset
@@ -995,6 +1011,21 @@ mod tests {
         assert_eq!(at("2024-1-2 @15h 4m 5s 6ms"), Some(1_704_207_845_006));
         assert_eq!(at("2024-01-02T15:04:05.006Z"), Some(1_704_207_845_006));
         assert_eq!(at("someday"), None);
+    }
+
+    #[test]
+    fn every_form_of_date_sillytavern_reads() {
+        // The examples in SillyTavern's own `parseTimestamp`.
+        let at = |d: &str| parse_time(&Value::String(d.to_owned()));
+        assert_eq!(at("2024-07-12@01h31m37s123ms"), Some(1_720_747_897_123));
+        assert_eq!(at("2024-7-12@01h31m37s"), Some(1_720_747_897_000));
+        assert_eq!(at("2024-6-5 @14h 56m 50s 682ms"), Some(1_717_599_410_682));
+        assert_eq!(at("June 19, 2023 2:20pm"), Some(1_687_184_400_000));
+        assert_eq!(at("2024-07-12T01:31:37.123Z"), Some(1_720_747_897_123));
+        assert_eq!(at("1720747897123"), Some(1_720_747_897_123));
+        assert_eq!(parse_time(&json!(1_720_747_897_123_u64)), Some(1_720_747_897_123));
+        assert_eq!(at("2024-07-12@01h31m"), None);
+        assert_eq!(at("2024-07-12@01h31m37s123"), None);
     }
 
     #[test]

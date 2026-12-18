@@ -102,11 +102,12 @@ pub enum ActorMsg {
     },
 }
 
-/// Answer a message that can't be delivered to a chat.
-pub fn reject(chat_id: ChatId, msg: ActorMsg, reason: &str) {
+/// Answer a message that can't be delivered to a chat (`deleted`: because
+/// it was just deleted).
+pub fn reject(chat_id: ChatId, msg: ActorMsg, reason: &str, deleted: bool) {
     match msg {
         ActorMsg::Subscribe { outbox, .. } => {
-            let _ = outbox.send(ServerMsg::ChatClosed { chat_id, reason: reason.to_owned() });
+            let _ = outbox.send(ServerMsg::ChatClosed { chat_id, reason: reason.to_owned(), deleted });
         }
         ActorMsg::Command { request_id, outbox, .. } => {
             let _ = outbox.send(ServerMsg::CommandResult { request_id, error: Some(reason.to_owned()) });
@@ -341,7 +342,7 @@ pub async fn run(state: AppState, id: ChatId, mut rx: mpsc::UnboundedReceiver<Ac
                     state.chats.retire(id);
                     rx.close();
                     while let Ok(msg) = rx.try_recv() {
-                        reject(id, msg, &reason);
+                        reject(id, msg, &reason, true);
                     }
                     break;
                 }
@@ -366,7 +367,7 @@ fn fail(state: &AppState, id: ChatId, mut rx: mpsc::UnboundedReceiver<ActorMsg>,
     state.chats.retire(id);
     rx.close();
     while let Ok(msg) = rx.try_recv() {
-        reject(id, msg, "This chat couldn't be loaded; see the server log.");
+        reject(id, msg, "This chat couldn't be loaded; see the server log.", false);
     }
 }
 
@@ -400,7 +401,7 @@ impl Actor {
         }
         self.drop_summaries();
         let chat_id = self.id();
-        self.broadcast(&ServerMsg::ChatClosed { chat_id, reason: reason.to_owned() });
+        self.broadcast(&ServerMsg::ChatClosed { chat_id, reason: reason.to_owned(), deleted: true });
         self.subs.clear();
     }
 
@@ -470,8 +471,11 @@ impl Actor {
     fn subscribe(&mut self, conn: ConnId, user: &UserInfo, since: Option<u64>, outbox: Outbox) {
         let chat_id = self.id();
         if self.chat.header.owner != user.id {
-            let _ =
-                outbox.send(ServerMsg::ChatClosed { chat_id, reason: "You can't open this chat.".into() });
+            let _ = outbox.send(ServerMsg::ChatClosed {
+                chat_id,
+                reason: "You can't open this chat.".into(),
+                deleted: false,
+            });
             return;
         }
         let oldest = self.recent.front().map_or(self.chat.seq + 1, |e| e.seq);

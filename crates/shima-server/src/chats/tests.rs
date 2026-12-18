@@ -258,7 +258,7 @@ async fn two_watchers_see_the_same_live_chat() {
     let mut d = Client::new();
     let msg = ActorMsg::Subscribe { conn: d.id, user: stranger, since: None, outbox: d.tx.clone() };
     state.chats.send(&state, chat.id, msg).ok();
-    assert!(matches!(d.next().await, ServerMsg::ChatClosed { .. }));
+    assert!(matches!(d.next().await, ServerMsg::ChatClosed { deleted: false, .. }));
 
     // The log on disk matches, after a restart.
     let reloaded = ChatHub::load(dir.join("chats")).unwrap();
@@ -271,7 +271,7 @@ async fn two_watchers_see_the_same_live_chat() {
     state.chats.delete(&user, chat.id).await.unwrap();
     assert!(matches!(
         b.until(|m| matches!(m, ServerMsg::ChatClosed { .. }).then_some(m)).await,
-        ServerMsg::ChatClosed { .. }
+        ServerMsg::ChatClosed { deleted: true, .. }
     ));
     std::fs::remove_dir_all(dir).unwrap();
 }

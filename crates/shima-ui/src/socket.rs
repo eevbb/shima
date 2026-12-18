@@ -39,6 +39,8 @@ pub struct ChatView {
     pub failure: RwSignal<Option<String>>,
     /// Set when the chat was deleted or can't be opened.
     pub closed: RwSignal<Option<String>>,
+    /// Set when the chat was deleted: it's closed, where it's open.
+    pub deleted: RwSignal<bool>,
     /// The generation stopped here: what still arrives of it isn't shown,
     /// so it ends as it was when Stop was pressed.
     pub stopped: RwSignal<Option<Uuid>>,
@@ -56,6 +58,7 @@ impl ChatView {
             generation: RwSignal::new(None),
             failure: RwSignal::new(None),
             closed: RwSignal::new(None),
+            deleted: RwSignal::new(false),
             stopped: RwSignal::new(None),
             summarizing: RwSignal::new(None),
             summary_failure: RwSignal::new(None),
@@ -255,11 +258,12 @@ impl Socket {
             ServerMsg::Changed { resource } => {
                 self.version_of(resource).update(|n| *n += 1);
             }
-            ServerMsg::ChatClosed { chat_id, reason } => {
+            ServerMsg::ChatClosed { chat_id, reason, deleted } => {
                 if let Some(view) = self.view_of(chat_id) {
                     view.generation.set(None);
                     view.summarizing.set(None);
                     view.closed.set(Some(reason));
+                    view.deleted.set(deleted);
                 }
             }
         }
