@@ -318,8 +318,8 @@ impl Default for LoreSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SummarySettings {
-    /// What the summarizer is asked; `{{char}}`, `{{user}}` and `{{group}}`
-    /// are filled in.
+    /// What the summarizer is asked; `{{char}}` (every character in the
+    /// chat) and `{{user}}` are filled in.
     pub prompt: String,
     /// Summarize on its own, after a reply, once messages that no summary
     /// covers would be left out of the prompt.

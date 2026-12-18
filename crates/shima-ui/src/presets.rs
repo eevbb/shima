@@ -550,15 +550,15 @@ this setting.";
 const INFO_SHOW_REASONING: &str = "Ask for the model's thoughts and keep them with each reply, folded above it. \
 Some models only give a summary, and some none at all.";
 const INFO_SUMMARY_PROMPT: &str = "What the model that writes summaries is asked. It gets only the messages \
-to summarize, as “Name: text”, or the summaries to combine.\n\n`{{char}}`, `{{user}}` and `{{group}}` work here.";
+to summarize, as “Name: text”, or the summaries to combine.\n\n`{{char}}` and `{{user}}` work here.";
 const INFO_SUMMARY_AUTO: &str = "Summarize older messages just before the prompt runs out of room for them, \
-and send the summary in their place. Until then, messages are sent in full.\n\nSummaries are written after a \
-reply, while you read.";
+and send the summary in their place. Until then, messages are sent in full. Summaries are written \
+after a reply.";
 const INFO_MAX_CONTENT: &str = "How many tokens of messages each summary is written from. The summary is then \
-sent in place of all those messages.\n\nBigger means fewer summaries, but more of the chat in short form at a \
-time.";
+sent in place of all those messages.\n\nBigger means fewer summaries, but each one \
+replaces more messages at once.";
 const INFO_MAX_LENGTH: &str = "The reply length limit for writing a summary. A summary that doesn't fit is cut \
-short and marked as such. To get shorter summaries, ask for them in the instructions.";
+short and marked as such.";
 const INFO_MAX_TOTAL: &str = "Once all the summaries take more than this, the oldest summaries are themselves \
 summarized into one.";
 const INFO_STREAM: &str = "Show the reply as it's written. Off, it appears all at once when it's done.";
