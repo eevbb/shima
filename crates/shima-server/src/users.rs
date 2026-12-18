@@ -85,6 +85,10 @@ impl UserStore {
         self.file.read().await.users.is_empty()
     }
 
+    pub async fn all(&self) -> Vec<UserInfo> {
+        self.file.read().await.users.iter().map(StoredUser::info).collect()
+    }
+
     pub async fn get(&self, id: UserId) -> Option<UserInfo> {
         self.file.read().await.users.iter().find(|u| u.id == id).map(StoredUser::info)
     }

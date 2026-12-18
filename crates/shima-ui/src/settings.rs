@@ -250,7 +250,6 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                         items=persona_items
                         current=Signal::derive(move || form.with(|s| s.persona(None).map(|p| p.id.to_string())))
                         on_pick=move |key| choose(&key, |s, id| s.persona_id = id)
-                        empty=Signal::derive(move || format!("No personas yet: characters call you {}.", username.get_value()))
                         class="grow"
                     />
                     <a class="button secondary" href=links.to("/personas")>"Edit personas"</a>
@@ -357,7 +356,6 @@ pub fn PersonasPage() -> impl IntoView {
 
 #[component]
 fn PersonasForm(settings: UserSettings, version: Option<String>) -> impl IntoView {
-    let user = expect_context::<UserInfo>();
     let f = Form::new(settings, version);
     let (form, auto) = (f.form, f.auto);
     let edit = move |g: &dyn Fn(&mut UserSettings)| f.edit(g);
@@ -411,9 +409,6 @@ fn PersonasForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                 <button on:click=add_persona>"New persona"</button>
             </Actions>
         </PageHeader>
-        {move || form.with(|s| s.personas.is_empty()).then(|| view! {
-            <p class="muted center">{format!("No personas yet: characters call you {}.", user.username)}</p>
-        })}
         {move || any().then(|| view! { <ListBar listing what="personas" /> })}
         <ul class="personas">
             <For
@@ -476,9 +471,15 @@ fn PersonaEditor(
     };
     let remove_avatar =
         move |_| spawn_local(async move { take_avatar(api::delete_persona_avatar(id).await) });
+    // There's always one left to play as.
+    let is_last = move || form.with(|s| s.personas.len() <= 1);
     let remove = move |_| {
         confirm("Delete this persona?", Yes::Danger("Delete"), move || {
-            edit(&|s| s.personas.retain(|p| p.id != id));
+            edit(&|s| {
+                if s.personas.len() > 1 {
+                    s.personas.retain(|p| p.id != id);
+                }
+            });
         });
     };
     let has_avatar = move || persona.with(|p| p.as_ref().is_some_and(|p| p.avatar != 0));
@@ -551,7 +552,9 @@ fn PersonaEditor(
                             <button class="secondary small" on:click=move |_| edit(&|s| s.persona_id = Some(id))>"Make default"</button>
                         })}
                         <span class="grow"></span>
-                        <button class="icon" title="Delete this persona" on:click=remove><Icon icon=Ic::Trash /></button>
+                        {move || (!is_last()).then(|| view! {
+                            <button class="icon" title="Delete this persona" on:click=remove><Icon icon=Ic::Trash /></button>
+                        })}
                     </div>
                     {move || error.get().map(|e| view! { <p class="error small">{e}</p> })}
                 </div>

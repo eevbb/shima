@@ -94,6 +94,7 @@ async fn setup(
         .await
         .map_err(|e| ApiErr::bad_request(e.to_string()))?;
     tracing::info!("created admin account {:?}", user.username);
+    state.settings.ensure_persona(user.id, &user.username).await?;
     start_session(&state, user).await
 }
 

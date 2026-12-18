@@ -6,9 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use shima_protocol::UserId;
-#[cfg(test)]
-use shima_protocol::settings::Persona;
-use shima_protocol::settings::UserSettings;
+use shima_protocol::settings::{Persona, UserSettings};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -50,6 +48,20 @@ impl SettingsStore {
             let _ = tokio::fs::remove_file(self.avatars.join(gone.id.to_string())).await;
         }
         Ok(settings)
+    }
+
+    /// Give `user` a persona named `name`, made the default, if they have
+    /// none: every account has at least one.
+    pub async fn ensure_persona(&self, user: UserId, name: &str) -> anyhow::Result<()> {
+        let mut file = self.file.write().await;
+        let settings = file.users.entry(user).or_default();
+        if !settings.personas.is_empty() {
+            return Ok(());
+        }
+        let persona = Persona { id: Uuid::new_v4(), name: name.to_owned(), ..Persona::default() };
+        settings.persona_id = Some(persona.id);
+        settings.personas.push(persona);
+        storage::write_json(&self.path, &*file).await
     }
 
     /// A persona's picture, if `user` has that persona and it has one.
@@ -135,5 +147,20 @@ mod tests {
         assert!(!s.personas[1].id.is_nil());
         assert_ne!(s.personas[2].id, Uuid::from_u128(5), "duplicate ids are replaced");
         assert_eq!(s.persona_id, None, "an unknown default is dropped");
+    }
+
+    #[tokio::test]
+    async fn every_account_gets_a_persona() {
+        let dir = std::env::temp_dir().join(format!("shima-settings-{}", Uuid::new_v4()));
+        let store = SettingsStore::load(dir.join("settings.json"), dir.join("personas")).unwrap();
+        let user = Uuid::from_u128(1);
+        store.ensure_persona(user, "mo").await.unwrap();
+        let s = store.get(user).await;
+        assert_eq!(s.personas.len(), 1);
+        assert_eq!(s.personas[0].name, "mo");
+        assert_eq!(s.persona_id, Some(s.personas[0].id));
+        store.ensure_persona(user, "other").await.unwrap();
+        assert_eq!(store.get(user).await.personas.len(), 1, "only when there's none");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

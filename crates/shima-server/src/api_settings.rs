@@ -89,6 +89,9 @@ async fn put_settings(
     if_match: IfMatch,
     Json(settings): Json<UserSettings>,
 ) -> ApiResult<Response> {
+    if settings.personas.is_empty() {
+        return Err(ApiErr::bad_request("keep at least one persona"));
+    }
     let _edit = state.edits.lock().await;
     if let Err(conflict) = if_match.check(&state.settings.get(user.id).await) {
         return Ok(conflict);

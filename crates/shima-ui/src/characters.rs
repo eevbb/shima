@@ -749,7 +749,6 @@ fn ChatDefaults(
                             items=personas
                             current=Signal::derive(move || defaults.get().persona_id.map(|p| p.to_string()))
                             on_pick=move |k: String| set(|d, v| d.persona_id = v, Uuid::parse_str(&k).ok())
-                            empty=Signal::derive(|| "No personas yet: add them in Settings.".to_owned())
                         />
                         {clear("Use the default persona", |d, v| d.persona_id = v, persona_set)}
                     </div>

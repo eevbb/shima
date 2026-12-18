@@ -134,6 +134,10 @@ async fn serve(
     let connections = ConnectionStore::load(data.connections_file(), data.secrets_file())?;
     let characters = CharacterStore::load(data.characters_dir())?;
     let settings = SettingsStore::load(data.settings_file(), data.personas_dir())?;
+    // Accounts from before every account had a persona.
+    for user in users.all().await {
+        settings.ensure_persona(user.id, &user.username).await?;
+    }
     let presets = PresetStore::load(data.presets_dir())?;
     let lorebooks = LorebookStore::load(data.lorebooks_dir())?;
     let regexes = RegexStore::load(data.regexes_dir())?;
