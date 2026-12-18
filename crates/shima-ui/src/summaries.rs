@@ -1,9 +1,10 @@
 //! A chat's summaries: what the ring beside the message box says about
-//! the prompt, the line shown while one is written, and the list in the
-//! chat's details, to read, edit, rewrite and delete them.
+//! the prompt (and a warning when its summaries need fixing), the line
+//! shown while one is written, and the list in the chat's details, to
+//! read, edit, rewrite and delete them.
 
 use leptos::prelude::*;
-use shima_protocol::chat::{Chat, ChatCommand, Summarizing, Summary, SummaryScope, SummaryState};
+use shima_protocol::chat::{Chat, ChatCommand, Summarizing, Summary, SummaryState};
 use shima_protocol::presets::AssembledPrompt;
 use uuid::Uuid;
 
@@ -13,21 +14,78 @@ use crate::socket::ChatView;
 use crate::tokens::format_count;
 use crate::ui::{Ic, Icon, Menu, MenuItem};
 
+/// What's wrong with the next prompt's summaries: messages left out that
+/// no summary covers, and summaries it sends that are out of date or were
+/// cut short.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Problems {
+    left_out: usize,
+    stale: usize,
+    cut_short: usize,
+}
+
+impl Problems {
+    fn of(p: &AssembledPrompt, chat: Option<&Chat>) -> Self {
+        let sent = || p.summaries_sent.iter().filter_map(|id| chat?.summary(*id));
+        Self {
+            left_out: p.uncovered_dropped,
+            stale: sent().filter(|s| chat.is_some_and(|c| c.summary_state(s) == SummaryState::Stale)).count(),
+            cut_short: sent().filter(|s| s.cut_off()).count(),
+        }
+    }
+
+    fn any(self) -> bool {
+        self != Self::default()
+    }
+}
+
+/// "1 message", "3 summaries".
+fn count(n: usize, one: &str, many: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{} {many}", format_count(n)) }
+}
+
 /// What the prompt says about summaries, one line each, and whether it's a
 /// warning.
-fn notes(p: &AssembledPrompt) -> Vec<(String, bool)> {
+fn notes(p: &AssembledPrompt, chat: Option<&Chat>) -> Vec<(String, bool)> {
     let mut out = Vec::new();
-    if p.uncovered_dropped > 0 {
-        let n = p.uncovered_dropped;
-        let messages = if n == 1 { "1 message".to_owned() } else { format!("{} messages", format_count(n)) };
-        out.push((format!("{messages} left out with no summary."), true));
-    }
     if !p.summary_block {
         out.push(("The preset has no Summaries block, so summaries aren't sent.".into(), false));
-    } else if p.auto_summaries && p.uncovered_dropped == 0 && p.history_total > 0 {
+    }
+    let problems = Problems::of(p, chat);
+    if problems.left_out > 0 {
+        out.push((
+            format!("{} left out with no summary.", count(problems.left_out, "message", "messages")),
+            true,
+        ));
+    }
+    if problems.stale > 0 {
+        let are = if problems.stale == 1 { "is" } else { "are" };
+        out.push((
+            format!("{} in the prompt {are} out of date.", count(problems.stale, "summary", "summaries")),
+            true,
+        ));
+    }
+    if problems.cut_short > 0 {
+        let what = count(problems.cut_short, "summary", "summaries");
+        let were = if problems.cut_short == 1 { "was" } else { "were" };
+        out.push((
+            format!("{what} in the prompt {were} cut short: the preset's Longest summary may be too small."),
+            true,
+        ));
+    }
+    if p.summary_block && p.auto_summaries && !problems.any() && p.history_total > 0 {
         out.push((format!("Next summary in about {} tokens.", format_count(p.headroom)), false));
     }
     out
+}
+
+/// Fix the summaries, once asked: it may take many requests.
+fn fix(p: &AssembledPrompt, run: Callback<ChatCommand>) {
+    let Some(fix) = &p.summary_fix else { return };
+    let with = if fix.with.is_empty() { String::new() } else { format!(", with {}", fix.with) };
+    let question =
+        format!("Fixing the summaries takes about {}{with}.", count(fix.requests, "request", "requests"));
+    confirm(question, Yes::Plain("Fix"), move || run.run(ChatCommand::FixSummaries));
 }
 
 /// "#3–#9": the messages a summary covers, by their place in the chat.
@@ -42,7 +100,7 @@ fn places(chat: &Chat, s: &Summary) -> String {
 /// What's being written, in words.
 fn summarizing_text(chat: Option<&Chat>, s: &Summarizing) -> String {
     let what = if s.condensing {
-        "Condensing summaries".to_owned()
+        "Combining summaries".to_owned()
     } else {
         let range = chat.and_then(|c| Some((c.index_of(s.from)?, c.index_of(s.to)?)));
         let doing = if s.refresh.is_some() { "Rewriting the summary of" } else { "Summarizing" };
@@ -58,8 +116,8 @@ fn summarizing_text(chat: Option<&Chat>, s: &Summarizing) -> String {
     }
 }
 
-/// The ring showing how full the next prompt is; it opens what's in it,
-/// and a way to summarize now.
+/// The ring showing how full the next prompt is, marked when its
+/// summaries need fixing; it opens what's in the prompt, and the fix.
 #[component]
 pub fn PromptMenu(
     view: ChatView,
@@ -68,6 +126,10 @@ pub fn PromptMenu(
     /// Opens the chat's details.
     details: Callback<()>,
 ) -> impl IntoView {
+    let problems = Memo::new(move |_| {
+        prompt
+            .with(|p| view.chat.with(|c| p.as_ref().map(|p| Problems::of(p, c.as_ref())).unwrap_or_default()))
+    });
     let head = move || {
         prompt.with(|p| {
             let Some(p) = p else { return view! { <p class="muted small">"Working out the prompt…"</p> }.into_any() };
@@ -82,12 +144,13 @@ pub fn PromptMenu(
                 })
                 .collect_view();
             let messages = format!("{} of {} messages sent", format_count(p.history_used), format_count(p.history_total));
+            let notes = view.chat.with_untracked(|c| notes(p, c.as_ref()));
             view! {
                 <div class="prompt-breakdown stack tight">
                     <strong>{format!("{about}{} of {} tokens", format_count(p.tokens), format_count(prompt_room(p)))}</strong>
                     <ul>{rows}</ul>
                     <p class="muted small">{messages}</p>
-                    {notes(p).into_iter().map(|(text, warn)| view! {
+                    {notes.into_iter().map(|(text, warn)| view! {
                         <p class="small" class:warn-text=warn class:muted=!warn>{text}</p>
                     }).collect_view()}
                 </div>
@@ -97,27 +160,33 @@ pub fn PromptMenu(
     };
     let items = move || {
         let busy = view.summarizing.with_untracked(Option::is_some);
-        let (block, left_out) = prompt
-            .with_untracked(|p| p.as_ref().map_or((false, 0), |p| (p.summary_block, p.uncovered_dropped)));
-        let now = MenuItem::new("Summarize now", Ic::Summary, move || {
-            run.run(ChatCommand::Summarize { scope: SummaryScope::Next });
+        let fixable = prompt.with_untracked(|p| p.as_ref().and_then(|p| p.summary_fix.clone()));
+        let mut item = MenuItem::new("Fix summaries", Ic::Summary, move || {
+            prompt.with_untracked(|p| {
+                if let Some(p) = p {
+                    fix(p, run);
+                }
+            });
         })
-        .disabled(busy || !block || left_out == 0);
-        let now = if busy {
-            now.note("writing one", None)
-        } else if left_out == 0 {
-            now.note("nothing left out", None)
-        } else {
-            now
+        .disabled(busy || fixable.is_none());
+        item = match (&fixable, busy) {
+            (_, true) => item.note("writing one", None),
+            (None, _) => item.note("nothing to fix", None),
+            (Some(f), _) => item.note(count(f.requests, "request", "requests"), None),
         };
-        vec![now, MenuItem::new("Summaries", Ic::Document, move || details.run(()))]
+        vec![item, MenuItem::new("Summaries", Ic::Document, move || details.run(()))]
     };
     view! {
         <Menu
             items
             title="The next prompt"
             class="icon ring-button"
-            face=move || view! { <ContextRing prompt /> }
+            face=move || view! {
+                <ContextRing prompt />
+                {move || problems.get().any().then(|| view! {
+                    <span class="ring-warn" title="The summaries need fixing">"!"</span>
+                })}
+            }
             head
         />
     }
@@ -138,15 +207,14 @@ pub fn SummaryStatus(view: ChatView, run: Callback<ChatCommand>) -> impl IntoVie
     }
 }
 
-/// The chat's summaries, in its details.
+/// The chat's summaries, in its details: those in use, in the order of
+/// their messages (those that cover nothing any more last).
 #[component]
 pub fn SummariesSection(
     view: ChatView,
     prompt: Memo<Option<AssembledPrompt>>,
     run: Callback<ChatCommand>,
 ) -> impl IntoView {
-    // Those standing on their own, in the order of their messages; those
-    // that cover nothing any more last.
     let listed = Memo::new(move |_| {
         view.chat.with(|c| {
             let Some(c) = c else { return Vec::new() };
@@ -161,13 +229,6 @@ pub fn SummariesSection(
             shown.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
         })
     });
-    let stale = Memo::new(move |_| {
-        view.chat.with(|c| {
-            c.as_ref().map_or(0, |c| {
-                c.header.summaries.iter().filter(|s| c.summary_state(s) == SummaryState::Stale).count()
-            })
-        })
-    });
     let coverage = move || {
         view.chat.with(|c| {
             let c = c.as_ref()?;
@@ -180,37 +241,29 @@ pub fn SummariesSection(
         })
     };
     let busy = move || view.summarizing.with(Option::is_some);
-    let unsummarized = move || prompt.with(|p| p.as_ref().map_or(0, |p| p.unsummarized));
+    let fixable = move || prompt.with(|p| p.as_ref().is_some_and(|p| p.summary_fix.is_some()));
     view! {
         <div class="stack summaries">
             <div class="stack tight">
                 <p class="small">{coverage}</p>
-                {move || prompt.with(|p| p.as_ref().map(|p| notes(p).into_iter().map(|(text, warn)| view! {
+                {move || prompt.with(|p| p.as_ref().map(|p| view.chat.with(|c| notes(p, c.as_ref())).into_iter().map(|(text, warn)| view! {
                     <p class="small" class:warn-text=warn class:muted=!warn>{text}</p>
                 }).collect_view()))}
-                {move || (stale.get() > 0).then(|| view! {
-                    <p class="small warn-text">{match stale.get() {
-                        1 => "1 summary is out of date: its messages changed.".to_owned(),
-                        n => format!("{n} summaries are out of date: their messages changed."),
-                    }}</p>
-                })}
             </div>
             <SummaryStatus view run />
             <div class="row wrap">
-                <button type="button" class="secondary" disabled=move || busy() || unsummarized() == 0
-                    title=move || match unsummarized() {
-                        0 => "Everything but the recent messages is summarized".to_owned(),
-                        1 => "1 message isn't summarized".to_owned(),
-                        n => format!("{} messages aren't summarized", format_count(n)),
-                    }
-                    on:click=move |_| run.run(ChatCommand::Summarize { scope: SummaryScope::Everything })>
-                    "Summarize everything"
+                <button type="button" class="secondary" disabled=move || busy() || !fixable()
+                    title=move || prompt.with(|p| match p.as_ref().and_then(|p| p.summary_fix.as_ref()) {
+                        Some(f) => count(f.requests, "request", "requests"),
+                        None => "The summaries need nothing".to_owned(),
+                    })
+                    on:click=move |_| prompt.with_untracked(|p| {
+                        if let Some(p) = p {
+                            fix(p, run);
+                        }
+                    })>
+                    "Fix summaries"
                 </button>
-                {move || (stale.get() > 0).then(|| view! {
-                    <button type="button" class="secondary" disabled=busy on:click=move |_| run.run(ChatCommand::RefreshStale)>
-                        "Rewrite those out of date"
-                    </button>
-                })}
             </div>
             <For each=move || listed.get() key=|id| *id children=move |id| view! { <SummaryItem view id run /> } />
         </div>
@@ -297,6 +350,9 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
                     Some(SummaryState::Lost) => Some(view! { <span class="tag">"covers nothing"</span> }),
                     _ => None,
                 }}
+                {move || summary.with(|s| s.as_ref().is_some_and(Summary::cut_off)).then(|| view! {
+                    <span class="tag warn">"cut short"</span>
+                })}
             </header>
             {move || match editing.get() {
                 Some(draft) => view! {

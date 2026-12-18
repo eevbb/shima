@@ -4,10 +4,8 @@
 //! The same function builds the prompt that is sent and the one the prompt
 //! inspector shows, so the two can't disagree.
 
-use std::ops::Range;
-
 use shima_protocol::presets::{
-    AssembledPrompt, BlockKind, Covered, PartSource, Preset, PromptBlock, PromptPart, TokenBreakdown,
+    AssembledPrompt, BlockKind, PartSource, Preset, PromptBlock, PromptPart, TokenBreakdown,
 };
 
 use crate::Role;
@@ -16,6 +14,7 @@ use crate::lorebook::activate::{LoreSource, Placement, ScanInput, activate};
 use crate::macros::{MapEnv, RenderMode, render};
 use crate::tokens::{self, Tokenizer};
 use shima_protocol::chat::join_names;
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy)]
 pub struct HistoryEntry<'a> {
@@ -42,9 +41,9 @@ pub struct PromptInput<'a> {
     pub persona: &'a str,
     /// Oldest first.
     pub history: &'a [HistoryEntry<'a>],
-    /// Summaries of stretches of the history (by index), in order and not
+    /// Summaries of stretches of the history, in order and not
     /// overlapping; sent for messages left out.
-    pub summaries: &'a [(Range<usize>, &'a str)],
+    pub summaries: &'a [SummaryText<'a>],
     /// Lorebooks to scan, in priority order (chat, character, global).
     pub lore: &'a [LoreSource<'a>],
     /// Which greeting the chat starts with, for `@@is_greeting`.
@@ -372,15 +371,7 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
             })
         };
         let summaries = if summary_block { input.summaries } else { &[] };
-        fit_history(
-            input.history.len(),
-            summaries,
-            preset.summaries.covered,
-            budget,
-            &mut env,
-            message,
-            summarize,
-        )
+        fit_history(input.history.len(), summaries, budget, &mut env, message, summarize)
     } else {
         Fitted::default()
     };
@@ -447,11 +438,11 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
         max_tokens: preset.sampling.max_tokens,
         lore: lore.hits,
         lore_warnings: lore.warnings,
-        summaries_used: fitted.summaries_used,
+        summaries_sent: fitted.summaries_sent,
         uncovered_dropped: fitted.uncovered_dropped,
         headroom: fitted.headroom,
         auto_summaries: preset.summaries.auto,
-        unsummarized: 0,
+        summary_fix: None,
         summary_block,
         breakdown,
         history_room,
@@ -467,6 +458,16 @@ enum Slot {
     Injected(usize, Spot),
 }
 
+/// A summary of a stretch of the history (by index).
+#[derive(Debug, Clone, Copy)]
+pub struct SummaryText<'a> {
+    pub id: Uuid,
+    pub from: usize,
+    /// Past the last message it covers.
+    pub to: usize,
+    pub text: &'a str,
+}
+
 /// The history as it's sent.
 #[derive(Default)]
 struct Fitted {
@@ -476,7 +477,7 @@ struct Fitted {
     summary: Option<PromptPart>,
     /// Of both.
     tokens: usize,
-    summaries_used: usize,
+    summaries_sent: Vec<Uuid>,
     uncovered_dropped: usize,
     /// See `AssembledPrompt::headroom`.
     headroom: usize,
@@ -484,16 +485,12 @@ struct Fitted {
 
 /// Fit `n` messages to `budget`: those from a cut point on are sent word
 /// for word, and those before it only through the summaries that cover
-/// them. The cut never splits a summary's stretch. The newest message is
-/// always sent.
-///
-/// Word for word (`Covered::Verbatim`), as many messages as fit are sent,
-/// then the cut moves on until the summaries of what's left out fit too.
-/// Otherwise every summarized message is sent as its summary.
+/// them. As many messages as fit are sent, then the cut moves on until the
+/// summaries of what's left out fit too. The cut never splits a summary's
+/// stretch, and the newest message is always sent.
 fn fit_history(
     n: usize,
-    summaries: &[(Range<usize>, &str)],
-    covered: Covered,
+    summaries: &[SummaryText<'_>],
     budget: usize,
     env: &mut MapEnv,
     mut message: impl FnMut(usize, &mut MapEnv) -> PromptPart,
@@ -502,8 +499,7 @@ fn fit_history(
     let Some(newest) = n.checked_sub(1) else {
         return Fitted::default();
     };
-    let spans: Vec<&(Range<usize>, &str)> =
-        summaries.iter().filter(|(r, _)| !r.is_empty() && r.end <= n).collect();
+    let spans: Vec<&SummaryText<'_>> = summaries.iter().filter(|s| s.from < s.to && s.to <= n).collect();
     // Messages as they're sent, rendered newest first as they're needed.
     let mut sent: Vec<Option<PromptPart>> = vec![None; n];
     let mut kept = 0;
@@ -519,21 +515,21 @@ fn fit_history(
     }
     // Room left once the messages no summary covers and all the summaries
     // are sent: past it, messages no summary covers are left out.
-    let summarized = spans.last().map_or(0, |(r, _)| r.end);
+    let summarized = spans.last().map_or(0, |s| s.to);
     let headroom = if cut > summarized {
         0
     } else {
         let unsummarized: usize = sent[summarized..].iter().flatten().map(|p| p.tokens).sum();
-        let texts: Vec<&str> = spans.iter().map(|(_, text)| *text).collect();
+        let texts: Vec<&str> = spans.iter().map(|s| s.text).collect();
         let summaries = if texts.is_empty() { None } else { summarize(&texts.join("\n\n"), env) };
         budget.saturating_sub(unsummarized + summaries.map_or(0, |p| p.tokens))
     };
-    if spans.is_empty() || (cut == 0 && covered == Covered::Verbatim) {
+    if spans.is_empty() || cut == 0 {
         return Fitted {
             history: sent.into_iter().flatten().collect(),
             summary: None,
             tokens: kept,
-            summaries_used: 0,
+            summaries_sent: Vec::new(),
             uncovered_dropped: cut,
             headroom,
         };
@@ -546,29 +542,25 @@ fn fit_history(
         }
         *cut = to;
     };
-    if covered == Covered::Summary {
-        move_to(summarized, &mut cut, &mut kept, &mut sent);
-    }
     // The oldest summaries left out, when even the newest message and the
     // rest don't fit.
     let mut skip = 0;
     loop {
-        if let Some((r, _)) = spans.iter().find(|(r, _)| r.start < cut && cut < r.end) {
-            move_to(r.end, &mut cut, &mut kept, &mut sent);
+        if let Some(s) = spans.iter().find(|s| s.from < cut && cut < s.to) {
+            move_to(s.to, &mut cut, &mut kept, &mut sent);
         }
-        let used: Vec<&str> =
-            spans.iter().skip(skip).filter(|(r, _)| r.end <= cut).map(|(_, text)| *text).collect();
-        let summary = (!used.is_empty()).then(|| summarize(&used.join("\n\n"), env)).flatten();
+        let used: Vec<&SummaryText<'_>> = spans.iter().skip(skip).filter(|s| s.to <= cut).copied().collect();
+        let joined = used.iter().map(|s| s.text).collect::<Vec<_>>().join("\n\n");
+        let summary = (!used.is_empty()).then(|| summarize(&joined, env)).flatten();
         let tokens = kept + summary.as_ref().map_or(0, |p| p.tokens);
         if tokens <= budget || (cut >= newest && used.is_empty()) {
-            let covered_now: usize =
-                spans.iter().skip(skip).filter(|(r, _)| r.end <= cut).map(|(r, _)| r.len()).sum();
+            let covered: usize = used.iter().map(|s| s.to - s.from).sum();
             return Fitted {
                 history: sent.into_iter().flatten().collect(),
                 summary,
                 tokens,
-                summaries_used: used.len(),
-                uncovered_dropped: cut - covered_now,
+                summaries_sent: used.iter().map(|s| s.id).collect(),
+                uncovered_dropped: cut - covered,
                 headroom,
             };
         }
@@ -604,6 +596,7 @@ mod tests {
     use super::*;
     use crate::card::CardData;
     use shima_protocol::presets::NamesInPrompt;
+    use std::ops::Range;
     use uuid::Uuid;
 
     fn card() -> CharacterCard {
@@ -828,21 +821,32 @@ mod tests {
     /// Ten messages of `t` tokens each, and a preset of the summaries and
     /// the history alone, with room for `room` tokens of them.
     fn summarized(
-        covered: Covered,
         room: impl Fn(usize) -> usize,
         summaries: &[(Range<usize>, &str)],
         block: bool,
     ) -> AssembledPrompt {
+        let summaries: Vec<SummaryText<'_>> = summaries
+            .iter()
+            .map(|(r, text)| SummaryText {
+                id: Uuid::from_u128(r.start as u128),
+                from: r.start,
+                to: r.end,
+                text,
+            })
+            .collect();
         let card = card();
         let long = "x".repeat(350);
         let t = message_tokens(Tokenizer::Estimate, &long);
         let history: Vec<_> = (0..10).map(|_| h(Role::User, &long)).collect();
         let mut preset = Preset::default_named("p");
         preset.blocks.retain(|b| b.kind == BlockKind::ChatHistory || (block && b.kind == BlockKind::Summary));
-        preset.summaries.covered = covered;
         preset.sampling.max_tokens = 100;
         preset.sampling.context_tokens = 100 + u32::try_from(room(t)).unwrap();
-        assemble(&PromptInput { summaries, ..input(&preset, &card, &history) })
+        assemble(&PromptInput { summaries: &summaries, ..input(&preset, &card, &history) })
+    }
+
+    fn used(p: &AssembledPrompt) -> usize {
+        p.summaries_sent.len()
     }
 
     fn sent(p: &AssembledPrompt) -> Vec<usize> {
@@ -863,37 +867,34 @@ mod tests {
     fn summaries_stand_in_for_whole_stretches_left_out() {
         let both: &[(Range<usize>, &str)] = &[(0..4, "They met."), (4..7, "They fought.")];
         // Everything fits: no summaries.
-        let all = summarized(Covered::Verbatim, |t| 10 * t + 100, both, true);
+        let all = summarized(|t| 10 * t + 100, both, true);
         // Room for the summaries and the three messages after them, and 100 more.
         let summaries = message_tokens(Tokenizer::Estimate, "[Story summary:\nThey met.\n\nThey fought.]");
         assert_eq!(all.headroom, 7 * message_tokens(Tokenizer::Estimate, &"x".repeat(350)) + 100 - summaries);
-        assert_eq!((sent(&all), all.summaries_used, all.uncovered_dropped), ((0..10).collect(), 0, 0));
+        assert_eq!((sent(&all), used(&all), all.uncovered_dropped), ((0..10).collect(), 0, 0));
         assert!(all.summary_block);
 
         // Five would fit, but the cut doesn't split 4..7: its summary is
         // sent instead, and the one before.
-        let out = summarized(Covered::Verbatim, |t| 5 * t + 20, both, true);
+        let out = summarized(|t| 5 * t + 20, both, true);
         assert_eq!(sent(&out), [7, 8, 9]);
         assert_eq!(summary_text(&out), Some("[Story summary:\nThey met.\n\nThey fought.]"));
-        assert_eq!((out.summaries_used, out.uncovered_dropped), (2, 0));
+        assert_eq!((used(&out), out.uncovered_dropped), (2, 0));
+        assert_eq!(out.summaries_sent, [Uuid::from_u128(0), Uuid::from_u128(4)], "which, oldest first");
         // The summaries go right before the history.
         assert!(out.parts[0].content.starts_with("[Story summary"));
         let b = out.breakdown;
         assert_eq!((b.prompt, b.lore, b.summaries + b.messages), (0, 0, out.tokens));
         assert_eq!(b.messages, out.parts[1..].iter().map(|p| p.tokens).sum::<usize>());
 
-        // Always the summary: covered messages aren't sent even with room.
-        let out = summarized(Covered::Summary, |t| 10 * t, both, true);
-        assert_eq!((sent(&out), out.summaries_used), (vec![7, 8, 9], 2));
-
         // A stretch no summary covers is left out, and counted.
         let later: &[(Range<usize>, &str)] = &[(4..7, "They fought.")];
-        let out = summarized(Covered::Verbatim, |t| 5 * t + 20, later, true);
-        assert_eq!((sent(&out), out.summaries_used, out.uncovered_dropped), (vec![7, 8, 9], 1, 4));
+        let out = summarized(|t| 5 * t + 20, later, true);
+        assert_eq!((sent(&out), used(&out), out.uncovered_dropped), (vec![7, 8, 9], 1, 4));
 
         // Without the block, none are sent.
-        let out = summarized(Covered::Verbatim, |t| 5 * t + 20, both, false);
-        assert_eq!((sent(&out), out.summaries_used, out.uncovered_dropped), ((5..10).collect(), 0, 5));
+        let out = summarized(|t| 5 * t + 20, both, false);
+        assert_eq!((sent(&out), used(&out), out.uncovered_dropped), ((5..10).collect(), 0, 5));
         assert!(!out.summary_block && summary_text(&out).is_none());
     }
 
@@ -902,22 +903,22 @@ mod tests {
         let both: &[(Range<usize>, &str)] = &[(0..4, "They met."), (4..7, "They fought.")];
         // Room for 4: 6..10 would fit alone, but with the summaries the cut
         // moves on to 7.
-        let out = summarized(Covered::Verbatim, |t| 4 * t, both, true);
-        assert_eq!((sent(&out), out.summaries_used), (vec![7, 8, 9], 2));
+        let out = summarized(|t| 4 * t, both, true);
+        assert_eq!((sent(&out), used(&out)), (vec![7, 8, 9], 2));
         // Room for less than the newest: it's still sent, the summaries aren't.
-        let out = summarized(Covered::Verbatim, |t| t / 2, both, true);
-        assert_eq!((sent(&out), out.summaries_used, out.uncovered_dropped), (vec![9], 0, 9));
+        let out = summarized(|t| t / 2, both, true);
+        assert_eq!((sent(&out), used(&out), out.uncovered_dropped), (vec![9], 0, 9));
         assert_eq!(out.headroom, 0);
         // Room for the newest and one summary: the newer one.
         let one = message_tokens(Tokenizer::Estimate, "[Story summary:\nThey fought.]");
-        let out = summarized(Covered::Verbatim, |t| t + one, both, true);
+        let out = summarized(|t| t + one, both, true);
         assert_eq!(sent(&out), [9]);
         assert_eq!(summary_text(&out), Some("[Story summary:\nThey fought.]"));
         assert_eq!(out.uncovered_dropped, 9 - 3);
         // A summary reaching past the history is ignored.
         let past: &[(Range<usize>, &str)] = &[(8..11, "Later.")];
-        let out = summarized(Covered::Summary, |t| 10 * t, past, true);
-        assert_eq!((sent(&out).len(), out.summaries_used), (10, 0));
+        let out = summarized(|t| 4 * t, past, true);
+        assert_eq!((sent(&out).len(), used(&out)), (4, 0));
     }
 
     #[test]

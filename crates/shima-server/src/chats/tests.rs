@@ -103,9 +103,14 @@ async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
 }
 
 fn sse(chunks: &[&str]) -> String {
+    sse_ending(chunks, "stop")
+}
+
+/// A streamed reply that ends for `reason`.
+fn sse_ending(chunks: &[&str], reason: &str) -> String {
     let mut body = String::new();
     for (i, chunk) in chunks.iter().enumerate() {
-        let finish = if i + 1 == chunks.len() { r#""stop""# } else { "null" };
+        let finish = if i + 1 == chunks.len() { format!("\"{reason}\"") } else { "null".to_owned() };
         let content = serde_json::to_string(chunk).unwrap();
         let _ = write!(
             body,
@@ -642,7 +647,8 @@ fn a_time_reads_as_a_date() {
 }
 
 /// A chat with Aki and twelve messages of about 110 tokens, with a preset
-/// that has room for about seven, watched by a client.
+/// that has room for about seven, summaries of up to 300 tokens of them
+/// at most 60 tokens long, and `room` for summaries, watched by a client.
 struct LongChat {
     state: AppState,
     user: UserInfo,
@@ -653,13 +659,14 @@ struct LongChat {
 }
 
 impl LongChat {
-    async fn new(mock: &MockServer, budget: u8) -> Self {
+    async fn new(mock: &MockServer, room: u32) -> Self {
         let (state, user, dir) = setup(&mock.uri()).await;
         let mut preset = (*state.presets.resolve(None).await).clone();
         preset.sampling.context_tokens = 1000;
         preset.sampling.max_tokens = 100;
-        preset.summaries.words = 50;
-        preset.summaries.budget = budget;
+        preset.summaries.max_content = 300;
+        preset.summaries.max_length = 60;
+        preset.summaries.max_total = room;
         state.presets.update(preset.id, preset).await.unwrap();
         let fields =
             CharacterFields { name: "Aki".into(), description: "Aki is here.".into(), ..Default::default() };
@@ -699,6 +706,18 @@ impl LongChat {
         assert_eq!(error, None);
     }
 
+    /// Send a command that fails; answers why.
+    async fn run_fails(&mut self, command: ChatCommand) -> String {
+        let id = self.send(command);
+        self.c
+            .until(|m| match m {
+                ServerMsg::CommandResult { request_id, error } if request_id == id => Some(error),
+                _ => None,
+            })
+            .await
+            .expect("an error")
+    }
+
     async fn summary_ended(&mut self) -> Option<String> {
         self.c.until(|m| if let ServerMsg::SummaryEnded { error, .. } = m { Some(error) } else { None }).await
     }
@@ -707,6 +726,14 @@ impl LongChat {
         self.c
             .until(|m| if let ServerMsg::GenerationEnded { outcome, .. } = m { Some(outcome) } else { None })
             .await
+    }
+
+    /// The next reply's prompt, as the chat's preview has it.
+    async fn preview(&self) -> shima_protocol::presets::AssembledPrompt {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let msg = ActorMsg::Preview { user: self.user.clone(), preset: None, reply };
+        self.state.chats.send(&self.state, self.chat, msg).ok().unwrap();
+        rx.await.unwrap().unwrap()
     }
 
     async fn snapshot(&self) -> shima_protocol::chat::Chat {
@@ -757,7 +784,9 @@ async fn requests(mock: &MockServer) -> (Vec<Vec<String>>, Vec<Vec<String>>) {
 async fn a_reply_summarizes_what_it_left_out() {
     let mock = MockServer::start().await;
     mock_summaries(&mock, summary_reply("They talked.")).await;
-    let mut t = LongChat::new(&mock, 20).await;
+    let mut t = LongChat::new(&mock, 200).await;
+    let before = t.preview().await;
+    assert!(before.uncovered_dropped > 0);
     t.send(ChatCommand::Send { text: "Go on.".into(), as_character: None, reply_as: None });
     assert_eq!(t.reply_ended().await, GenerationOutcome::Done);
     assert_eq!(t.summary_ended().await, None);
@@ -767,20 +796,30 @@ async fn a_reply_summarizes_what_it_left_out() {
     let s = &chat.header.summaries[0];
     assert_eq!(s.text(), "They talked.");
     assert_eq!(s.current().gen_info.as_ref().unwrap().model, "m");
+    assert!(!s.cut_off());
     let range = chat.summary_range(s).unwrap();
-    // What was just left out, not the whole chat, and short of the reply.
-    assert!(range.start > 0 && range.end < chat.messages.len() - 2, "{range:?}");
+    // The chat had outgrown the prompt before (as if imported): from the
+    // newest message left out on, not the backlog, and short of the reply.
+    assert!(range.start > 0 && range.end < chat.messages.len() - 1, "{range:?}");
 
-    // The summarizer got the instructions and exactly those messages.
+    // The summarizer got the instructions and exactly those messages, and
+    // no more room to write than the longest summary.
     let (summaries, _) = requests(&mock).await;
     assert_eq!(summaries.len(), 1);
     let [ask, transcript] = &summaries[0][..] else { panic!("{:?}", summaries[0]) };
-    assert!(ask.starts_with("Summarize this part of a story in about 50 words."), "{ask}");
+    assert!(ask.starts_with(SUMMARY_ASK), "{ask}");
     let expected: Vec<String> = chat.messages[range].iter().map(|m| format!("Mo: {}", m.text())).collect();
     assert_eq!(*transcript, expected.join("\n\n"));
     assert!(!transcript.contains("Aki is here."));
+    let bodies = mock.received_requests().await.unwrap();
+    let asked = bodies.iter().find(|r| String::from_utf8_lossy(&r.body).contains(SUMMARY_ASK)).unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&asked.body).unwrap();
+    assert_eq!(body["max_tokens"], 60);
 
-    // The next reply has it.
+    // The next reply has it, and the backlog is left for fixing.
+    let after = t.preview().await;
+    assert_eq!(after.summaries_sent, [s.id]);
+    assert!(after.uncovered_dropped > 0 && after.summary_fix.is_some());
     t.send(ChatCommand::Send { text: "And?".into(), as_character: None, reply_as: None });
     assert_eq!(t.reply_ended().await, GenerationOutcome::Done);
     let (_, replies) = requests(&mock).await;
@@ -789,45 +828,91 @@ async fn a_reply_summarizes_what_it_left_out() {
 }
 
 #[tokio::test]
-async fn summarizing_everything_in_passes_then_condensing() {
+async fn fixing_covers_whats_left_out_combines_and_rewrites_whats_out_of_date() {
     let mock = MockServer::start().await;
-    let slow = summary_reply("They talked.").set_delay(Duration::from_millis(300));
-    mock_summaries(&mock, slow).await;
-    // Summaries may take 1% of the context: two are condensed at once.
-    let mut t = LongChat::new(&mock, 1).await;
-    t.run(ChatCommand::Summarize { scope: shima_protocol::chat::SummaryScope::Everything }).await;
-    // A reply asked for meanwhile waits for the summary, and has it.
+    // About 40 tokens each, with room for 100 in all: some are combined.
+    let text = "They talked about the road ahead and the weather. ".repeat(3);
+    let text = text.trim();
+    mock_summaries(&mock, summary_reply(text)).await;
+    let mut t = LongChat::new(&mock, 100).await;
+    let fix = t.preview().await.summary_fix.expect("something to fix");
+    assert!(fix.requests >= 3 && fix.with == "mock · m", "{fix:?}");
+    t.run(ChatCommand::FixSummaries).await;
+    assert_eq!(t.summary_ended().await, None);
+
+    // Nothing's left out now, and the summaries fit their room.
+    let prompt = t.preview().await;
+    assert_eq!(
+        (prompt.uncovered_dropped, prompt.summary_fix.is_none()),
+        (0, true),
+        "{:?}",
+        prompt.summary_fix
+    );
+    let chat = t.snapshot().await;
+    let spans = chat.summary_spans();
+    let combined = spans.iter().find(|s| !s.summary.parts.is_empty()).expect("a combined summary");
+    assert!(combined.summary.parts.len() >= 2);
+    // Only what was needed: the messages the prompt sends weren't summarized.
+    let summarized = spans.last().unwrap().range.1;
+    assert_eq!(summarized, chat.messages.len() - prompt.history_used, "{spans:?}");
+    // The combining was asked with the parts' texts.
+    let (summaries, _) = requests(&mock).await;
+    let done = summaries.len();
+    assert_eq!(summaries.last().unwrap()[1], vec![text; combined.summary.parts.len()].join("\n\n"));
+    assert!(t.run_fails(ChatCommand::FixSummaries).await.contains("need nothing"));
+
+    // Editing a message a part covers puts it and the combined one out of
+    // date: fixing rewrites just those two.
+    let part = chat.summary(combined.summary.parts[0]).unwrap();
+    let message = &chat.messages[chat.summary_range(part).unwrap().start];
+    let combined_id = combined.summary.id;
+    let (message_id, swipe, expected_rev) = (message.id, message.active, message.rev);
+    t.run(ChatCommand::Edit { message_id, swipe, text: "Said again.".into(), expected_rev }).await;
+    assert_eq!(t.preview().await.summary_fix.map(|f| f.requests), Some(2));
+    t.run(ChatCommand::FixSummaries).await;
+    assert_eq!(t.summary_ended().await, None);
+    assert_eq!(requests(&mock).await.0.len(), done + 2);
+    let chat = t.snapshot().await;
+    assert_eq!(chat.summary(combined_id).unwrap().versions.len(), 2);
+    let current = shima_protocol::chat::SummaryState::Current;
+    assert!(chat.header.summaries.iter().all(|s| chat.summary_state(s) == current));
+    std::fs::remove_dir_all(&t.dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_cut_off_summary_is_marked_and_fixing_rewrites_it() {
+    let mock = MockServer::start().await;
+    let cut = ResponseTemplate::new(200)
+        .set_body_raw(sse_ending(&["They talked and"], "length"), "text/event-stream");
+    mock_summaries(&mock, cut).await;
+    let mut t = LongChat::new(&mock, 200).await;
     t.send(ChatCommand::Send { text: "Go on.".into(), as_character: None, reply_as: None });
     assert_eq!(t.reply_ended().await, GenerationOutcome::Done);
-    let (summaries_then, replies) = requests(&mock).await;
-    assert!(!summaries_then.is_empty());
-    assert!(replies[0].iter().any(|m| m.contains("They talked.")), "{:?}", replies[0]);
-    assert_eq!(t.summary_ended().await, None);
-
+    assert_eq!(t.summary_ended().await, None, "cut off isn't failed");
     let chat = t.snapshot().await;
-    // The oldest, until they're half of them, in one.
-    let spans = chat.summary_spans();
-    let condensed = spans[0].summary;
-    assert!(condensed.parts.len() >= 2, "{:?}", chat.header.summaries);
-    assert_eq!(chat.header.summaries.len(), spans.len() + condensed.parts.len());
-    assert!(spans[1..].iter().all(|s| s.summary.parts.is_empty()));
-    // The condensing was asked with the parts' texts.
-    let (summaries, _) = requests(&mock).await;
-    let parts = vec!["They talked."; condensed.parts.len()].join("\n\n");
-    assert_eq!(summaries.last().unwrap()[1], parts);
-
-    // Rewriting it adds a version.
-    let id = condensed.id;
-    t.run(ChatCommand::RefreshSummary { id }).await;
+    let s = &chat.header.summaries[0];
+    assert!(s.cut_off());
+    // Still sent; fixing rewrites it (and covers the backlog).
+    assert_eq!(t.preview().await.summaries_sent, [s.id]);
+    t.run(ChatCommand::FixSummaries).await;
     assert_eq!(t.summary_ended().await, None);
-    assert_eq!(t.snapshot().await.summary(id).unwrap().versions.len(), 2);
-    // Nothing's out of date.
-    let id = t.send(ChatCommand::RefreshStale);
-    let error = t.c.until(|m| match m {
-        ServerMsg::CommandResult { request_id, error } if request_id == id => Some(error),
-        _ => None,
-    });
-    assert_eq!(error.await.as_deref(), Some("No summary is out of date."));
+    assert_eq!(t.snapshot().await.summary(s.id).unwrap().versions.len(), 2);
+    std::fs::remove_dir_all(&t.dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_summary_too_big_for_the_context_fails_clearly() {
+    let mock = MockServer::start().await;
+    mock_summaries(&mock, summary_reply("They talked.")).await;
+    let mut t = LongChat::new(&mock, 200).await;
+    // One message bigger than the whole context, then a few short ones.
+    t.run(ChatCommand::Post { text: "word ".repeat(2000), as_character: None }).await;
+    for _ in 0..3 {
+        t.run(ChatCommand::Post { text: "Short.".into(), as_character: None }).await;
+    }
+    t.run(ChatCommand::FixSummaries).await;
+    let error = t.summary_ended().await.unwrap();
+    assert!(error.contains("more than the preset's context size (1000)"), "{error}");
     std::fs::remove_dir_all(&t.dir).unwrap();
 }
 
@@ -835,18 +920,18 @@ async fn summarizing_everything_in_passes_then_condensing() {
 async fn a_failed_summary_lets_the_reply_go_and_one_that_doesnt_help_pauses() {
     let mock = MockServer::start().await;
     mock_summaries(&mock, ResponseTemplate::new(500).set_delay(Duration::from_millis(200))).await;
-    let mut t = LongChat::new(&mock, 20).await;
-    t.run(ChatCommand::Summarize { scope: shima_protocol::chat::SummaryScope::Next }).await;
+    let mut t = LongChat::new(&mock, 200).await;
+    t.run(ChatCommand::FixSummaries).await;
     t.send(ChatCommand::Send { text: "Go on.".into(), as_character: None, reply_as: None });
-    assert!(t.summary_ended().await.is_some());
+    assert!(t.summary_ended().await.is_some_and(|e| e.starts_with("Writing a summary failed")));
     assert_eq!(t.reply_ended().await, GenerationOutcome::Done);
     std::fs::remove_dir_all(&t.dir).unwrap();
 
-    // A summary too long to send doesn't make up for what's left out:
+    // A summary too long to send doesn't make room for what's left out:
     // automatic summaries pause.
     let mock = MockServer::start().await;
     mock_summaries(&mock, summary_reply(&"long ".repeat(2000))).await;
-    let mut t = LongChat::new(&mock, 100).await;
+    let mut t = LongChat::new(&mock, 200).await;
     t.send(ChatCommand::Send { text: "Go on.".into(), as_character: None, reply_as: None });
     assert_eq!(t.reply_ended().await, GenerationOutcome::Done);
     assert!(t.summary_ended().await.is_some_and(|e| e.starts_with("Automatic summaries are paused")));

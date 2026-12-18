@@ -7,7 +7,6 @@
 //! if nobody is watching any more.
 
 use std::collections::{HashMap, VecDeque};
-use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,7 +16,7 @@ use shima_core::Role;
 use shima_core::card::CharacterCard;
 use shima_core::lorebook::Lorebook;
 use shima_core::lorebook::activate::LoreSource;
-use shima_core::prompt::{HistoryEntry, PromptInput};
+use shima_core::prompt::{HistoryEntry, PromptInput, SummaryText};
 use shima_protocol::characters::card_lorebook_name;
 use shima_protocol::chat::{
     Author, AuthorChoice, CastAuthor, CharacterId, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary,
@@ -433,13 +432,16 @@ impl Actor {
                         Some(speaker) => self.prompt_context(&user, preset.map(|p| *p), speaker).await,
                         None => Err("This chat has no character.".to_owned()),
                     }
-                    .map(|ctx| {
-                        let mut prompt = self.assemble(&ctx, GenerationKind::New);
-                        prompt.unsummarized = self.unsummarized(&ctx, &prompt);
-                        prompt
-                    })
                 } else {
                     Err("You can't open this chat.".to_owned())
+                };
+                let result = match result {
+                    Ok(ctx) => {
+                        let mut prompt = self.assemble(&ctx, GenerationKind::New);
+                        prompt.summary_fix = self.summary_fix(&user, &ctx, &prompt).await;
+                        Ok(prompt)
+                    }
+                    Err(e) => Err(e),
                 };
                 let _ = reply.send(result);
             }
@@ -715,10 +717,9 @@ impl Actor {
                 self.chat.summary(id).ok_or(NO_SUMMARY)?;
                 self.commit(vec![ChatOp::SummaryDeleted { id }], by).await
             }
-            ChatCommand::Summarize { .. }
-            | ChatCommand::RefreshSummary { .. }
-            | ChatCommand::RefreshStale
-            | ChatCommand::StopSummarizing => self.summary_command(user, command).await,
+            ChatCommand::FixSummaries | ChatCommand::RefreshSummary { .. } | ChatCommand::StopSummarizing => {
+                self.summary_command(user, command).await
+            }
             ChatCommand::SetPersona { id } => {
                 let settings = self.state.settings.get(user.id).await;
                 if id.is_some_and(|id| !settings.personas.iter().any(|p| p.id == id)) {
@@ -1118,12 +1119,12 @@ impl Actor {
             .filter(|m| matches!(m.author, Author::Character { .. }))
             .map(|m| m.active);
         let together: Vec<&CharacterCard> = ctx.together.iter().map(|(_, c)| c.as_ref()).collect();
-        let summaries: Vec<(Range<usize>, &str)> = self
+        let summaries: Vec<SummaryText<'_>> = self
             .chat
             .summary_spans()
             .into_iter()
             .filter(|s| s.range.1 <= history_len)
-            .map(|s| (s.range(), s.summary.text()))
+            .map(|s| SummaryText { id: s.summary.id, from: s.range.0, to: s.range.1, text: s.summary.text() })
             .collect();
         shima_core::prompt::assemble(&PromptInput {
             preset: &ctx.preset,

@@ -82,10 +82,34 @@ fn validate(mut p: Preset) -> Result<Preset, PresetError> {
     if m.prompt.trim().is_empty() {
         shima_protocol::presets::DEFAULT_SUMMARY_PROMPT.clone_into(&mut m.prompt);
     }
-    m.words = m.words.clamp(20, 4000);
-    m.keep_recent = m.keep_recent.min(100);
-    m.budget = m.budget.clamp(1, 100);
+    if let Some(problem) = m.problem(s.context_tokens, s.max_tokens) {
+        return Err(PresetError::Invalid(problem));
+    }
     Ok(p)
+}
+
+/// The summary instructions presets had by default when they asked for
+/// a number of words.
+const OLD_SUMMARY_PROMPT: &str = "Summarize this part of a story in about {{words}} words. Keep what \
+    will matter later: events, decisions, promises, how relationships changed, injuries, belongings, places, \
+    and anything left unresolved. Name who did what. Write in the past tense, and write only the summary.";
+
+/// Bring a preset saved by an earlier version up to date: whether it
+/// changed.
+fn upgrade(p: &mut Preset, before_summaries: bool) -> bool {
+    let old = p.clone();
+    // Saved before there were summaries: it gets the block new presets
+    // have, once.
+    if before_summaries {
+        p.add_summary_block(Uuid::new_v4());
+    }
+    let m = &mut p.summaries;
+    if m.prompt == OLD_SUMMARY_PROMPT {
+        shima_protocol::presets::DEFAULT_SUMMARY_PROMPT.clone_into(&mut m.prompt);
+    }
+    // Sizes from before they were in tokens (the defaults stand in).
+    *m = m.clone().fitted(p.sampling.context_tokens, p.sampling.max_tokens);
+    *p != old
 }
 
 impl PresetStore {
@@ -106,10 +130,7 @@ impl PresetStore {
                 });
             match parsed {
                 Ok((mut p, old)) => {
-                    // Saved before there were summaries: they get the block
-                    // new presets have, once.
-                    if old {
-                        p.add_summary_block(Uuid::new_v4());
+                    if upgrade(&mut p, old) {
                         storage::write_atomic_sync(&path, &serde_json::to_vec_pretty(&p)?)?;
                     }
                     presets.insert(p.id, Arc::new(p));

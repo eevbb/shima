@@ -244,6 +244,12 @@ impl Summary {
     pub fn text(&self) -> &str {
         &self.current().text
     }
+
+    /// Whether the version in use was cut off at the longest a summary may
+    /// be.
+    pub fn cut_off(&self) -> bool {
+        self.current().gen_info.as_ref().and_then(GenInfo::stop_reason) == Some(StopReason::Length)
+    }
 }
 
 /// One text of a summary: written, rewritten or edited.
@@ -1220,29 +1226,16 @@ pub enum ChatCommand {
     DeleteSummary {
         id: Uuid,
     },
-    /// Write summaries of messages no summary covers.
-    Summarize {
-        scope: SummaryScope,
-    },
+    /// Make the next prompt's summaries whole: cover what's left out,
+    /// rewrite those sent that are out of date or cut short, and combine
+    /// them until they fit (see `AssembledPrompt::summary_fix`).
+    FixSummaries,
     /// Write a summary again, from its messages as they are now.
     RefreshSummary {
         id: Uuid,
     },
-    /// Write again every summary that's out of date.
-    RefreshStale,
     /// Stop writing summaries.
     StopSummarizing,
-}
-
-/// Which messages to summarize.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "scope", rename_all = "snake_case")]
-pub enum SummaryScope {
-    /// What's being left out of the prompt now: what the automatic summary
-    /// does.
-    Next,
-    /// Everything but the recent messages the preset keeps.
-    Everything,
 }
 
 /// A summary being written.

@@ -12,7 +12,7 @@ use leptos_router::hooks::use_params_map;
 use shima_protocol::Role;
 use shima_protocol::connections::{ProviderKind, SamplingParam};
 use shima_protocol::presets::{
-    BlockKind, Covered, NamesInPrompt, Preset, PromptBlock, Reasoning, ReplySettings, TokensRequest,
+    BlockKind, NamesInPrompt, Preset, PromptBlock, Reasoning, ReplySettings, TokensRequest,
 };
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
@@ -550,16 +550,16 @@ this setting.";
 const INFO_SHOW_REASONING: &str = "Ask for the model's thoughts and keep them with each reply, folded above it. \
 Some models only give a summary, and some none at all.";
 const INFO_SUMMARY_PROMPT: &str = "What the model that writes summaries is asked. It gets only the messages \
-to summarize, as “Name: text”.\n\n`{{words}}` is the length above; `{{char}}`, `{{user}}` and `{{group}}` work too.";
-const INFO_SUMMARY_LENGTH: &str = "About how long each summary is. Longer summaries each cover more messages, \
-so there are fewer of them. It's also the most a summary may run to (twice it, in tokens), and what \
-`{{words}}` in the instructions stands for.";
-const INFO_KEEP_RECENT: &str = "The newest messages that fill this share of the room for messages are never \
-summarized. More keeps more word for word; less leaves more room before the next summary.";
-const INFO_SUMMARY_SHARE: &str = "Once summaries take more than this share of the context, the oldest \
-summaries are themselves summarized into one.";
-const INFO_KEEP_SUMMARIZED: &str = "On, messages that have a summary are still sent as they are while they fit; \
-their summary takes their place once they don't. Off, the summary always takes their place: a smaller prompt.";
+to summarize, as “Name: text”, or the summaries to combine.\n\n`{{char}}`, `{{user}}` and `{{group}}` work here.";
+const INFO_SUMMARY_AUTO: &str = "After a reply, if the next prompt would leave out messages no summary covers, \
+the oldest of them are summarized while you read. Messages are sent as they are for as long as they fit.";
+const INFO_MAX_CONTENT: &str = "How much one summary covers. Its summary then takes the place of all of it at \
+once, which leaves room for the next messages.\n\nBigger means fewer summaries, but more taken out of the \
+prompt each time.";
+const INFO_MAX_LENGTH: &str = "The most a summary may run to: the model is stopped there, and the summary is \
+marked as cut short. Say how long you want them in the instructions; this is the limit.";
+const INFO_MAX_TOTAL: &str = "Once all the summaries take more than this, the oldest summaries are themselves \
+summarized into one.";
 const INFO_STREAM: &str = "Show the reply as it's written. Off, it appears all at once when it's done.";
 const INFO_NAMES: &str = "Each chat message is sent as \"Name: message\". This helps some models tell who said what, \
 but makes others write names too. \"With several characters\" sends names only in chats with more than one.";
@@ -1327,7 +1327,9 @@ fn RepliesSection(provider: Memo<ProviderKind>) -> impl IntoView {
     }
 }
 
-/// How the chat's earlier messages are summarized, and sent.
+/// How the chat's earlier messages are summarized. The sizes must fit
+/// the context (see `SummarySettings::problem`); what's wrong shows here
+/// as you type, as saving would refuse it.
 #[component]
 fn SummarySection() -> impl IntoView {
     let ed = expect_context::<Editor>();
@@ -1335,16 +1337,29 @@ fn SummarySection() -> impl IntoView {
     let block =
         move || preset.with(|p| p.blocks.iter().find(|b| b.kind == BlockKind::Summary).map(|b| b.enabled));
     let add_block = move |_| ed.edit(|p| p.add_summary_block(new_id()));
-    let number = move |get: fn(&Preset) -> u32, set: fn(&mut Preset, u32)| {
-        view! {
+    let problem =
+        move || preset.with(|p| p.summaries.problem(p.sampling.context_tokens, p.sampling.max_tokens));
+    // Tokens, and what that comes to of the context.
+    let size = move |get: fn(&Preset) -> u32, set: fn(&mut Preset, u32)| {
+        let hint = Signal::derive(move || {
+            preset.with(|p| {
+                let share = f64::from(get(p)) * 100.0 / f64::from(p.sampling.context_tokens.max(1));
+                format!("Tokens, ≈ {share:.0}% of the context")
+            })
+        });
+        let input = view! {
             <NumberField
                 value=Signal::derive(move || preset.with(get))
                 format=num::show
                 parse=num::req
                 on_change=move |v| ed.edit(|p| set(p, v))
             />
-        }
+        };
+        (hint, input)
     };
+    let (content_hint, content) = size(|p| p.summaries.max_content, |p, v| p.summaries.max_content = v);
+    let (length_hint, length) = size(|p| p.summaries.max_length, |p, v| p.summaries.max_length = v);
+    let (total_hint, total) = size(|p| p.summaries.max_total, |p, v| p.summaries.max_total = v);
     view! {
         <section class="card stack">
             <h2>"Summaries"</h2>
@@ -1370,30 +1385,14 @@ fn SummarySection() -> impl IntoView {
                     }
                 />
                 "Summarize old messages automatically"
-            </label>
-            <label class="inline">
-                <input
-                    type="checkbox"
-                    prop:checked=move || preset.with(|p| p.summaries.covered == Covered::Verbatim)
-                    on:change=move |ev| {
-                        let on = event_target_checked(&ev);
-                        ed.edit(|p| p.summaries.covered = if on { Covered::Verbatim } else { Covered::Summary });
-                    }
-                />
-                "Keep summarized messages in the prompt"
-                <Info title="Keep summarized messages in the prompt" text=INFO_KEEP_SUMMARIZED />
+                <Info title="Summarize old messages automatically" text=INFO_SUMMARY_AUTO />
             </label>
             <div class="fields">
-                <Field label="Length" hint="Words" info=INFO_SUMMARY_LENGTH>
-                    {number(|p| p.summaries.words, |p, v| p.summaries.words = v)}
-                </Field>
-                <Field label="Keep recent" hint="% of the room for messages" info=INFO_KEEP_RECENT>
-                    {number(|p| u32::from(p.summaries.keep_recent), |p, v| p.summaries.keep_recent = u8::try_from(v.min(100)).unwrap_or(100))}
-                </Field>
-                <Field label="Most for summaries" hint="% of the context" info=INFO_SUMMARY_SHARE>
-                    {number(|p| u32::from(p.summaries.budget), |p, v| p.summaries.budget = u8::try_from(v.clamp(1, 100)).unwrap_or(100))}
-                </Field>
+                <Field label="Messages per summary" hint=content_hint info=INFO_MAX_CONTENT>{content}</Field>
+                <Field label="Longest summary" hint=length_hint info=INFO_MAX_LENGTH>{length}</Field>
+                <Field label="Room for summaries" hint=total_hint info=INFO_MAX_TOTAL>{total}</Field>
             </div>
+            {move || problem().map(|p| view! { <p class="error small summary-problem">{p}</p> })}
             <Field label="Instructions" info=INFO_SUMMARY_PROMPT>
                 <textarea
                     rows=5

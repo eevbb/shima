@@ -309,53 +309,91 @@ impl Default for LoreSettings {
     }
 }
 
-/// How a chat's earlier messages are summarized, and used.
+/// How a chat's earlier messages are summarized. All sizes are in tokens.
+///
+/// Summaries are written lazily: once messages no summary covers would be
+/// left out of the prompt, a stretch of up to `max_content` from the oldest
+/// of them is summarized. The prompt sends messages word for word while
+/// they fit, and a stretch's summary once they don't.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SummarySettings {
-    /// What the summarizer is asked; `{{words}}`, `{{char}}`, `{{user}}`
-    /// and `{{group}}` are filled in.
+    /// What the summarizer is asked; `{{char}}`, `{{user}}` and `{{group}}`
+    /// are filled in.
     pub prompt: String,
-    /// About how long a summary should be.
-    pub words: u32,
     /// Summarize on its own, after a reply, once messages that no summary
     /// covers would be left out of the prompt.
     pub auto: bool,
-    pub covered: Covered,
-    /// The share of the history's room (in percent) that's always kept
-    /// word for word: what's summarized stops short of it.
-    pub keep_recent: u8,
-    /// The share of the context (in percent) summaries may take before the
-    /// oldest are condensed into one.
-    pub budget: u8,
+    /// The most messages one summary covers: how much is summarized at
+    /// once, and so how often.
+    pub max_content: u32,
+    /// The longest a summary may be: past it, the provider cuts it off.
+    pub max_length: u32,
+    /// The most all the summaries in the prompt may take: past it, the
+    /// oldest are themselves summarized into one.
+    pub max_total: u32,
 }
 
-pub const DEFAULT_SUMMARY_PROMPT: &str = "Summarize this part of a story in about {{words}} words. Keep what \
-    will matter later: events, decisions, promises, how relationships changed, injuries, belongings, places, \
-    and anything left unresolved. Name who did what. Write in the past tense, and write only the summary.";
+pub const DEFAULT_SUMMARY_PROMPT: &str = "Summarize this part of a story in two or three short paragraphs at \
+    most. Keep what will matter later: events, decisions, promises, how relationships changed, injuries, \
+    belongings, places, and anything left unresolved. Name who did what. Write in the past tense, and write \
+    only the summary.";
 
 impl Default for SummarySettings {
     fn default() -> Self {
         Self {
             prompt: DEFAULT_SUMMARY_PROMPT.to_owned(),
-            words: 250,
             auto: true,
-            covered: Covered::Verbatim,
-            keep_recent: 50,
-            budget: 20,
+            max_content: 4096,
+            max_length: 512,
+            max_total: 4096,
         }
     }
 }
 
-/// What goes in the prompt for messages a summary covers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Covered {
-    /// The messages themselves while they fit; their summary once they don't.
-    #[default]
-    Verbatim,
-    /// Always the summary: a steadier, smaller prompt.
-    Summary,
+impl SummarySettings {
+    /// What's wrong with these sizes for a prompt of `context` tokens with
+    /// replies of up to `reply`, if anything: summaries must be shorter
+    /// than what they cover and than the room for them, and what one
+    /// covers must leave room for the messages after it.
+    pub fn problem(&self, context: u32, reply: u32) -> Option<String> {
+        let (covers, length, total) = (self.max_content, self.max_length, self.max_total);
+        if length == 0 || covers == 0 {
+            return Some("Messages per summary and Longest summary can't be 0.".into());
+        }
+        if length.saturating_mul(2) > covers {
+            return Some(format!(
+                "Longest summary can be at most half of Messages per summary ({}).",
+                covers / 2
+            ));
+        }
+        if length >= total {
+            return Some(format!("Room for summaries must be more than Longest summary ({length})."));
+        }
+        let left = context.saturating_sub(reply).saturating_sub(total);
+        if covers > left / 2 {
+            return Some(format!(
+                "Messages per summary can be at most half of what the context has left after the reply \
+                 length and Room for summaries: {}.",
+                left / 2
+            ));
+        }
+        None
+    }
+
+    /// These sizes, made smaller where they don't fit (see `problem`).
+    #[must_use]
+    pub fn fitted(mut self, context: u32, reply: u32) -> Self {
+        if self.problem(context, reply).is_none() {
+            return self;
+        }
+        let d = Self::default();
+        self.max_total = d.max_total.min(context / 8).max(2);
+        let left = context.saturating_sub(reply).saturating_sub(self.max_total);
+        self.max_content = d.max_content.min(left / 2).max(2);
+        self.max_length = d.max_length.min(self.max_content / 2).min(self.max_total - 1).max(1);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -510,9 +548,9 @@ pub struct AssembledPrompt {
     /// Problems found while scanning (e.g. invalid regex keys).
     #[serde(default)]
     pub lore_warnings: Vec<String>,
-    /// How many summaries were sent, standing in for earlier messages.
+    /// The summaries sent, standing in for earlier messages, oldest first.
     #[serde(default)]
-    pub summaries_used: usize,
+    pub summaries_sent: Vec<Uuid>,
     /// Messages left out that no summary covers: forgotten, unless
     /// summarized.
     #[serde(default)]
@@ -534,11 +572,21 @@ pub struct AssembledPrompt {
     /// Whether the preset summarizes on its own after replies.
     #[serde(default)]
     pub auto_summaries: bool,
-    /// Messages no summary covers, before the recent ones kept word for
-    /// word: what summarizing everything would cover. Only the chat's
-    /// preview fills it in.
+    /// What fixing the chat's summaries takes, if they need it: only the
+    /// chat's preview fills it in.
     #[serde(default)]
-    pub unsummarized: usize,
+    pub summary_fix: Option<SummaryFix>,
+}
+
+/// What it takes to cover what's left out of a prompt with summaries,
+/// rewrite those in it that are out of date or cut short, and combine
+/// them until they fit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryFix {
+    /// About how many requests.
+    pub requests: usize,
+    /// The connection and model that write them ("Name · model").
+    pub with: String,
 }
 
 /// A prompt's tokens by what they are.
@@ -626,6 +674,30 @@ pub struct PromptPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_sizes_must_fit_the_context() {
+        let d = SummarySettings::default();
+        assert_eq!(d.problem(32_768, 1024), None);
+        let with = |content, length, total| SummarySettings {
+            max_content: content,
+            max_length: length,
+            max_total: total,
+            ..SummarySettings::default()
+        };
+        assert!(with(1000, 501, 4096).problem(32_768, 1024).unwrap().starts_with("Longest summary"));
+        assert!(with(4096, 512, 512).problem(32_768, 1024).unwrap().starts_with("Room for summaries"));
+        assert!(with(4096, 512, 4096).problem(8192, 1024).unwrap().ends_with("1536."));
+        // Made to fit a small context, keeping the rest.
+        let small = SummarySettings { prompt: "Mine.".into(), ..d.clone() }.fitted(4096, 1024);
+        assert_eq!(small.problem(4096, 1024), None);
+        assert_eq!(
+            (small.max_total, small.max_content, small.max_length, small.prompt.as_str()),
+            (512, 1280, 511, "Mine.")
+        );
+        assert_eq!(d.clone().fitted(32_768, 1024), d, "left alone when they fit");
+        assert_eq!(d.fitted(512, 256).problem(512, 256), None);
+    }
 
     #[test]
     fn old_global_card_switch_becomes_per_block() {

@@ -262,6 +262,8 @@ pub fn preset(value: &Value, name: &str) -> Result<Preset, ImportError> {
     if let Some(n) = count_of(value, "openai_max_tokens") {
         s.max_tokens = n;
     }
+    let (context, reply) = (s.context_tokens, s.max_tokens);
+    preset.summaries = preset.summaries.fitted(context, reply);
     let r = &mut preset.reply;
     if let Some(on) = bool_of(value, "stream_openai") {
         r.stream = on;

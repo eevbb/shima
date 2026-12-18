@@ -4,9 +4,6 @@ description = "shima's data formats and prompt logic: character cards, lorebooks
 version.workspace = true
 edition.workspace = true
 
-[dev-dependencies]
-uuid.workspace = true
-
 [dependencies]
 shima-protocol.workspace = true
 base64 = "0.23.1"
@@ -14,6 +11,7 @@ crc32fast = "1.5.6"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 fancy-regex = "0.21.0"
 # Real token counts for OpenAI models (the server; the browser build stays small).

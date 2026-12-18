@@ -523,9 +523,7 @@ def check_message_editor(s, ids):
     page.locator("button", has_text="Cancel").click()
     # A short message gets a small editor that grows while typing. Its own
     # message: checks run in any order.
-    page.locator(".composer textarea").fill("A short one.")
-    page.locator(".composer button[type=submit]").click()
-    page.wait_for_selector(".composer button[type=submit]", timeout=20000)  # the reply is done
+    send(page, "A short one.")
     last = page.locator("article.msg.user").last
     last.hover()
     last.locator("button[title=Edit]").click()
@@ -1272,10 +1270,7 @@ def check_chat_actions(s, ids):
     f.check(w, msgs.count() == count + 1 and added.count() == 1, "a saved one stays, also after canceling an edit")
 
     # Swipes: a button for a new one, arrows only move between them.
-    page.locator(".composer textarea").fill("Tell me about the tea.")
-    page.locator(".composer button[type=submit]").click()
-    page.wait_for_selector(".composer button[type=submit]", timeout=20_000)
-    page.wait_for_timeout(300)
+    send(page, "Tell me about the tea.")
     bar = msgs.last.locator(".swipes")
     f.check(w, bar.locator("button[title^='Next swipe']").is_disabled(), "the right arrow doesn't write a new swipe")
     bar.locator("button[title^='Generate a new swipe']").click()
@@ -2205,6 +2200,20 @@ def check_recent(s, ids):
     api.delete(f"/api/lorebooks/{book['id']}")
     api.delete(f"/api/presets/{preset['id']}")
     s.no_errors("recent")
+
+
+def send(page, text, timeout=20_000):
+    """Sends a message and waits for the reply to be written and saved.
+
+    Waiting for the send button alone isn't enough: it's still there in the
+    moment before the reply starts."""
+    count = page.locator("article.msg").count()
+    page.locator(".composer textarea").fill(text)
+    page.locator(".composer button[type=submit]").click()
+    page.wait_for_function(
+        "n => document.querySelectorAll('article.msg').length === n && !document.querySelector('.msg.streaming')",
+        arg=count + 2, timeout=timeout)
+    page.wait_for_selector(".composer button[type=submit]", timeout=timeout)
 
 
 def send_menu(page, item):
@@ -3934,8 +3943,8 @@ def check_touch_swipe(s, ids):
 
 
 
-# The "Summarize everything" button in a chat's details.
-EVERYTHING = "[...document.querySelectorAll('.summaries button')].find(b => b.textContent.includes('Summarize everything'))"
+# The "Fix summaries" button in a chat's details.
+FIX = "[...document.querySelectorAll('.summaries button')].find(b => b.textContent.includes('Fix summaries'))"
 
 
 def check_summaries(s, ids):
@@ -3950,7 +3959,7 @@ def check_summaries(s, ids):
     preset = api.post("/api/presets", data={
         **base, "id": nil, "name": f"Short ({s.name})", "blocks": blocks,
         "sampling": {**base["sampling"], "context_tokens": 1200, "max_tokens": 100},
-        "summaries": {**base.get("summaries", {}), "words": 40},
+        "summaries": {**base.get("summaries", {}), "max_content": 300, "max_length": 60, "max_total": 200},
     }).json()
     sumi = api.post("/api/characters", data={"name": f"Sumi {s.name}"}).json()["summary"]["id"]
     api.put(f"/api/characters/{sumi}/defaults", data={"preset_id": preset["id"]})
@@ -3964,16 +3973,21 @@ def check_summaries(s, ids):
     s.goto(f"/chat/{chat['id']}")
     page.wait_for_selector("article.msg")
 
-    # The ring: in parts, marked while messages are left out with no summary.
+    # The ring: in parts, marked while messages are left out with no
+    # summary (an imported chat isn't summarized on its own).
     page.wait_for_selector(".context-ring.full circle.seg-messages", timeout=10000)
     f.check(w, page.locator(".context-ring circle.seg-prompt").count() == 1, "the ring shows the prompt's own part")
+    warn = page.locator("button.ring-button .ring-warn")
+    f.check(w, appears(warn), "a warning by the ring when the summaries need fixing")
     page.locator("button.ring-button").click()
     head = page.locator(".action-menu .prompt-breakdown")
     head.wait_for()
     text = head.inner_text()
     f.check(w, "Messages" in text and "left out with no summary" in text, f"it opens what's in the prompt ({text!r})")
     s.shot("summaries-ring", whole=False)
-    page.locator(".action-menu button[role=menuitem]", has_text="Summarize now").click()
+    page.locator(".action-menu button[role=menuitem]", has_text="Fix summaries").click()
+    asked = answer(page)
+    f.check(w, re.search(r"about \d+ requests?, with Mock", asked) is not None, f"fixing asks first, with what it takes ({asked!r})")
 
     def details(open):
         # On a phone it covers the chat, closed with its own button.
@@ -3986,8 +4000,9 @@ def check_summaries(s, ids):
 
     items = page.locator(".summary-item")
     details(True)
-    page.wait_for_function("document.querySelectorAll('.summary-item').length === 1", timeout=10000)
-    f.check(w, "chose the mountain pass" in items.first.inner_text(), "Summarize now writes one, shown in Details")
+    page.wait_for_function(f"({FIX}).disabled && !document.querySelector('.summary-status')", timeout=15000)
+    f.check(w, items.count() >= 1 and "chose the mountain pass" in items.first.inner_text(), "fixing writes summaries, shown in Details")
+    f.check(w, page.locator(".summaries .warn-text").count() == 0 and warn.count() == 0, "then nothing needs fixing")
     covered = page.locator(".summaries p", has_text="messages summarized").inner_text()
     f.check(w, re.match(r"\d+ of 16 messages summarized", covered) is not None, f"it says how much is summarized ({covered!r})")
     s.shot("summaries-details", whole=False)
@@ -4021,7 +4036,8 @@ def check_summaries(s, ids):
         page.keyboard.press("Escape")
         menu.wait_for(state="detached")
 
-    # Editing a summarized message puts its summary out of date; rewriting fixes it.
+    # Editing a summarized message puts its summary out of date (it's in
+    # the prompt): the warning is back, and fixing rewrites just it.
     details(True)
     at = int(re.match(r"#(\d+)", items.first.locator("strong").inner_text()).group(1))
     details(False)
@@ -4031,29 +4047,32 @@ def check_summaries(s, ids):
     first.locator("button[title=Edit]").click()
     page.locator("textarea.edit").fill(f"Line {at}, said again.")
     page.locator("article.msg button", has_text="Save").click()
+    f.check(w, appears(warn), "an out-of-date summary in the prompt brings the warning back")
     details(True)
     stale = page.locator(".summary-item .tag", has_text="out of date")
     stale.wait_for(timeout=5000)
     f.check(w, stale.count() == 1, "editing a summarized message puts its summary out of date")
-    page.locator(".summaries button", has_text="Rewrite those out of date").click()
+    f.check(w, page.locator(".summaries .warn-text", has_text="out of date").count() == 1, "Details says so too")
+    count = items.count()
+    fix = page.locator(".summaries button", has_text="Fix summaries")
+    fix.click()
+    f.check(w, "about 1 request" in answer(page), "rewriting it is one request")
     page.wait_for_function("!document.querySelector('.summary-item .tag')", timeout=10000)
-    f.check(w, page.locator(".summary-item").count() == 1, "rewriting brings it up to date")
+    f.check(w, items.count() == count, "fixing rewrites it, and nothing else")
 
-    # Everything, then (with almost no room for summaries) the oldest are
-    # summarized into one, which can go back to the ones it was made from.
+    # With little room for summaries, the oldest are summarized into one,
+    # which can go back to the ones it was made from.
     p = api.get(f"/api/presets/{preset['id']}").json()
-    api.put(f"/api/presets/{preset['id']}", data={**p, "summaries": {**p["summaries"], "budget": 1}})
-    everything = page.locator(".summaries button", has_text="Summarize everything")
-    page.wait_for_function(f"!({EVERYTHING}).disabled", timeout=5000)
-    everything.click()
+    api.put(f"/api/presets/{preset['id']}", data={**p, "summaries": {**p["summaries"], "max_total": 61}})
+    page.wait_for_function(f"!({FIX}).disabled", timeout=5000)
+    fix.click()
+    answer(page)
     condensed = page.locator(".summary-item", has=page.locator("details.summary-parts"))
     condensed.wait_for(timeout=15000)
-    page.wait_for_selector(".summary-status", state="detached", timeout=10000)
+    page.wait_for_function(f"({FIX}).disabled && !document.querySelector('.summary-status')", timeout=10000)
     parts = int(re.search(r"\d+", condensed.locator("details.summary-parts summary").inner_text()).group())
     before = items.count()
     f.check(w, parts >= 2, f"the oldest summaries are summarized into one ({parts})")
-    page.wait_for_function(f"({EVERYTHING}).disabled", timeout=5000)
-    f.check(w, everything.is_disabled(), "with nothing left to summarize, Summarize everything is off")
     s.shot("summaries-condensed", whole=False)
     condensed.locator("button[aria-label='Go back to the summaries it was made from']").click()
     answer(page)
@@ -4070,8 +4089,16 @@ def check_summaries(s, ids):
     add.click()
     page.wait_for_selector("text=Add the block", state="detached", timeout=5000)
     f.check(w, page.locator(".block", has_text="Summaries").count() >= 1, "“Add the block” adds the Summaries block")
-    keep = page.get_by_role("checkbox", name="Keep summarized messages in the prompt")
-    f.check(w, keep.is_checked(), "summarized messages are kept in the prompt by default")
+    # Sizes that don't fit say what's wrong as they're typed.
+    longest = page.locator(".field", has_text="Longest summary").locator("input")
+    f.check(w, "% of the context" in page.locator(".field", has_text="Longest summary").inner_text(), "sizes say what share of the context they are")
+    longest.fill("400")
+    longest.press("Tab")
+    problem = page.locator(".summary-problem")
+    f.check(w, appears(problem) and "at most half of Messages per summary" in problem.inner_text(), "a summary longer than what it covers is refused")
+    longest.fill("60")
+    longest.press("Tab")
+    problem.wait_for(state="detached", timeout=5000)
 
     # Settings: which connection writes them.
     s.goto("/settings")
