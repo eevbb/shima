@@ -3948,6 +3948,104 @@ def check_touch_swipe(s, ids):
 FIX = "[...document.querySelectorAll('.summaries button')].find(b => b.textContent.includes('Fix summaries'))"
 
 
+def card_png(name, extensions=None):
+    """A character card: a PNG with the card in a `chara` text chunk."""
+    import base64
+    card = {"spec": "chara_card_v2", "spec_version": "2.0",
+            "data": {"name": name, "description": f"{name}, from SillyTavern.", "first_mes": "Hello.",
+                     "extensions": extensions or {}}}
+    text = b"chara\x00" + base64.b64encode(json.dumps(card).encode())
+    chunk = struct.pack(">I", len(text)) + b"tEXt" + text + struct.pack(">I", zlib.crc32(b"tEXt" + text) & 0xFFFFFFFF)
+    image = png(8, 8, (90, 140, 200))
+    return image[:-12] + chunk + image[-12:]
+
+
+def st_folder():
+    """SillyTavern's own folder, as on disk: Aki's card (Aki is already
+    here), two new characters in a group, a lorebook, and a chat whose
+    card is missing."""
+    root = Path(tempfile.mkdtemp(prefix="shima-st-folder-")) / "SillyTavern"
+    user = root / "data" / "default-user"
+    lines = lambda *items: "\n".join(json.dumps(i) for i in items)
+    files = {
+        "settings.json": json.dumps({"power_user": {"personas": {"mo.png": "Mo"}}}),
+        "characters/Aki.png": card_png("Aki"),
+        "characters/Wren.png": card_png("Wren", {"depth_prompt": {"prompt": "Wren never lies.", "depth": 4}}),
+        "characters/Fen.png": card_png("Fen"),
+        "worlds/Docks.json": json.dumps({"entries": {"0": {"key": ["dock"], "content": "Ships come and go.",
+                                                           "useProbability": True, "probability": 40}}}),
+        "chats/Wren/Wren - 2024-01-02@15h00m00s.jsonl": lines(
+            {"user_name": "Mo", "character_name": "Wren", "chat_metadata": {"note_prompt": "Keep it short."}},
+            {"name": "Wren", "is_user": False, "mes": "The tide is out.", "send_date": "2024-01-02T15:00:00.000Z"},
+            {"name": "Mo", "is_user": True, "mes": "Then we walk.", "send_date": "2024-01-02T15:01:00.000Z"}),
+        "chats/Gone/Gone - 1.jsonl": lines({"user_name": "Mo", "character_name": "Nobody"}),
+        "groups/1700.json": json.dumps({"id": "1700", "name": "Harbor crew", "members": ["Wren.png", "Fen.png"],
+                                        "chats": ["Harbor crew - 1"], "activation_strategy": 1}),
+        "group chats/Harbor crew - 1.jsonl": lines(
+            {"name": "Wren", "is_user": False, "mes": "Ropes ready.", "original_avatar": "Wren.png"},
+            {"name": "Fen", "is_user": False, "mes": "Sails too.", "original_avatar": "Fen.png"}),
+        "thumbnails/avatar/Wren.png": png(4, 4, (0, 0, 0)),
+    }
+    for path, content in files.items():
+        target = user / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            target.write_bytes(content)
+        else:
+            target.write_text(content, encoding="utf-8")
+    (root / "node_modules" / "x").mkdir(parents=True)
+    (root / "node_modules" / "x" / "index.js").write_text("// not SillyTavern's data")
+    return root
+
+
+def check_st_import(s, ids):
+    print(f"- {s.name} import from SillyTavern")
+    page, f, w = s.page, s.failures, s.where("SillyTavern import")
+    api = s.context.request
+    folder = st_folder()
+    s.goto("/settings")
+    page.locator("section", has_text="Import from SillyTavern").locator("a", has_text="Import").click()
+    page.wait_for_url("**/import")
+    choose = page.locator(".st-import input[type=file]")
+    f.check(w, choose.evaluate("e => e.webkitdirectory"), "it asks for a folder")
+    choose.set_input_files(str(folder))
+    plan = page.locator(".st-import section", has_text="What will be imported")
+    plan.wait_for(timeout=20000)
+    text = plan.inner_text()
+    f.check(w, "2 characters" in text and "Aki" in text, f"new characters, and the one already here, by name ({text!r})")
+    f.check(w, "1 chat and 1 group chat" in text and "1 lorebook" in text, f"its chats and lorebooks ({text!r})")
+    notes = page.locator(".st-import section", has_text="What won't come over").inner_text()
+    f.check(w, all(t in notes for t in ["Author's notes", "Character's notes", "Entry trigger chances", "Groups"]),
+            f"it says what won't come over as it was ({notes!r})")
+    bad = page.locator(".st-import section", has_text="What can't be imported").inner_text()
+    f.check(w, "chats/Gone/Gone - 1.jsonl" in bad and "Nobody" in bad, f"and what can't be imported, and why ({bad!r})")
+    f.check(w, "thumbnails" not in bad and "node_modules" not in bad, "files it doesn't read aren't mentioned")
+    s.shot("st-import-plan")
+    page.locator(".st-import button", has_text="Import").first.click()
+    done = page.locator(".st-import section", has=page.locator("h2", has_text=re.compile("^Imported$")))
+    done.wait_for(timeout=20000)
+    f.check(w, "Everything was imported." in done.inner_text(), f"everything planned is imported ({done.inner_text()!r})")
+    s.shot("st-import-done", whole=False)
+    chats = {c["title"]: c for c in api.get("/api/chats").json()}
+    solo, group = chats.get("Wren - 2024-01-02@15h00m00s"), chats.get("Harbor crew - 1")
+    f.check(w, solo and solo["message_count"] == 2 and [c["name"] for c in solo["cast"]] == ["Wren"],
+            f"the chat comes with its character ({solo})")
+    f.check(w, group and [c["name"] for c in group["cast"]] == ["Wren", "Fen"], f"the group chat with its group ({group})")
+    names = [c["name"] for c in api.get("/api/characters").json()]
+    f.check(w, names.count("Aki") == 1 and "Wren" in names, f"Aki was used, not imported again ({names})")
+
+    # Again: what was imported is skipped.
+    page.locator(".st-import button", has_text="Import another folder").click()
+    page.locator(".st-import input[type=file]").set_input_files(str(folder))
+    plan.wait_for(timeout=20000)
+    text = plan.inner_text()
+    f.check(w, "0 characters" in text and "Imported before, so skipped: 2 chats" in text, f"importing again skips it ({text!r})")
+    page.locator(".st-import button", has_text="Cancel").click()
+    page.locator(".st-import input[type=file]").wait_for(state="attached")
+    shutil.rmtree(folder.parent, ignore_errors=True)
+    s.no_errors("SillyTavern import")
+
+
 def check_summaries(s, ids):
     print(f"- {s.name} summaries")
     page, f, w = s.page, s.failures, s.where("summaries")
@@ -4140,7 +4238,7 @@ CHECKS = [
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info, check_group_chat,
     check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_logs, check_theme_gallery, check_layout_gallery, check_layouts, check_message_settings, check_reasoning,
-    check_summaries,
+    check_summaries, check_st_import,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

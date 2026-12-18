@@ -28,6 +28,7 @@ mod presets;
 mod regexes;
 mod sessions;
 mod settings;
+mod st_import;
 mod state;
 mod storage;
 mod usage;
@@ -157,6 +158,7 @@ async fn serve(
         layouts,
         usage,
         chats,
+        imports: st_import::Imports::new(data.root().join("imports")),
         logs,
         edits: versions::EditLock::default(),
         models: model_cache::ModelCache::default(),
@@ -171,6 +173,7 @@ async fn serve(
         .nest("/keys", api_connections::key_routes())
         .nest("/characters", api_characters::routes())
         .nest("/chats", api_chats::routes())
+        .nest("/import/sillytavern", st_import::routes())
         .nest("/settings", api_settings::routes())
         .nest("/personas", api_settings::persona_routes())
         .nest("/presets", api_presets::routes())

@@ -200,7 +200,12 @@ impl ChatHub {
         let mut chat = Chat::new(header.clone());
         let mut events = Vec::new();
         for op in ops {
-            let event = ChatEvent { seq: chat.seq + 1, at: header.created_at, by: Some(header.owner), op };
+            // An imported message was added when it was written.
+            let at = match &op {
+                ChatOp::MessageAdded { message } => message.created_at.max(header.created_at),
+                _ => header.created_at,
+            };
+            let event = ChatEvent { seq: chat.seq + 1, at, by: Some(header.owner), op };
             chat.apply(event.clone())?;
             events.push(event);
         }
@@ -310,36 +315,31 @@ impl ChatHub {
             ChatError::Invalid("that character doesn't exist (it may have been deleted)".into())
         })?;
         let settings = state.settings.get(user.id).await;
-        let ops = st
-            .messages
-            .into_iter()
-            .map(|m| {
-                let author = match m.speaker {
-                    Speaker::User => Author::User {
-                        user_id: user.id,
-                        persona_id: settings
-                            .personas
-                            .iter()
-                            .find(|p| p.name.trim() == m.name.trim())
-                            .map(|p| p.id),
-                        name: m.name,
-                    },
-                    Speaker::Character => {
-                        Author::Character { character_id: Some(character_id), name: m.name }
-                    }
-                    Speaker::System => Author::System,
-                };
-                let mut message = Message::new(Uuid::new_v4(), author, m.swipes[0].clone());
-                message.swipes = m.swipes;
-                message.active = m.active;
-                message.created_at = m.created_at;
-                ChatOp::MessageAdded { message }
-            })
-            .collect();
+        let ops = imported_ops(st.messages, |m| match m.speaker {
+            Speaker::User => Author::User {
+                user_id: user.id,
+                persona_id: settings.personas.iter().find(|p| p.name.trim() == m.name.trim()).map(|p| p.id),
+                name: m.name.clone(),
+            },
+            Speaker::Character => {
+                Author::Character { character_id: Some(character_id), name: m.name.clone() }
+            }
+            Speaker::System => Author::System,
+        });
         let title = sillytavern::name_from_file(file_name).unwrap_or_else(|| format!("{name} (imported)"));
         let cast = vec![CastMember::new(character_id)];
         let header = ChatHeader::new(Uuid::new_v4(), user.id, cast, title, st.created_at.unwrap_or(now));
         Ok(self.insert(header, ops, &HashMap::from([(character_id, name)])).await?)
+    }
+
+    /// Add a chat made elsewhere (by an import), named with `names`.
+    pub async fn add(
+        &self,
+        header: ChatHeader,
+        ops: Vec<ChatOp>,
+        names: &HashMap<CharacterId, String>,
+    ) -> anyhow::Result<ChatSummary> {
+        self.insert(header, ops, names).await
     }
 
     /// A new chat with a copy of the messages up to and including `message_id`.
@@ -387,7 +387,24 @@ impl ChatHub {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+/// A SillyTavern chat's messages, each added by `author`.
+pub fn imported_ops(
+    messages: Vec<shima_core::sillytavern::ChatMessage>,
+    author: impl Fn(&shima_core::sillytavern::ChatMessage) -> Author,
+) -> Vec<ChatOp> {
+    messages
+        .into_iter()
+        .map(|m| {
+            let mut message = Message::new(Uuid::new_v4(), author(&m), m.swipes[0].clone());
+            message.swipes = m.swipes;
+            message.active = m.active;
+            message.created_at = m.created_at;
+            ChatOp::MessageAdded { message }
+        })
+        .collect()
+}
 
 /// `2026/12/14 18:05:09` for a time in ms since the epoch (UTC).
 fn time_title(ms: u64) -> String {

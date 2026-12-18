@@ -83,6 +83,13 @@ pub const SECTIONS: &[Section] = &[
     Section { path: "/themes", label: "Themes", icon: Ic::Palette, group: Group::App, parent: None },
     Section { path: "/layouts", label: "Layouts", icon: Ic::Layout, group: Group::App, parent: None },
     Section { path: "/settings", label: "Settings", icon: Ic::Settings, group: Group::App, parent: None },
+    Section {
+        path: "/import",
+        label: "Import from SillyTavern",
+        icon: Ic::Settings,
+        group: Group::App,
+        parent: Some("/settings"),
+    },
 ];
 
 /// Whether `page` (a path, maybe with a query) is `section`'s page or one

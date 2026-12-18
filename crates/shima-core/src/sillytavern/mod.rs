@@ -1,5 +1,6 @@
 //! Importers for SillyTavern's own formats: World Info files, Chat
-//! Completion presets, regex scripts and chats (JSONL).
+//! Completion presets, regex scripts and chats (JSONL); [`folder`] reads
+//! the rest of a user's data folder.
 //!
 //! Each converts to shima's model as closely as it can. What has no
 //! equivalent is kept where it does no harm (lorebook entries keep
@@ -8,12 +9,15 @@
 
 use serde_json::{Map, Value};
 use shima_protocol::Role;
-use shima_protocol::chat::Swipe;
+use shima_protocol::chat::{GenInfo, Swipe};
+use shima_protocol::connections::Usage;
 use shima_protocol::presets::{BlockKind, NamesInPrompt, Preset, PromptBlock, Reasoning};
 use shima_protocol::regexes::{Affects, RegexFlags, RegexKind, RegexMode, RegexScript};
 
 use crate::lorebook::{Lorebook, LorebookEntry};
 use crate::rewrite::{split_slashed, to_slashed};
+
+pub mod folder;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -453,6 +457,15 @@ pub struct ChatMessage {
     pub swipes: Vec<Swipe>,
     pub active: usize,
     pub created_at: u64,
+    /// The picture's file it was shown with: a character's card file in
+    /// group chats, a persona's picture for the user's messages.
+    pub avatar: Option<String>,
+    /// Hidden from the prompt.
+    pub hidden: bool,
+    /// Had a picture or file attached.
+    pub attachment: bool,
+    /// Had a summary from SillyTavern's Summarize extension.
+    pub memory: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -460,23 +473,45 @@ pub struct Chat {
     pub user_name: String,
     pub character_name: String,
     pub created_at: Option<u64>,
+    /// The header's `chat_metadata`: the chat's own settings.
+    pub metadata: Map<String, Value>,
     pub messages: Vec<ChatMessage>,
 }
 
 /// Read a SillyTavern chat file: a header line, then one message per line.
 /// Times that can't be read count up from `now`, keeping the order.
 pub fn chat(text: &str, now: u64) -> Result<Chat, ImportError> {
-    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-    let header: Value = serde_json::from_str(lines.next().ok_or_else(|| format("the file is empty"))?)?;
-    if header.get("mes").is_some()
-        || (header.get("user_name").is_none() && header.get("character_name").is_none())
-    {
+    read_chat(text, now, true)
+}
+
+/// Read a SillyTavern group chat file, which older versions wrote without
+/// the header line.
+pub fn group_chat(text: &str, now: u64) -> Result<Chat, ImportError> {
+    read_chat(text, now, false)
+}
+
+fn read_chat(text: &str, now: u64, header_needed: bool) -> Result<Chat, ImportError> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty()).peekable();
+    let first: Value = serde_json::from_str(lines.peek().ok_or_else(|| format("the file is empty"))?)?;
+    let headerless = first.get("mes").is_some();
+    let named = first.get("user_name").is_some() || first.get("character_name").is_some();
+    if (headerless && header_needed) || (!headerless && !named) {
         return Err(format("not a SillyTavern chat: the first line should name the user and character"));
     }
+    let header = if headerless {
+        Value::Null
+    } else {
+        lines.next();
+        first
+    };
     let mut chat = Chat {
         user_name: str_of(&header, "user_name").unwrap_or("You").to_owned(),
         character_name: str_of(&header, "character_name").unwrap_or_default().to_owned(),
         created_at: header.get("create_date").and_then(parse_time),
+        metadata: match header.get("chat_metadata") {
+            Some(Value::Object(m)) => m.clone(),
+            _ => Map::new(),
+        },
         messages: Vec::new(),
     };
     let mut last = chat.created_at.unwrap_or(now);
@@ -485,60 +520,117 @@ pub fn chat(text: &str, now: u64) -> Result<Chat, ImportError> {
             .map_err(|e| format(format!("message {} isn't valid JSON: {e}", i + 1)))?;
         let at = m.get("send_date").and_then(parse_time).unwrap_or(last).max(last);
         last = at;
-        let speaker = if bool_of(&m, "is_user").unwrap_or(false) {
-            Speaker::User
-        } else if bool_of(&m, "is_system").unwrap_or(false)
-            && m.get("extra").and_then(|x| x.get("type")).is_some()
-        {
-            // SillyTavern's own notices (narrator / slash command output).
-            Speaker::System
-        } else {
-            Speaker::Character
-        };
-        let text = str_of(&m, "mes").unwrap_or_default();
-        let reasoning = m.get("extra").and_then(|x| str_of(x, "reasoning")).unwrap_or_default();
-        let infos = m.get("swipe_info").and_then(Value::as_array);
-        let mut swipes: Vec<Swipe> = match m.get("swipes").and_then(Value::as_array) {
-            Some(found) if !found.is_empty() => found
-                .iter()
-                .enumerate()
-                .map(|(j, s)| {
-                    let info = infos.and_then(|i| i.get(j));
-                    let at = info.and_then(|i| i.get("send_date")).and_then(parse_time).unwrap_or(at);
-                    let reasoning = info
-                        .and_then(|i| i.get("extra"))
-                        .and_then(|x| str_of(x, "reasoning"))
-                        .unwrap_or_default();
-                    Swipe {
-                        text: s.as_str().unwrap_or_default().to_owned(),
-                        reasoning: reasoning.to_owned(),
-                        created_at: at,
-                        gen_info: None,
-                    }
-                })
-                .collect(),
-            _ => vec![Swipe {
-                text: text.to_owned(),
-                reasoning: reasoning.to_owned(),
-                created_at: at,
-                gen_info: None,
-            }],
-        };
-        let active =
-            int_of(&m, "swipe_id").and_then(|i| usize::try_from(i).ok()).unwrap_or(0).min(swipes.len() - 1);
-        // The message text is what was shown: trust it over a stale swipe.
-        if swipes[active].text != text {
-            text.clone_into(&mut swipes[active].text);
-        }
-        chat.messages.push(ChatMessage {
-            speaker,
-            name: str_of(&m, "name").unwrap_or_default().to_owned(),
-            swipes,
-            active,
-            created_at: at,
-        });
+        chat.messages.push(chat_message(&m, at));
     }
     Ok(chat)
+}
+
+fn chat_message(m: &Value, at: u64) -> ChatMessage {
+    let extra = m.get("extra").unwrap_or(&Value::Null);
+    // SillyTavern marks both its own notices (narrator, slash command
+    // output: they have a type) and hidden messages as "system".
+    let system = bool_of(m, "is_system").unwrap_or(false);
+    let notice = system && extra.get("type").is_some();
+    let speaker = if bool_of(m, "is_user").unwrap_or(false) {
+        Speaker::User
+    } else if notice {
+        Speaker::System
+    } else {
+        Speaker::Character
+    };
+    let text = str_of(m, "mes").unwrap_or_default();
+    let infos = m.get("swipe_info").and_then(Value::as_array);
+    let swipe = |text: &str, extra: &Value, info: Option<&Value>, at: u64| Swipe {
+        text: text.to_owned(),
+        reasoning: str_of(extra, "reasoning").unwrap_or_default().to_owned(),
+        created_at: at,
+        gen_info: gen_info(info.unwrap_or(m), extra),
+    };
+    let mut swipes: Vec<Swipe> = match m.get("swipes").and_then(Value::as_array) {
+        Some(found) if !found.is_empty() => found
+            .iter()
+            .enumerate()
+            .map(|(j, s)| {
+                let info = infos.and_then(|i| i.get(j));
+                let at = info.and_then(|i| i.get("send_date")).and_then(parse_time).unwrap_or(at);
+                let extra = info.and_then(|i| i.get("extra")).unwrap_or(&Value::Null);
+                swipe(s.as_str().unwrap_or_default(), extra, info, at)
+            })
+            .collect(),
+        _ => vec![swipe(text, extra, None, at)],
+    };
+    let active =
+        int_of(m, "swipe_id").and_then(|i| usize::try_from(i).ok()).unwrap_or(0).min(swipes.len() - 1);
+    // The message text is what was shown: trust it over a stale swipe.
+    if swipes[active].text != text {
+        text.clone_into(&mut swipes[active].text);
+    }
+    let avatar = match speaker {
+        Speaker::User => str_of(m, "force_avatar").and_then(file_of),
+        Speaker::Character => str_of(m, "original_avatar").and_then(file_of),
+        Speaker::System => None,
+    };
+    let attached =
+        |k: &str| extra.get(k).is_some_and(|v| !v.is_null() && v != "" && v != &Value::Array(vec![]));
+    ChatMessage {
+        speaker,
+        name: str_of(m, "name").unwrap_or_default().to_owned(),
+        swipes,
+        active,
+        created_at: at,
+        avatar,
+        hidden: system && !notice,
+        attachment: ["image", "inline_image", "file", "files", "media"].into_iter().any(attached),
+        memory: str_of(extra, "memory").is_some_and(|s| !s.trim().is_empty()),
+    }
+}
+
+/// The file at the end of a path or URL: `User Avatars/a.png`,
+/// `/thumbnail?type=persona&file=a.png` and `a.png` give `a.png`.
+fn file_of(path: &str) -> Option<String> {
+    let path = path.rsplit_once("file=").map_or(path, |(_, f)| f);
+    let file = path.rsplit(['/', '\\']).next()?.split(['?', '&', '#']).next()?.trim();
+    (!file.is_empty()).then(|| percent_decoded(file))
+}
+
+/// `%20` and the like decoded, when they make UTF-8; else as it is.
+fn percent_decoded(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex =
+            bytes.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(b)) => {
+                out.push(b);
+                i += 3;
+            }
+            (b, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_owned())
+}
+
+/// Which model wrote a reply, from the message (or swipe info) and its
+/// `extra`.
+fn gen_info(m: &Value, extra: &Value) -> Option<GenInfo> {
+    let model = str_of(extra, "model").map(str::trim).filter(|s| !s.is_empty())?;
+    let started = m.get("gen_started").and_then(parse_time);
+    let finished = m.get("gen_finished").and_then(parse_time);
+    Some(GenInfo {
+        connection: str_of(extra, "api").unwrap_or_default().to_owned(),
+        model: model.to_owned(),
+        provider: None,
+        finish_reason: None,
+        stopped: false,
+        usage: Usage::default(),
+        elapsed_ms: started.zip(finished).map_or(0, |(s, f)| f.saturating_sub(s)),
+        reasoning_ms: int_of(extra, "reasoning_duration").and_then(|n| u64::try_from(n).ok()),
+    })
 }
 
 /// SillyTavern has written dates as milliseconds, ISO 8601, and
@@ -760,6 +852,26 @@ mod tests {
         assert_eq!(back["findRegex"], r"/\*(.+?)\*/gi");
         assert_eq!(back["placement"], json!([2]));
         assert_eq!(regexes(&back).unwrap()[0], *italics);
+    }
+
+    #[test]
+    fn group_chats_who_said_what_and_with_which_model() {
+        let file = [
+            r#"{"name":"Mo","is_user":true,"mes":"Hi.","force_avatar":"User Avatars/1700-mo.png"}"#,
+            r#"{"name":"Aki","is_user":false,"mes":"Yo.","original_avatar":"Aki.png","gen_started":"2024-01-02T15:00:00.000Z","gen_finished":"2024-01-02T15:00:02.500Z","extra":{"api":"openrouter","model":"m-1","reasoning_duration":900}}"#,
+        ]
+        .join("\n");
+        assert!(chat(&file, 0).is_err(), "a chat on its own needs its header");
+        let c = group_chat(&file, 0).unwrap();
+        assert_eq!(c.messages[0].avatar.as_deref(), Some("1700-mo.png"));
+        assert_eq!(c.messages[1].avatar.as_deref(), Some("Aki.png"));
+        assert!(c.messages[0].swipes[0].gen_info.is_none());
+        let info = c.messages[1].swipes[0].gen_info.clone().unwrap();
+        assert_eq!(
+            (info.connection.as_str(), info.model.as_str(), info.elapsed_ms, info.reasoning_ms),
+            ("openrouter", "m-1", 2500, Some(900))
+        );
+        assert_eq!(file_of("/thumbnail?type=persona&file=b%20c.png").as_deref(), Some("b c.png"));
     }
 
     #[test]

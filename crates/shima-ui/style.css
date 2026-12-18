@@ -1190,3 +1190,11 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
   /* Colors change smoothly when the theme does. */
   :root, .card, .phone-bar { transition: background-color 0.2s, color 0.2s, border-color 0.2s; }
 }
+
+/* Importing from SillyTavern. */
+.st-import progress { width: 100%; }
+.import-counts > li, .import-notes > li { display: flex; flex-direction: column; gap: 2px; }
+.import-counts p, .import-notes p { margin: 0; }
+.import-notes summary { cursor: pointer; width: fit-content; }
+.import-notes code, .st-import li code { overflow-wrap: anywhere; }
+.st-import .row { flex-wrap: wrap; }

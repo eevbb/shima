@@ -53,7 +53,7 @@ impl Client {
     }
 }
 
-async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
+pub(crate) async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("shima-test-{}", Uuid::new_v4()));
     let (_, shutdown) = watch::channel(false);
     let connections = ConnectionStore::load(dir.join("connections.json"), dir.join("secrets.json")).unwrap();
@@ -73,6 +73,7 @@ async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path::PathBuf) {
         edits: crate::versions::EditLock::default(),
         models: crate::model_cache::ModelCache::default(),
         chats: ChatHub::load(dir.join("chats")).unwrap(),
+        imports: crate::st_import::Imports::new(dir.join("imports")),
         logs: crate::logs::LogStore::new(broadcast::channel(16).0),
         http: shima_providers::http_client(),
         changes: broadcast::channel(16).0,

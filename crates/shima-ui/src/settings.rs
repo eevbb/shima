@@ -87,10 +87,16 @@ pub fn SettingsPage() -> impl IntoView {
     let socket = expect_context::<Socket>();
     let user = expect_context::<UserInfo>();
     let Logout(logout) = expect_context::<Logout>();
+    let links = crate::panel::links();
     view! {
         <div class="stack narrow">
             <WithSettings title="Settings" children=|s, version| view! { <SettingsForm settings=s version /> }.into_any() />
             <ServerStatus socket />
+            <section class="card stack">
+                <h2>"Import from SillyTavern"</h2>
+                <p class="muted">"Bring over SillyTavern's characters, chats, group chats, personas and lorebooks at once, from its data folder."</p>
+                <div class="row"><a class="button secondary" href=links.to("/import")>"Import"</a></div>
+            </section>
             <section class="card stack">
                 <h2>"Account"</h2>
                 <div class="row">

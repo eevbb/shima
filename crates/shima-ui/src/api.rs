@@ -15,6 +15,7 @@ use shima_protocol::chat::{BranchChat, ChatSummary, NewChat, NextReply};
 use shima_protocol::connections::{
     ConnectionInfo, ConnectionInput, KeyInfo, KeyInput, ModelInfo, ProbeModels, TestResult,
 };
+use shima_protocol::import::{ImportPlan, ImportProgress, ImportStarted};
 use shima_protocol::layouts::Layout;
 use shima_protocol::lorebooks::LorebookSummary;
 use shima_protocol::presets::{AssembledPrompt, Preset, PromptPreview, TokenCounts, TokensRequest};
@@ -152,6 +153,36 @@ async fn put_blob<T: DeserializeOwned>(url: &str, blob: &web_sys::Blob) -> Resul
 
 fn encode_query(value: &str) -> String {
     js_sys::encode_uri_component(value).into()
+}
+
+pub async fn start_st_import() -> Result<ImportStarted, String> {
+    post_json("/api/import/sillytavern", &()).await
+}
+
+/// Send one of the folder's files, by its path in the folder.
+pub async fn send_st_import_file(id: Uuid, path: &str, file: &web_sys::File) -> Result<(), String> {
+    let url = format!("/api/import/sillytavern/{id}/files?path={}", encode_query(path));
+    let req = Request::put(&url)
+        .header("content-type", "application/octet-stream")
+        .body(web_sys::Blob::from(file.clone()))
+        .map_err(|e| e.to_string())?;
+    expect_ok(req.send().await.map_err(network_error)?).await
+}
+
+pub async fn plan_st_import(id: Uuid) -> Result<ImportPlan, String> {
+    post_json(&format!("/api/import/sillytavern/{id}/plan"), &()).await
+}
+
+pub async fn run_st_import(id: Uuid) -> Result<ImportProgress, String> {
+    post_json(&format!("/api/import/sillytavern/{id}/run"), &()).await
+}
+
+pub async fn st_import_progress(id: Uuid) -> Result<ImportProgress, String> {
+    get_json(&format!("/api/import/sillytavern/{id}")).await
+}
+
+pub async fn cancel_st_import(id: Uuid) -> Result<(), String> {
+    delete(&format!("/api/import/sillytavern/{id}")).await
 }
 
 pub async fn auth_status() -> Result<AuthStatus, String> {

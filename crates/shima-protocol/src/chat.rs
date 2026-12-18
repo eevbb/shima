@@ -398,6 +398,10 @@ pub struct ChatHeader {
     /// Summaries of its messages, in the order they were written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub summaries: Vec<Summary>,
+    /// Where it was imported from, so importing again can skip it:
+    /// `sillytavern:chats/Aki/Aki - 2024-01-02@15h00m00s.jsonl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_from: Option<String>,
 }
 
 impl ChatHeader {
@@ -416,6 +420,7 @@ impl ChatHeader {
             cards_lorebook_off: BTreeSet::new(),
             lorebooks_off: Vec::new(),
             summaries: Vec::new(),
+            imported_from: None,
         }
     }
 
@@ -458,6 +463,8 @@ struct HeaderWire {
     lorebooks_off: Vec<Uuid>,
     #[serde(default)]
     summaries: Vec<Summary>,
+    #[serde(default)]
+    imported_from: Option<String>,
 }
 
 impl From<HeaderWire> for ChatHeader {
@@ -483,6 +490,7 @@ impl From<HeaderWire> for ChatHeader {
             cards_lorebook_off,
             lorebooks_off: w.lorebooks_off,
             summaries: w.summaries,
+            imported_from: w.imported_from,
         }
     }
 }
@@ -1025,6 +1033,9 @@ pub struct ChatSummary {
     pub message_count: usize,
     /// The start of the last message, for previews.
     pub preview: String,
+    /// Where it was imported from (see [`ChatHeader::imported_from`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_from: Option<String>,
 }
 
 /// A chat's character, as lists show it.
@@ -1065,6 +1076,7 @@ impl ChatSummary {
             updated_at: chat.updated_at,
             message_count: chat.messages.len(),
             preview,
+            imported_from: chat.header.imported_from.clone(),
         }
     }
 

@@ -15,7 +15,7 @@ web-sys = { version = "0.3.107", features = ["WebSocket", "MessageEvent", "Close
 wasm-bindgen = "0.2.130"
 js-sys = "0.3.107"
 console_error_panic_hook = "0.1.7"
-gloo-timers = "0.4.1"
+gloo-timers = { version = "0.4.1", features = ["futures"] }
 uuid = { workspace = true }
 leptos_router = "0.8.17"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }

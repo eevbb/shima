@@ -33,6 +33,7 @@ mod regexes;
 mod reply_with;
 mod settings;
 mod socket;
+mod st_import;
 mod summaries;
 mod theme;
 mod tokens;
@@ -247,6 +248,7 @@ fn PageRoutes() -> impl MatchNestedRoutes + Clone {
         <Route path=path!("/layouts") view={looks::looks_page::<Layout>} />
         <Route path=path!("/layouts/:id") view={looks::look_page::<Layout>} />
         <Route path=path!("/settings") view=settings::SettingsPage />
+        <Route path=path!("/import") view=st_import::ImportPage />
         <Route path=path!("/personas") view=settings::PersonasPage />
         <Route path=path!("/connections") view=connections::ConnectionsPage />
         <Route path=path!("/connections/new") view=connections::ConnectionPage />

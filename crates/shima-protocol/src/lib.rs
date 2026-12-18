@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod chat;
+pub mod import;
 pub mod layouts;
 pub mod logs;
 pub mod messages;

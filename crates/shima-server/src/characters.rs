@@ -190,6 +190,12 @@ impl CharacterStore {
         list
     }
 
+    /// Every character's name and the file it was imported from, if any.
+    pub async fn sources(&self) -> Vec<(CharacterId, String, Option<String>)> {
+        let entries = self.entries.read().await;
+        entries.iter().map(|(id, e)| (*id, e.card.data.name.clone(), e.meta.source_file.clone())).collect()
+    }
+
     pub async fn card(&self, id: CharacterId) -> Option<Arc<CharacterCard>> {
         self.entries.read().await.get(&id).map(|e| e.card.clone())
     }

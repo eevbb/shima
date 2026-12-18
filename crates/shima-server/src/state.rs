@@ -37,6 +37,7 @@ pub struct Inner {
     pub layouts: Library<Layout>,
     pub usage: crate::usage::UsageStore,
     pub chats: ChatHub,
+    pub imports: crate::st_import::Imports,
     /// Requests to providers and their responses, in memory.
     pub logs: crate::logs::LogStore,
     /// Checks and applies saves of versioned things one at a time.
