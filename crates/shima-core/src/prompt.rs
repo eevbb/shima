@@ -95,9 +95,20 @@ pub fn set_group(env: &mut MapEnv, char_name: &str, group: &[&str]) {
     }
 }
 
-/// Split `mes_example` into dialogues at each `<START>` line.
+/// Split `mes_example` into dialogues at each `<START>` (in any case, as
+/// SillyTavern reads it).
 pub fn example_dialogues(mes_example: &str) -> Vec<&str> {
-    mes_example.split("<START>").map(str::trim).filter(|block| !block.is_empty()).collect()
+    const START: &str = "<start>";
+    // ASCII lowercase keeps every byte where it was.
+    let lower = mes_example.to_ascii_lowercase();
+    let mut blocks = Vec::new();
+    let mut from = 0;
+    for (at, _) in lower.match_indices(START) {
+        blocks.push(&mes_example[from..at]);
+        from = at + START.len();
+    }
+    blocks.push(&mes_example[from..]);
+    blocks.into_iter().map(str::trim).filter(|block| !block.is_empty()).collect()
 }
 
 /// A part from a block; its tokens are counted once it's placed.
@@ -964,6 +975,14 @@ mod tests {
         let past: &[(Range<usize>, &str)] = &[(8..11, "Later.")];
         let out = summarized(|t| 4 * t, past, true);
         assert_eq!((sent(&out).len(), used(&out)), (4, 0));
+    }
+
+    #[test]
+    fn example_dialogues_start_at_start_in_any_case() {
+        assert_eq!(example_dialogues("<START>\nA: hi\n<start>\nA: bye\n<Start>"), ["A: hi", "A: bye"]);
+        assert_eq!(example_dialogues("A: no start"), ["A: no start"]);
+        assert_eq!(example_dialogues("İ <START> é"), ["İ", "é"]);
+        assert!(example_dialogues("<START>\n").is_empty());
     }
 
     #[test]

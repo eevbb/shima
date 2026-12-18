@@ -244,6 +244,14 @@ pub fn preset(value: &Value, name: &str) -> Result<Preset, ImportError> {
     if let Some(at) = blocks.iter().position(|b| b.kind == BlockKind::ChatHistory) {
         blocks.insert(at, PromptBlock::new(BlockKind::Summary));
     }
+    // What starts each example dialogue ("[Example Chat]"), a setting there.
+    if let Some(heading) = str_of(value, "new_example_chat_prompt").map(str::trim) {
+        let content =
+            if heading.is_empty() { "{{example}}".to_owned() } else { format!("{heading}\n{{{{example}}}}") };
+        for block in blocks.iter_mut().filter(|b| b.kind == BlockKind::ExampleDialogue) {
+            block.content.clone_from(&content);
+        }
+    }
     // A setting there, sent last; left empty, it's off.
     if let Some(text) = str_of(value, "group_nudge_prompt") {
         let mut nudge = PromptBlock::new(BlockKind::GroupNudge);
@@ -857,11 +865,12 @@ mod tests {
         let file = json!({
             "temperature": 0.9, "top_p": 1, "top_k": 0, "openai_max_context": 16000, "openai_max_tokens": 300,
             "stream_openai": false, "names_behavior": 2, "reasoning_effort": "high",
-            "group_nudge_prompt": "[Only {{char}} now.]",
+            "group_nudge_prompt": "[Only {{char}} now.]", "new_example_chat_prompt": "[Example Chat]",
             "prompts": [
                 {"identifier": "main", "name": "Main Prompt", "role": "system", "content": "Be {{char}}.", "system_prompt": true},
                 {"identifier": "chatHistory", "name": "Chat History", "marker": true, "system_prompt": true},
                 {"identifier": "charDescription", "name": "Char Description", "marker": true, "system_prompt": true},
+                {"identifier": "dialogueExamples", "name": "Chat Examples", "marker": true, "system_prompt": true},
                 {"identifier": "jailbreak", "name": "Post-History Instructions", "role": "system", "content": "Stay in character."},
                 {"identifier": "abc-123", "name": "Note", "role": "user", "content": "Short replies.",
                  "injection_position": 1, "injection_depth": 2},
@@ -872,6 +881,7 @@ mod tests {
                 {"character_id": 100_001, "order": [
                     {"identifier": "main", "enabled": true},
                     {"identifier": "charDescription", "enabled": true},
+                    {"identifier": "dialogueExamples", "enabled": true},
                     {"identifier": "abc-123", "enabled": true},
                     {"identifier": "chatHistory", "enabled": true},
                     {"identifier": "jailbreak", "enabled": false}
@@ -886,6 +896,7 @@ mod tests {
             [
                 (BlockKind::MainPrompt, true),
                 (BlockKind::Description, true),
+                (BlockKind::ExampleDialogue, true),
                 (BlockKind::Custom, true),
                 (BlockKind::Summary, true),
                 (BlockKind::ChatHistory, true),
@@ -894,11 +905,12 @@ mod tests {
                 (BlockKind::GroupNudge, true),
             ]
         );
-        assert_eq!(p.blocks[7].content, "[Only {{char}} now.]");
+        assert_eq!(p.blocks[8].content, "[Only {{char}} now.]");
         assert_eq!(p.blocks[0].content, "Be {{char}}.");
         assert_eq!(p.blocks[1].content, BlockKind::Description.default_content());
-        assert_eq!((p.blocks[2].role, p.blocks[2].depth), (Role::User, Some(2)));
-        assert_eq!(p.blocks[6].name, "Spare");
+        assert_eq!(p.blocks[2].content, "[Example Chat]\n{{example}}");
+        assert_eq!((p.blocks[3].role, p.blocks[3].depth), (Role::User, Some(2)));
+        assert_eq!(p.blocks[7].name, "Spare");
         assert_eq!(p.sampling.temperature, Some(0.9));
         assert_eq!(p.sampling.top_k, None);
         assert_eq!((p.sampling.context_tokens, p.sampling.max_tokens), (16000, 300));
