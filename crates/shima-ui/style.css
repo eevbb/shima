@@ -435,6 +435,7 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 .pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2); }
 .pager-size { flex-direction: row; align-items: center; gap: var(--sp-2); }
 .pager-size select { width: auto; }
+.grid + .pager { margin-top: var(--sp-5); }
 
 /* Avatars: every character and persona picture. A place sets --avatar (the
    width); the shape comes from --avatar-ratio (width / height) and
@@ -482,6 +483,8 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 }
 .list li + li .list-item { border-top: 1px solid var(--border); }
 .list-item:hover { background: var(--panel-2); text-decoration: none; }
+.list-item.picked { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.new-chat-go { position: sticky; bottom: 0; background: var(--panel); padding-block: var(--sp-2); }
 .list-item .grow { display: flex; flex-direction: column; gap: 2px; }
 .list-item .grow strong { display: flex; align-items: center; gap: var(--sp-2); }
 /* A chat: who it's with, then its title. */
@@ -1029,6 +1032,8 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
   .composer-wrap { padding-left: var(--sp-2); padding-right: var(--sp-2); }
   .character-head { flex-direction: column; align-items: center; }
   .list-bar .search { flex-basis: 100%; }
+  .new-chat-go { flex-wrap: wrap; justify-content: flex-end; }
+  .new-chat-go > span { flex-basis: 100%; }
   .row.wrap > .search { width: 100%; order: 5; }
 }
 

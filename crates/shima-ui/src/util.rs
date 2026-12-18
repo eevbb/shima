@@ -89,19 +89,7 @@ where
         let l = window().location();
         format!("{}{}", l.pathname().unwrap_or_default(), l.search().unwrap_or_default())
     };
-    // The nearest ancestor that scrolls (the page, or the side panel).
-    let scroller = move || {
-        let el: web_sys::Element = root.get_untracked()?.unchecked_into();
-        let mut at = el.parent_element();
-        while let Some(e) = at {
-            let style = window().get_computed_style(&e).ok().flatten()?;
-            if matches!(style.get_property_value("overflow-y").ok().as_deref(), Some("auto" | "scroll")) {
-                return Some(e);
-            }
-            at = e.parent_element();
-        }
-        None
-    };
+    let scroller = move || scroller_of(&root.get_untracked()?.unchecked_into());
     let listener =
         StoredValue::new_local(None::<(web_sys::Element, wasm_bindgen::closure::Closure<dyn FnMut()>)>);
     // While it's being put back: what it scrolls through then isn't kept.
@@ -152,6 +140,20 @@ where
             let _ = el.remove_event_listener_with_callback("scroll", save.as_ref().unchecked_ref());
         }
     });
+}
+
+/// The nearest ancestor of `el` that scrolls (the page, the side panel, a
+/// dialog).
+pub fn scroller_of(el: &web_sys::Element) -> Option<web_sys::Element> {
+    let mut at = el.parent_element();
+    while let Some(e) = at {
+        let style = window().get_computed_style(&e).ok().flatten()?;
+        if matches!(style.get_property_value("overflow-y").ok().as_deref(), Some("auto" | "scroll")) {
+            return Some(e);
+        }
+        at = e.parent_element();
+    }
+    None
 }
 
 /// Runs `attach` each frame until it's done (returns true), at most

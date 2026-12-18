@@ -12,7 +12,8 @@
 //! elsewhere also show up in an open editor as they happen.
 //!
 //! Each editor keeps a checkpoint, set when it opens and whenever you ask:
-//! "Revert" goes back to it.
+//! "Revert" goes back to it. Changes made elsewhere go into the checkpoint
+//! too, so Revert only undoes your own.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -58,6 +59,8 @@ pub type SaveFuture<T> = LocalBoxFuture<'static, Result<Versioned<T>, SaveError<
 type Entry = (u64, Rc<RefCell<Core>>, Shown);
 
 type SaveFn = Rc<dyn Fn(Value, Option<String>) -> LocalBoxFuture<'static, Result<Saved, Fail>>>;
+/// Called with the old base and the new.
+type RebaseFn = Rc<dyn Fn(&Value, &Value)>;
 type LoadFn = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<Saved, String>>>;
 type Running = Shared<LocalBoxFuture<'static, Result<(), String>>>;
 
@@ -84,6 +87,9 @@ struct Core {
     write: Rc<dyn Fn(Value)>,
     save: SaveFn,
     load: LoadFn,
+    /// Takes a change made elsewhere (from the old base to the new) into
+    /// the checkpoint.
+    rebase: RebaseFn,
     /// The editor's state as last seen.
     latest: Value,
     /// The last state the server took from us, or loaded with no edits.
@@ -160,11 +166,16 @@ impl Autosave {
             });
         let load: LoadFn =
             Rc::new(move || load().map(|r| r.map(|now| (to_value(&now.value), now.version))).boxed_local());
+        let checkpoint = RwSignal::new(Checkpoint { value: first.clone(), at: clock_time(), opened: true });
+        let rebase = Rc::new(move |base: &Value, theirs: &Value| {
+            checkpoint.try_update(|c| c.value = merge3(base, &c.value, theirs).value);
+        });
         let core = Rc::new(RefCell::new(Core {
             label,
             write,
             save,
             load,
+            rebase,
             latest: first.clone(),
             sent: first.clone(),
             base: first.clone(),
@@ -177,8 +188,8 @@ impl Autosave {
         let auto = Self {
             core: StoredValue::new_local(core.clone()),
             shown: Shown { state: RwSignal::new(SaveState::Saved), notice: RwSignal::new(None) },
-            current: RwSignal::new(first.clone()),
-            checkpoint: RwSignal::new(Checkpoint { value: first, at: clock_time(), opened: true }),
+            current: RwSignal::new(first),
+            checkpoint,
         };
 
         let socket = expect_context::<Socket>();
@@ -332,6 +343,7 @@ async fn save_latest(core: Rc<RefCell<Core>>, shown: Shown) -> Result<(), String
                 let (merged, conflicts, write) = {
                     let mut c = core.borrow_mut();
                     let merged = merge3(&c.base, &c.latest, &theirs);
+                    (c.rebase)(&c.base, &theirs);
                     c.base = theirs;
                     c.version = version;
                     let changed = merged.value != c.latest;
@@ -377,6 +389,7 @@ async fn refresh(core: Rc<RefCell<Core>>) {
         }
         let clean = c.latest == c.sent;
         let merged = merge3(&c.base, &c.latest, &theirs);
+        (c.rebase)(&c.base, &theirs);
         c.base = theirs;
         c.version = version;
         if clean {

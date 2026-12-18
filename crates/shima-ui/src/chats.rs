@@ -168,50 +168,6 @@ pub fn ChatsPage() -> impl IntoView {
             }
         });
     };
-    let pick_list = move || {
-        picking.get().then(|| {
-            view! {
-                <section class="card">
-                    <div class="row">
-                        <h2 class="grow">"Chat with…"</h2>
-                        <button class="secondary" on:click=move |_| picking.set(false)>"Cancel"</button>
-                    </div>
-                    <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
-                        {move || characters().map(|r| match r {
-                            Err(e) => view! { <p class="error">{e}</p> }.into_any(),
-                            Ok(list) if list.is_empty() => view! {
-                                <p class="muted">
-                                    "No characters yet. "
-                                    <a href="/characters">"Import or create one"</a>
-                                    " first."
-                                </p>
-                            }.into_any(),
-                            Ok(list) => view! {
-                                <ul class="list">
-                                    {list.into_iter().map(|c| {
-                                        let id = c.id;
-                                        let url = character_avatar(&c);
-                                        view! {
-                                            <li>
-                                                <button class="list-item" on:click=move |_| start_chat(links, vec![id], error)>
-                                                    <Avatar name=c.name.clone() url />
-                                                    <span class="grow">
-                                                        <strong>{c.name.clone()}</strong>
-                                                        <span class="muted clamp">{c.preview.clone()}</span>
-                                                    </span>
-                                                </button>
-                                            </li>
-                                        }
-                                    }).collect_view()}
-                                </ul>
-                            }.into_any(),
-                        })}
-                    </Transition>
-                </section>
-            }
-        })
-    };
-
     let row = move |chat: ChatSummary| {
         let id = chat.id;
         let delete = move |ev: leptos::ev::MouseEvent| {
@@ -258,7 +214,15 @@ pub fn ChatsPage() -> impl IntoView {
                 </Actions>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
-            {pick_list}
+            {move || picking.get().then(|| view! {
+                <NewChatPanel
+                    characters=Signal::derive(characters)
+                    error
+                    on_close=Callback::new(move |()| picking.set(false))
+                />
+            })}
+            // Out of the way while a chat is being started.
+            <div class="stack" style:display=move || if picking.get() { "none" } else { "" }>
             <ListBar listing what="chats">
                 <Choose
                     label="Show chats with"
@@ -326,6 +290,104 @@ pub fn ChatsPage() -> impl IntoView {
                     })
                 }}
             </Transition>
+            </div>
         </div>
+    }
+}
+
+/// How the characters to start a chat with can be ordered.
+const NEW_CHAT_SORTS: &[Sort] = &[("active", "Last active"), ("name", "Name")];
+
+/// Starting a chat: the characters to pick from, one or more. The first
+/// picked leads.
+#[component]
+fn NewChatPanel(
+    /// Most recently active first.
+    characters: Signal<Option<Result<Vec<CharacterSummary>, String>>>,
+    error: RwSignal<Option<String>>,
+    on_close: Callback<()>,
+) -> impl IntoView {
+    let links = links();
+    let listing = Listing::local("new-chat", NEW_CHAT_SORTS, 50);
+    let picked = RwSignal::new(Vec::<Uuid>::new());
+    let toggle = move |id: Uuid| {
+        picked.update(|p| match p.iter().position(|x| *x == id) {
+            Some(i) => {
+                p.remove(i);
+            }
+            None => p.push(id),
+        });
+    };
+    let picked_names = move || {
+        let list = characters.get().and_then(Result::ok).unwrap_or_default();
+        picked
+            .get()
+            .iter()
+            .filter_map(|id| list.iter().find(|c| c.id == *id).map(|c| c.name.clone()))
+            .collect::<Vec<_>>()
+    };
+    let summary = move || match picked_names().as_slice() {
+        [] => "Pick one or more characters.".to_owned(),
+        [one] => format!("With {one}."),
+        [lead, rest @ ..] => format!("With {lead} (leads), {}.", rest.join(", ")),
+    };
+    let row = move |c: CharacterSummary| {
+        let id = c.id;
+        let on = move || picked.with(|p| p.contains(&id));
+        let url = character_avatar(&c);
+        view! {
+            <li>
+                <button class="list-item" class:picked=on aria-pressed=move || on().to_string() on:click=move |_| toggle(id)>
+                    <span class="check" class:on=on>{move || on().then(|| view! { <Icon icon=Ic::Check /> })}</span>
+                    <Avatar name=c.name.clone() url />
+                    <span class="grow">
+                        <strong>{c.name.clone()}</strong>
+                        <span class="muted clamp">{c.preview.clone()}</span>
+                    </span>
+                </button>
+            </li>
+        }
+    };
+    view! {
+        <section class="card stack new-chat">
+            <h2>"New chat"</h2>
+            <ListBar listing what="characters" />
+            <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
+                {move || characters.get().map(|r| match r {
+                    Err(e) => view! { <p class="error">{e}</p> }.into_any(),
+                    Ok(list) if list.is_empty() => view! {
+                        <p class="muted">
+                            "No characters yet. "
+                            <a href="/characters">"Import or create one"</a>
+                            " first."
+                        </p>
+                    }.into_any(),
+                    Ok(mut list) => {
+                        if listing.sort() == "name" {
+                            list.sort_by_cached_key(|c| c.name.to_lowercase());
+                        }
+                        listing.search(&mut list, |c| {
+                            [c.name.clone(), c.creator.clone()].into_iter().chain(c.tags.iter().cloned()).collect()
+                        });
+                        if list.is_empty() {
+                            return no_match(listing).into_any();
+                        }
+                        let (shown, total) = listing.page(list);
+                        view! {
+                            <ul class="list">{shown.into_iter().map(row).collect_view()}</ul>
+                            <Pager listing total />
+                        }.into_any()
+                    }
+                })}
+            </Transition>
+            <div class="row new-chat-go">
+                <span class="grow muted small">{summary}</span>
+                <button class="secondary" on:click=move |_| on_close.run(())>"Cancel"</button>
+                <button
+                    disabled=move || picked.with(Vec::is_empty)
+                    on:click=move |_| start_chat(links, picked.get_untracked(), error)
+                >"Start chat"</button>
+            </div>
+        </section>
     }
 }

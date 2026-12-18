@@ -899,8 +899,9 @@ async fn add_chat(
         let by_name = || names.iter().find(|(_, n)| same(n, &m.name)).map(|(id, _)| *id);
         if c.group { by_card.or_else(by_name) } else { Some(lead) }
     };
-    // A chat without its own date (group chats) began with its first message.
-    let created = chat.created_at.or_else(|| chat.messages.first().map(|m| m.created_at)).unwrap_or(now);
+    // A chat began with its first message; its own date (group chats have
+    // none) only counts when it has no messages.
+    let created = chat.messages.first().map(|m| m.created_at).or(chat.created_at).unwrap_or(now);
     let ops = imported_ops(chat.messages, |m| match m.speaker {
         Speaker::User => Author::User {
             user_id: user.id,

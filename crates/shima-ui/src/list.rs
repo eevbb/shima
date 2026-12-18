@@ -1,8 +1,9 @@
 //! What every list page has: a search, a choice of order, and pages.
 //!
-//! The search and the page are kept in the address (`?q=`, `?page=`), so
-//! Back comes back to them; the order and how many go on a page are the
-//! user's settings, per list ([`UserSettings::lists`]).
+//! A page's list keeps its search and page in the address (`?q=`,
+//! `?page=`), so Back comes back to them; a list within something else
+//! (a dialog) keeps them to itself. The order and how many go on a page are
+//! the user's settings, per list ([`UserSettings::lists`]).
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -14,6 +15,7 @@ use crate::api;
 use crate::panel::{Here, Links, links, page_shown, with_param};
 use crate::socket::Socket;
 use crate::tokens::format_count;
+use crate::util::scroller_of;
 
 /// The page sizes to choose from.
 const PER_PAGE: [usize; 4] = [25, 50, 100, 200];
@@ -44,9 +46,10 @@ pub type Sort = (&'static str, &'static str);
 /// What was used last first (see [`crate::recent`]), or by name.
 pub const BY_USE: &[Sort] = &[("used", "Last used"), ("name", "Name")];
 
-/// A list page's search, order and page. Make one with [`Listing::new`]
-/// when the page is made; show [`ListBar`] above the list and [`Pager`]
-/// below it, and give the list's items to [`Listing::page`].
+/// A list's search, order and page. Make one with [`Listing::new`] (or
+/// [`Listing::local`]) when the list is made; show [`ListBar`] above the
+/// list and [`Pager`] below it, and give the list's items to
+/// [`Listing::page`].
 #[derive(Clone, Copy)]
 pub struct Listing {
     /// Its name in the settings.
@@ -55,32 +58,54 @@ pub struct Listing {
     sorts: &'static [Sort],
     per_page_default: usize,
     /// What's searched for.
-    pub query: Memo<String>,
+    pub query: Signal<String>,
     /// The page shown, from 0.
-    page: Memo<usize>,
+    page: Signal<usize>,
     prefs: Prefs,
-    links: Links,
-    here: Here,
+    kept: Kept,
+}
+
+/// Where a list's search and page are kept.
+#[derive(Clone, Copy)]
+enum Kept {
+    Address { links: Links, here: Here },
+    Local { query: RwSignal<String>, page: RwSignal<usize> },
 }
 
 impl Listing {
+    /// A page's list, with its search and page in the address.
     pub fn new(name: &'static str, sorts: &'static [Sort], per_page: usize) -> Self {
         let query = use_query_map();
         Self {
             name,
             sorts,
             per_page_default: per_page,
-            query: Memo::new(move |_| query.read().get("q").unwrap_or_default()),
+            query: Memo::new(move |_| query.read().get("q").unwrap_or_default()).into(),
             page: Memo::new(move |_| {
                 query
                     .read()
                     .get("page")
                     .and_then(|p| p.parse::<usize>().ok())
                     .map_or(0, |p| p.saturating_sub(1))
-            }),
+            })
+            .into(),
             prefs: expect_context(),
-            links: links(),
-            here: Here::new(),
+            kept: Kept::Address { links: links(), here: Here::new() },
+        }
+    }
+
+    /// A list within something else, keeping its search and page to
+    /// itself.
+    pub fn local(name: &'static str, sorts: &'static [Sort], per_page: usize) -> Self {
+        let (query, page) = (RwSignal::new(String::new()), RwSignal::new(0));
+        Self {
+            name,
+            sorts,
+            per_page_default: per_page,
+            query: query.into(),
+            page: page.into(),
+            prefs: expect_context(),
+            kept: Kept::Local { query, page },
         }
     }
 
@@ -102,32 +127,35 @@ impl Listing {
             .unwrap_or(self.per_page_default)
     }
 
-    /// The address with `key` set (or removed, for `None`): the page's own,
-    /// in place of the current one.
-    fn set_param(self, key: &str, value: Option<&str>) {
-        let here = page_shown(&untrack(|| self.here.get()));
-        let here = without_param(&here, key);
-        let href = match value {
-            Some(v) => with_param(&here, key, v),
-            None => here,
-        };
-        self.links.replace(&href);
-    }
-
+    /// A new search, from the first page.
     pub fn set_query(self, q: &str) {
-        let here = page_shown(&untrack(|| self.here.get()));
-        let here = without_param(&without_param(&here, "page"), "q");
-        let href = if q.is_empty() {
-            here
-        } else {
-            with_param(&here, "q", &String::from(js_sys::encode_uri_component(q)))
-        };
-        self.links.replace(&href);
+        match self.kept {
+            Kept::Address { links, here } => {
+                let here = page_shown(&untrack(|| here.get()));
+                let here = without_param(&without_param(&here, "page"), "q");
+                let href = if q.is_empty() {
+                    here
+                } else {
+                    with_param(&here, "q", &String::from(js_sys::encode_uri_component(q)))
+                };
+                links.replace(&href);
+            }
+            Kept::Local { query, page } => {
+                query.set(q.to_owned());
+                page.set(0);
+            }
+        }
     }
 
     fn set_page(self, page: usize) {
-        let shown = (page + 1).to_string();
-        self.set_param("page", (page > 0).then_some(shown.as_str()));
+        match self.kept {
+            Kept::Address { links, here } => {
+                let here = without_param(&page_shown(&untrack(|| here.get())), "page");
+                let href = if page > 0 { with_param(&here, "page", &(page + 1).to_string()) } else { here };
+                links.replace(&href);
+            }
+            Kept::Local { page: shown, .. } => shown.set(page),
+        }
     }
 
     /// Change the saved settings for this list; back to the first page.
@@ -242,6 +270,15 @@ pub fn ListBar(
 #[component]
 pub fn Pager(listing: Listing, total: usize) -> impl IntoView {
     (total > PER_PAGE[0]).then(|| {
+        let nav = NodeRef::<leptos::html::Nav>::new();
+        // To another page, seen from its top.
+        let turn = move |to: usize| {
+            let scroller = nav.get_untracked().and_then(|n| scroller_of(&n));
+            listing.set_page(to);
+            if let Some(s) = scroller {
+                s.set_scroll_top(0);
+            }
+        };
         let per_page = move || listing.per_page();
         let page = move || listing.page.get().min(total.saturating_sub(1) / per_page());
         let pages = move || total.div_ceil(per_page());
@@ -255,15 +292,15 @@ pub fn Pager(listing: Listing, total: usize) -> impl IntoView {
             )
         };
         view! {
-            <nav class="pager" aria-label="Pages">
+            <nav class="pager" aria-label="Pages" node_ref=nav>
                 {move || (pages() > 1).then(|| view! {
                     <button class="secondary small" disabled=move || page() == 0
-                        on:click=move |_| listing.set_page(page() - 1)>"Previous"</button>
+                        on:click=move |_| turn(page() - 1)>"Previous"</button>
                 })}
                 <span class="muted small">{shown}</span>
                 {move || (pages() > 1).then(|| view! {
                     <button class="secondary small" disabled={move || page() + 1 >= pages()}
-                        on:click=move |_| listing.set_page(page() + 1)>"Next"</button>
+                        on:click=move |_| turn(page() + 1)>"Next"</button>
                 })}
                 <label class="muted small pager-size">
                     "Per page"

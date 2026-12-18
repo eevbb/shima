@@ -150,6 +150,7 @@ pub fn KeysPage() -> impl IntoView {
     });
     let adding = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
+    let listing = Listing::new("keys", BY_USE, 100);
     let add = Callback::new(move |input: KeyInput| {
         spawn_local(async move {
             match api::add_key(&input).await {
@@ -179,7 +180,9 @@ pub fn KeysPage() -> impl IntoView {
                 </section>
             })}
             {move || error.get().map(|e| view! { <p class="error small">{e}</p> })}
+            {move || keys.with(|k| !k.is_empty()).then(|| view! { <ListBar listing what="keys" /> })}
             <Keyring
+                listing
                 keys
                 connections=Signal::derive(move || connections.get().and_then(Result::ok).unwrap_or_default())
                 on_change=reload
@@ -191,6 +194,7 @@ pub fn KeysPage() -> impl IntoView {
 /// The keys connections use, to rename, replace or delete.
 #[component]
 fn Keyring(
+    listing: Listing,
     keys: Memo<Vec<KeyInfo>>,
     connections: Signal<Vec<ConnectionInfo>>,
     on_change: Callback<()>,
@@ -267,12 +271,23 @@ fn Keyring(
         <section class="card stack">
             {move || {
                 let mut list = keys.get();
-                recent.sort(&mut list, Used::Key, |k| k.id, None);
                 if list.is_empty() {
-                    view! { <p class="muted small">"No keys yet."</p> }.into_any()
-                } else {
-                    view! { <ul class="key-list">{list.into_iter().map(row).collect_view()}</ul> }.into_any()
+                    return view! { <p class="muted small">"No keys yet."</p> }.into_any();
                 }
+                recent.sort(&mut list, Used::Key, |k| k.id, None);
+                if listing.sort() == "name" {
+                    list.sort_by_cached_key(|k| k.name.to_lowercase());
+                }
+                listing.search(&mut list, |k| vec![k.name.clone(), names(&k.used_by)]);
+                if list.is_empty() {
+                    return no_match(listing).into_any();
+                }
+                let (list, total) = listing.page(list);
+                view! {
+                    <ul class="key-list">{list.into_iter().map(row).collect_view()}</ul>
+                    <Pager listing total />
+                }
+                    .into_any()
             }}
             {move || error.get().map(|e| view! { <p class="error small">{e}</p> })}
         </section>

@@ -1007,6 +1007,14 @@ def check_personas(s, ids):
     cards = page.locator(".persona")
     f.check(w, cards.count() == 2, f"both personas listed ({cards.count()})")
     f.check(w, page.locator(".persona.active", has_text="Mo").count() == 1, "the default persona is marked")
+    # The order is a setting too, but not the personas': Revert stays off.
+    revert = page.locator("button", has_text="Revert changes")
+    page.locator(".list-bar .list-sort").select_option("name")
+    page.wait_for_function("() => !!document.querySelector('.persona')", timeout=5000)
+    page.wait_for_timeout(800)
+    f.check(w, revert.is_disabled(), "changing the order leaves nothing to revert")
+    page.locator(".list-bar .list-sort").select_option("used")
+    page.wait_for_timeout(800)
     f.check(w, page.locator(".persona-body").count() == 0, "personas start as one line each")
     page.locator(".persona-row", has_text="Sir Reginald").click()
     f.check(w, page.locator(".persona.open", has_text="Sir Reginald").count() == 1, "clicking one opens it")
@@ -1386,6 +1394,10 @@ def check_keyring(s, ids):
     editor.locator(".secret-input input").fill("spare-secret-1111")
     editor.locator("button", has_text="Add to keyring").click()
     f.check(w, appears(page.locator(".key-row", has_text="Spare")), "a key can be added on the keys page")
+    page.locator(".list-bar input.search").fill("spare")
+    page.wait_for_function("document.querySelectorAll('.key-row').length === 1", timeout=5000)
+    f.check(w, page.locator(".key-row", has_text="Spare").count() == 1, "keys can be searched")
+    page.locator(".list-bar input.search").fill("")
     spare = page.locator(".key-row", has_text="Spare")
     spare.locator("button[title=Delete]").click()
     page.locator(".modal.dialog").wait_for()
@@ -4016,9 +4028,12 @@ def check_lists(s, ids):
     pager.locator("select").select_option("25")
     page.wait_for_function("document.querySelectorAll('ul.list .chat-row-title').length === 25", timeout=5000)
     f.check(w, "1–25 of 30" in pager.inner_text(), f"25 on a page ({pager.inner_text()!r})")
+    scroller = page.locator(".page").first
+    scroller.evaluate("e => e.scrollTop = e.scrollHeight")
     pager.locator("button", has_text="Next").click()
     page.wait_for_function("new URLSearchParams(location.search).get('page') === '2'", timeout=5000)
     f.check(w, titles.count() == 5 and "26–30 of 30" in pager.inner_text(), "the next page, in the address")
+    f.check(w, scroller.evaluate("e => e.scrollTop") == 0, "seen from its top")
     s.shot("lists-paged", whole=False)
 
     page.locator(".list-bar .list-sort").select_option("title")
@@ -4039,6 +4054,36 @@ def check_lists(s, ids):
     page.wait_for_function("document.querySelectorAll('ul.list .chat-row-title').length === 30", timeout=5000)
     for chat in made:
         api.delete(f"/api/chats/{chat}")
+
+    # A new chat: its characters picked from a list of their own.
+    before = {c["id"] for c in api.get("/api/chats").json()}
+    s.goto("/")
+    page.locator(".page-head button", has_text="New chat").click()
+    panel = page.locator("section.new-chat")
+    panel.wait_for(timeout=5000)
+    f.check(w, not page.locator("ul.list.card").first.is_visible(), "the chats make way for it")
+    start = panel.locator("button", has_text="Start chat")
+    f.check(w, start.is_disabled() and "Pick one or more" in panel.inner_text(), "nothing to start until one is picked")
+    rows = panel.locator("ul.list .list-item")
+    other = next(c["name"] for c in api.get("/api/characters").json() if c["id"] != ids["aki"])
+    rows.filter(has_text="Aki").first.click()
+    panel.locator(".list-bar input.search").fill(other.split()[0])
+    page.wait_for_function("document.querySelectorAll('section.new-chat ul.list .list-item').length === 1", timeout=5000)
+    rows.first.click()
+    f.check(w, panel.locator(".list-item.picked").count() == 1 and f"With Aki (leads), {other}." in panel.inner_text(),
+            f"a search keeps what's picked; the first picked leads ({panel.inner_text()!r})")
+    rows.first.click()
+    f.check(w, "With Aki." in panel.inner_text(), "clicking again unpicks it")
+    rows.first.click()
+    s.shot("new-chat", whole=False)
+    start.click()
+    page.wait_for_url("**/chat/**", timeout=5000)
+    new = [c for c in api.get("/api/chats").json() if c["id"] not in before]
+    cast = [[m["character_id"] for m in c["cast"]] for c in new]
+    f.check(w, len(cast) == 1 and len(cast[0]) == 2 and cast[0][0] == ids["aki"] and new[0]["id"] in page.url,
+            f"it opens, with both, the first picked leading ({cast})")
+    for c in new:
+        api.delete(f"/api/chats/{c['id']}")
     s.no_errors("lists")
 
 
