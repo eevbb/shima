@@ -451,6 +451,7 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
         uncovered_dropped: fitted.uncovered_dropped,
         headroom: fitted.headroom,
         auto_summaries: preset.summaries.auto,
+        unsummarized: 0,
         summary_block,
         breakdown,
         history_room,
@@ -855,7 +856,7 @@ mod tests {
     }
 
     fn summary_text(p: &AssembledPrompt) -> Option<&str> {
-        p.parts.iter().find(|p| p.content.starts_with("[Earlier")).map(|p| p.content.as_str())
+        p.parts.iter().find(|p| p.content.starts_with("[Story summary")).map(|p| p.content.as_str())
     }
 
     #[test]
@@ -864,8 +865,7 @@ mod tests {
         // Everything fits: no summaries.
         let all = summarized(Covered::Verbatim, |t| 10 * t + 100, both, true);
         // Room for the summaries and the three messages after them, and 100 more.
-        let summaries =
-            message_tokens(Tokenizer::Estimate, "[Earlier in the story:\nThey met.\n\nThey fought.]");
+        let summaries = message_tokens(Tokenizer::Estimate, "[Story summary:\nThey met.\n\nThey fought.]");
         assert_eq!(all.headroom, 7 * message_tokens(Tokenizer::Estimate, &"x".repeat(350)) + 100 - summaries);
         assert_eq!((sent(&all), all.summaries_used, all.uncovered_dropped), ((0..10).collect(), 0, 0));
         assert!(all.summary_block);
@@ -874,10 +874,10 @@ mod tests {
         // sent instead, and the one before.
         let out = summarized(Covered::Verbatim, |t| 5 * t + 20, both, true);
         assert_eq!(sent(&out), [7, 8, 9]);
-        assert_eq!(summary_text(&out), Some("[Earlier in the story:\nThey met.\n\nThey fought.]"));
+        assert_eq!(summary_text(&out), Some("[Story summary:\nThey met.\n\nThey fought.]"));
         assert_eq!((out.summaries_used, out.uncovered_dropped), (2, 0));
         // The summaries go right before the history.
-        assert!(out.parts[0].content.starts_with("[Earlier"));
+        assert!(out.parts[0].content.starts_with("[Story summary"));
         let b = out.breakdown;
         assert_eq!((b.prompt, b.lore, b.summaries + b.messages), (0, 0, out.tokens));
         assert_eq!(b.messages, out.parts[1..].iter().map(|p| p.tokens).sum::<usize>());
@@ -909,9 +909,10 @@ mod tests {
         assert_eq!((sent(&out), out.summaries_used, out.uncovered_dropped), (vec![9], 0, 9));
         assert_eq!(out.headroom, 0);
         // Room for the newest and one summary: the newer one.
-        let out = summarized(Covered::Verbatim, |t| t + 15, both, true);
+        let one = message_tokens(Tokenizer::Estimate, "[Story summary:\nThey fought.]");
+        let out = summarized(Covered::Verbatim, |t| t + one, both, true);
         assert_eq!(sent(&out), [9]);
-        assert_eq!(summary_text(&out), Some("[Earlier in the story:\nThey fought.]"));
+        assert_eq!(summary_text(&out), Some("[Story summary:\nThey fought.]"));
         assert_eq!(out.uncovered_dropped, 9 - 3);
         // A summary reaching past the history is ignored.
         let past: &[(Range<usize>, &str)] = &[(8..11, "Later.")];

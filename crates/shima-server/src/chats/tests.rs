@@ -784,7 +784,7 @@ async fn a_reply_summarizes_what_it_left_out() {
     t.send(ChatCommand::Send { text: "And?".into(), as_character: None, reply_as: None });
     assert_eq!(t.reply_ended().await, GenerationOutcome::Done);
     let (_, replies) = requests(&mock).await;
-    assert!(replies[1].iter().any(|m| m == "[Earlier in the story:\nThey talked.]"), "{:?}", replies[1]);
+    assert!(replies[1].iter().any(|m| m == "[Story summary:\nThey talked.]"), "{:?}", replies[1]);
     std::fs::remove_dir_all(&t.dir).unwrap();
 }
 

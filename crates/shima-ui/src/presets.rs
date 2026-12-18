@@ -32,7 +32,7 @@ use crate::regexes::RegexPicker;
 use crate::socket::Socket;
 use crate::tokens::token_counts;
 use crate::ui::{
-    Actions, Choose, Field, FieldLabel, Hint, Ic, Icon, Lead, ListInput, NumberField, PageHeader, Pick,
+    Actions, Choose, Field, FieldLabel, Hint, Ic, Icon, Info, Lead, ListInput, NumberField, PageHeader, Pick,
     RangeField, Stepper, num, rich,
 };
 use crate::util::{chosen_file, new_id};
@@ -550,13 +550,16 @@ this setting.";
 const INFO_SHOW_REASONING: &str = "Ask for the model's thoughts and keep them with each reply, folded above it. \
 Some models only give a summary, and some none at all.";
 const INFO_SUMMARY_PROMPT: &str = "What the model that writes summaries is asked. It gets only the messages \
-to summarize, as “Name: text”.\n\n`{{words}}` is the length below; `{{char}}`, `{{user}}` and `{{group}}` work too.";
+to summarize, as “Name: text”.\n\n`{{words}}` is the length above; `{{char}}`, `{{user}}` and `{{group}}` work too.";
+const INFO_SUMMARY_LENGTH: &str = "About how long each summary is. Longer summaries each cover more messages, \
+so there are fewer of them. It's also the most a summary may run to (twice it, in tokens), and what \
+`{{words}}` in the instructions stands for.";
 const INFO_KEEP_RECENT: &str = "The newest messages that fill this share of the room for messages are never \
 summarized. More keeps more word for word; less leaves more room before the next summary.";
-const INFO_SUMMARY_SHARE: &str = "Once summaries take more than this share of the context, the oldest are \
-condensed into one.";
-const INFO_COVERED: &str = "Messages that have a summary can be sent word for word while they fit, or always as \
-their summary: a smaller prompt, which changes less from one reply to the next.";
+const INFO_SUMMARY_SHARE: &str = "Once summaries take more than this share of the context, the oldest \
+summaries are themselves summarized into one.";
+const INFO_KEEP_SUMMARIZED: &str = "On, messages that have a summary are still sent as they are while they fit; \
+their summary takes their place once they don't. Off, the summary always takes their place: a smaller prompt.";
 const INFO_STREAM: &str = "Show the reply as it's written. Off, it appears all at once when it's done.";
 const INFO_NAMES: &str = "Each chat message is sent as \"Name: message\". This helps some models tell who said what, \
 but makes others write names too. \"With several characters\" sends names only in chats with more than one.";
@@ -1331,13 +1334,7 @@ fn SummarySection() -> impl IntoView {
     let preset = ed.preset;
     let block =
         move || preset.with(|p| p.blocks.iter().find(|b| b.kind == BlockKind::Summary).map(|b| b.enabled));
-    // Right before the history, where the default preset has it.
-    let add_block = move |_| {
-        ed.edit(|p| {
-            let at = p.blocks.iter().position(|b| b.kind == BlockKind::ChatHistory).unwrap_or(p.blocks.len());
-            p.blocks.insert(at, PromptBlock { id: new_id(), ..PromptBlock::new(BlockKind::Summary) });
-        });
-    };
+    let add_block = move |_| ed.edit(|p| p.add_summary_block(new_id()));
     let number = move |get: fn(&Preset) -> u32, set: fn(&mut Preset, u32)| {
         view! {
             <NumberField
@@ -1348,7 +1345,6 @@ fn SummarySection() -> impl IntoView {
             />
         }
     };
-    let covered = move || preset.with(|p| p.summaries.covered);
     view! {
         <section class="card stack">
             <h2>"Summaries"</h2>
@@ -1373,10 +1369,22 @@ fn SummarySection() -> impl IntoView {
                         ed.edit(|p| p.summaries.auto = on);
                     }
                 />
-                "Summarize after replies, once messages no summary covers are left out"
+                "Summarize old messages automatically"
+            </label>
+            <label class="inline">
+                <input
+                    type="checkbox"
+                    prop:checked=move || preset.with(|p| p.summaries.covered == Covered::Verbatim)
+                    on:change=move |ev| {
+                        let on = event_target_checked(&ev);
+                        ed.edit(|p| p.summaries.covered = if on { Covered::Verbatim } else { Covered::Summary });
+                    }
+                />
+                "Keep summarized messages in the prompt"
+                <Info title="Keep summarized messages in the prompt" text=INFO_KEEP_SUMMARIZED />
             </label>
             <div class="fields">
-                <Field label="Length" hint="Words">
+                <Field label="Length" hint="Words" info=INFO_SUMMARY_LENGTH>
                     {number(|p| p.summaries.words, |p, v| p.summaries.words = v)}
                 </Field>
                 <Field label="Keep recent" hint="% of the room for messages" info=INFO_KEEP_RECENT>
@@ -1384,15 +1392,6 @@ fn SummarySection() -> impl IntoView {
                 </Field>
                 <Field label="Most for summaries" hint="% of the context" info=INFO_SUMMARY_SHARE>
                     {number(|p| u32::from(p.summaries.budget), |p, v| p.summaries.budget = u8::try_from(v.clamp(1, 100)).unwrap_or(100))}
-                </Field>
-                <Field label="Summarized messages" info=INFO_COVERED>
-                    <select on:change=move |ev| {
-                        let c = if event_target_value(&ev) == "summary" { Covered::Summary } else { Covered::Verbatim };
-                        ed.edit(|p| p.summaries.covered = c);
-                    }>
-                        <option value="verbatim" selected=move || covered() == Covered::Verbatim>"Word for word while they fit"</option>
-                        <option value="summary" selected=move || covered() == Covered::Summary>"Always as their summary"</option>
-                    </select>
                 </Field>
             </div>
             <Field label="Instructions" info=INFO_SUMMARY_PROMPT>

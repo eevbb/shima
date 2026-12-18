@@ -433,7 +433,11 @@ impl Actor {
                         Some(speaker) => self.prompt_context(&user, preset.map(|p| *p), speaker).await,
                         None => Err("This chat has no character.".to_owned()),
                     }
-                    .map(|ctx| self.assemble(&ctx, GenerationKind::New))
+                    .map(|ctx| {
+                        let mut prompt = self.assemble(&ctx, GenerationKind::New);
+                        prompt.unsummarized = self.unsummarized(&ctx, &prompt);
+                        prompt
+                    })
                 } else {
                     Err("You can't open this chat.".to_owned())
                 };
@@ -706,10 +710,6 @@ impl Actor {
                 let version =
                     SummaryVersion { text, fingerprint, created_at: now_ms(), gen_info: None, edited: true };
                 self.commit(vec![ChatOp::SummaryVersionAdded { id, version }], by).await
-            }
-            ChatCommand::SelectSummaryVersion { id, index } => {
-                self.chat.summary(id).ok_or(NO_SUMMARY)?;
-                self.commit(vec![ChatOp::SummaryVersionSelected { id, index }], by).await
             }
             ChatCommand::DeleteSummary { id } => {
                 self.chat.summary(id).ok_or(NO_SUMMARY)?;

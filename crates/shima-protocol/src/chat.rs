@@ -1217,10 +1217,6 @@ pub enum ChatCommand {
         id: Uuid,
         text: String,
     },
-    SelectSummaryVersion {
-        id: Uuid,
-        index: usize,
-    },
     DeleteSummary {
         id: Uuid,
     },
@@ -1247,8 +1243,6 @@ pub enum SummaryScope {
     Next,
     /// Everything but the recent messages the preset keeps.
     Everything,
-    /// The messages up to this one, back to the summary before.
-    UpTo { message_id: MessageId },
 }
 
 /// A summary being written.

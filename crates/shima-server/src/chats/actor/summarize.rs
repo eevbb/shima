@@ -252,18 +252,16 @@ impl Actor {
                 }
                 ranges
             }
-            SummaryScope::UpTo { message_id } => {
-                let at = self.chat.index_of(message_id).ok_or("That message no longer exists.")?;
-                let gaps = self.chat.summary_gaps(at + 1);
-                let gap = gaps
-                    .into_iter()
-                    .find(|g| g.contains(&at))
-                    .ok_or("That message is summarized already.")?;
-                split(gap, &costs, chunk)
-            }
         };
         let id = |i: usize| self.chat.messages[i].id;
         Ok(ranges.into_iter().map(|r| Job::New { from: id(r.start), to: id(r.end - 1) }).collect())
+    }
+
+    /// How many messages summarizing everything would cover.
+    pub(super) fn unsummarized(&self, ctx: &PromptContext, prompt: &AssembledPrompt) -> usize {
+        let costs = self.message_costs(ctx);
+        let keep = keep_from(&costs, prompt.history_room, ctx.preset.summaries.keep_recent);
+        self.chat.summary_gaps(keep).iter().map(ExactSizeIterator::len).sum()
     }
 
     /// Write these summaries, one after another, once the one being

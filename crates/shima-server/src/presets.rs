@@ -99,9 +99,19 @@ impl PresetStore {
             }
             let parsed = std::fs::read(&path)
                 .context("reading")
-                .and_then(|b| serde_json::from_slice::<Preset>(&b).context("parsing"));
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).context("parsing"))
+                .and_then(|v| {
+                    let old = v.get("summaries").is_none();
+                    Ok((serde_json::from_value::<Preset>(v).context("parsing")?, old))
+                });
             match parsed {
-                Ok(p) => {
+                Ok((mut p, old)) => {
+                    // Saved before there were summaries: they get the block
+                    // new presets have, once.
+                    if old {
+                        p.add_summary_block(Uuid::new_v4());
+                        storage::write_atomic_sync(&path, &serde_json::to_vec_pretty(&p)?)?;
+                    }
                     presets.insert(p.id, Arc::new(p));
                 }
                 Err(e) => tracing::warn!("skipping preset {}: {e:#}", path.display()),
@@ -216,6 +226,36 @@ mod tests {
         store.delete(created.id).await.unwrap();
         assert!(store.delete(default.id).await.is_err(), "the last preset stays");
         assert_eq!(PresetStore::load(dir.clone()).unwrap().list().await.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn presets_from_before_summaries_get_the_block_once() {
+        let dir = std::env::temp_dir().join(format!("shima-test-{}", Uuid::new_v4()));
+        let id = PresetStore::load(dir.clone()).unwrap().list().await[0].id;
+        let path = dir.join(format!("{id}.json"));
+        let summaries = |p: &Preset| p.blocks.iter().filter(|b| b.kind == BlockKind::Summary).count();
+        let write = |old: bool| {
+            let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            v["blocks"].as_array_mut().unwrap().retain(|b| b["kind"] != "summary");
+            if old {
+                v.as_object_mut().unwrap().remove("summaries");
+            }
+            std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+        };
+        write(true);
+        let p = PresetStore::load(dir.clone()).unwrap().list().await.remove(0);
+        assert_eq!(summaries(&p), 1);
+        let at = |kind| p.blocks.iter().position(|b| b.kind == kind);
+        assert_eq!(
+            at(BlockKind::Summary).map(|i| i + 1),
+            at(BlockKind::ChatHistory),
+            "right before the history"
+        );
+        // Taken out since: it stays out.
+        write(false);
+        let p = PresetStore::load(dir.clone()).unwrap().list().await.remove(0);
+        assert_eq!(summaries(&p), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -88,7 +88,7 @@ impl BlockKind {
             BlockKind::ExampleDialogue => "Example dialogue:\n{{example}}",
             BlockKind::LoreBefore | BlockKind::LoreAfter => "{{lore}}",
             BlockKind::GroupNudge => "[Write the next reply only as {{char}}.]",
-            BlockKind::Summary => "[Earlier in the story:\n{{summary}}]",
+            BlockKind::Summary => "[Story summary:\n{{summary}}]",
         }
     }
 
@@ -445,6 +445,17 @@ impl Preset {
             updated_at: 0,
         }
     }
+
+    /// Give it a Summaries block, right before the history as in the
+    /// built-in layout, if it has none.
+    pub fn add_summary_block(&mut self, id: Uuid) {
+        if self.blocks.iter().any(|b| b.kind == BlockKind::Summary) {
+            return;
+        }
+        let at =
+            self.blocks.iter().position(|b| b.kind == BlockKind::ChatHistory).unwrap_or(self.blocks.len());
+        self.blocks.insert(at, PromptBlock { id, ..PromptBlock::new(BlockKind::Summary) });
+    }
 }
 
 /// Where a part of an assembled prompt came from.
@@ -523,6 +534,11 @@ pub struct AssembledPrompt {
     /// Whether the preset summarizes on its own after replies.
     #[serde(default)]
     pub auto_summaries: bool,
+    /// Messages no summary covers, before the recent ones kept word for
+    /// word: what summarizing everything would cover. Only the chat's
+    /// preview fills it in.
+    #[serde(default)]
+    pub unsummarized: usize,
 }
 
 /// A prompt's tokens by what they are.

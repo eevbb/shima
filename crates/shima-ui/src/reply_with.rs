@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::api;
 use crate::recent::recent;
 use crate::socket::Socket;
-use crate::ui::{Choose, Ic, Lead, Pick, PickNote};
+use crate::ui::{Choose, ComboOption, Ic, Lead, Pick, PickNote};
 
 /// What `chat`'s next reply will be written with, kept up to date.
 pub fn next_reply(chat_id: Uuid) -> Memo<Option<NextReply>> {
@@ -82,59 +82,11 @@ pub fn ReplyWith(
         );
     };
 
-    // The provider's models, asked for as soon as the connection is known
-    // (the server keeps them after the first time), so they're there when
-    // the list opens; until then, the current one. They're kept here until
-    // the connection is another one: picking a model changes the connection,
-    // but not its list. Only admins can list models.
     let connection_id = Memo::new(move |_| connection.with(|c| c.as_ref().map(|c| c.id)));
-    let models = RwSignal::new(None::<Result<Vec<String>, String>>);
-    // The connection whose list is being fetched, so it's asked for once.
-    let fetching = StoredValue::new(None::<Uuid>);
-    let fetch_models = Callback::new(move |()| {
-        let Some(id) = connection_id.get_untracked() else { return };
-        if !user.is_admin || fetching.get_value() == Some(id) || matches!(models.get_untracked(), Some(Ok(_)))
-        {
-            return;
-        }
-        fetching.set_value(Some(id));
-        spawn_local(async move {
-            let list = api::connection_models(id).await.map(|l| l.into_iter().map(|m| m.id).collect());
-            // The list is for the connection it was asked for, and the chat
-            // may have closed meanwhile.
-            if connection_id.try_get_untracked() == Some(Some(id)) {
-                let _ = models.try_set(Some(list));
-                fetching.try_set_value(None);
-            }
-        });
-    });
-    Effect::new(move |_| {
-        connection_id.track();
-        models.set(None);
-        fetching.set_value(None);
-        // Opening the list asks again if this failed.
-        fetch_models.run(());
-    });
-    let model_items = Signal::derive(move || {
-        let current = connection.get().map(|c| c.model).filter(|m| !m.is_empty());
-        let mut ids = match models.get() {
-            Some(Ok(list)) => list,
-            _ => Vec::new(),
-        };
-        if let Some(m) = &current
-            && !ids.contains(m)
-        {
-            ids.insert(0, m.clone());
-        }
-        ids.into_iter()
-            .map(|id| Pick { key: id.clone(), title: id, detail: None, lead: None })
-            .collect::<Vec<_>>()
-    });
-    let models_empty = Signal::derive(move || match models.get() {
-        None => "Loading models…".to_owned(),
-        Some(Err(e)) => format!("Couldn't list models: {e}"),
-        Some(Ok(_)) => "This server lists no models: set one on the connection.".to_owned(),
-    });
+    let models = ModelList::new(connection_id);
+    let model_items =
+        Signal::derive(move || models.picks(connection.get().map(|c| c.model).filter(|m| !m.is_empty())));
+    let models_empty = Signal::derive(move || models.empty());
     let pick_model = move |model: String| {
         let Some(id) = connection.get_untracked().map(|c| c.id) else { return };
         spawn_local(async move { fail(api::set_connection_model(id, &model).await.map(drop)) });
@@ -196,7 +148,7 @@ pub fn ReplyWith(
                         current=Signal::derive(move || connection.get().map(|c| c.model))
                         on_pick=pick_model
                         empty=models_empty
-                        on_open=fetch_models
+                        on_open=models.fetch
                     />
                 }.into_any()
             } else {
@@ -225,6 +177,88 @@ pub fn ReplyWith(
                 }
             />
         </div>
+    }
+}
+
+/// A connection's models, as its provider lists them: asked for as soon as
+/// the connection is known (the server keeps them after the first time),
+/// so they're there when a list of them opens. They're kept until the
+/// connection is another one. Only admins can list models.
+#[derive(Clone, Copy)]
+pub struct ModelList {
+    list: RwSignal<Option<Result<Vec<String>, String>>>,
+    admin: bool,
+    /// Ask for them, unless they're here or on their way: opening a list of
+    /// them asks again if that failed.
+    pub fetch: Callback<()>,
+}
+
+impl ModelList {
+    pub fn new(connection_id: Memo<Option<Uuid>>) -> Self {
+        let user = expect_context::<UserInfo>();
+        let list = RwSignal::new(None::<Result<Vec<String>, String>>);
+        // The connection whose list is being fetched, so it's asked for once.
+        let fetching = StoredValue::new(None::<Uuid>);
+        let fetch = Callback::new(move |()| {
+            let Some(id) = connection_id.get_untracked() else { return };
+            if !user.is_admin
+                || fetching.get_value() == Some(id)
+                || matches!(list.get_untracked(), Some(Ok(_)))
+            {
+                return;
+            }
+            fetching.set_value(Some(id));
+            spawn_local(async move {
+                let models = api::connection_models(id).await.map(|l| l.into_iter().map(|m| m.id).collect());
+                // The list is for the connection it was asked for, and the
+                // page may have closed meanwhile.
+                if connection_id.try_get_untracked() == Some(Some(id)) {
+                    let _ = list.try_set(Some(models));
+                    fetching.try_set_value(None);
+                }
+            });
+        });
+        Effect::new(move |_| {
+            connection_id.track();
+            list.set(None);
+            fetching.set_value(None);
+            fetch.run(());
+        });
+        Self { list, admin: user.is_admin, fetch }
+    }
+
+    /// The models to pick from, with `current` first if the list lacks it.
+    pub fn picks(&self, current: Option<String>) -> Vec<Pick> {
+        let mut ids = match self.list.get() {
+            Some(Ok(list)) => list,
+            _ => Vec::new(),
+        };
+        if let Some(m) = current
+            && !ids.contains(&m)
+        {
+            ids.insert(0, m);
+        }
+        ids.into_iter().map(|id| Pick { key: id.clone(), title: id, detail: None, lead: None }).collect()
+    }
+
+    /// The models, for a [`Combobox`](crate::ui::Combobox).
+    pub fn options(&self) -> Vec<ComboOption> {
+        match self.list.get() {
+            Some(Ok(list)) => list.into_iter().map(|value| ComboOption { value, label: None }).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What the list says while there's nothing in it.
+    pub fn empty(&self) -> String {
+        if !self.admin {
+            return "Only admins can list models: type the name in the box.".to_owned();
+        }
+        match self.list.get() {
+            None => "Loading models…".to_owned(),
+            Some(Err(e)) => format!("Couldn't list models: {e}"),
+            Some(Ok(_)) => "This server lists no models: set one on the connection.".to_owned(),
+        }
     }
 }
 

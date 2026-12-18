@@ -180,6 +180,7 @@ pub fn SummariesSection(
         })
     };
     let busy = move || view.summarizing.with(Option::is_some);
+    let unsummarized = move || prompt.with(|p| p.as_ref().map_or(0, |p| p.unsummarized));
     view! {
         <div class="stack summaries">
             <div class="stack tight">
@@ -196,7 +197,12 @@ pub fn SummariesSection(
             </div>
             <SummaryStatus view run />
             <div class="row wrap">
-                <button type="button" class="secondary" disabled=busy
+                <button type="button" class="secondary" disabled=move || busy() || unsummarized() == 0
+                    title=move || match unsummarized() {
+                        0 => "Everything but the recent messages is summarized".to_owned(),
+                        1 => "1 message isn't summarized".to_owned(),
+                        n => format!("{} messages aren't summarized", format_count(n)),
+                    }
                     on:click=move |_| run.run(ChatCommand::Summarize { scope: SummaryScope::Everything })>
                     "Summarize everything"
                 </button>
@@ -211,8 +217,8 @@ pub fn SummariesSection(
     }
 }
 
-/// One summary: its messages, text and versions, and what can be done
-/// with it.
+/// One summary: its messages and text, the ones it was made from (if
+/// it's a summary of summaries), and what can be done with it.
 #[component]
 fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl IntoView {
     let summary = Memo::new(move |_| view.chat.with(|c| c.as_ref().and_then(|c| c.summary(id).cloned())));
@@ -231,28 +237,6 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
             Some(places(c, s))
         })
     };
-    let versions = move || {
-        summary.with(|s| {
-            let s = s.as_ref()?;
-            let n = s.versions.len();
-            (n > 1).then(|| {
-                let at = s.active;
-                view! {
-                    <span class="row tight versions">
-                        <button type="button" class="icon small" title="Version before" aria-label="Version before" disabled=at == 0
-                            on:click=move |_| run.run(ChatCommand::SelectSummaryVersion { id, index: at.saturating_sub(1) })>
-                            <Icon icon=Ic::Back />
-                        </button>
-                        <span class="muted small">{format!("{}/{n}", at + 1)}</span>
-                        <button type="button" class="icon small" title="Version after" aria-label="Version after" disabled={at + 1 >= n}
-                            on:click=move |_| run.run(ChatCommand::SelectSummaryVersion { id, index: at + 1 })>
-                            <Icon icon=Ic::Forward />
-                        </button>
-                    </span>
-                }
-            })
-        })
-    };
     let written = move || {
         summary.with(|s| {
             let v = s.as_ref()?.current();
@@ -263,7 +247,7 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
             }
         })
     };
-    let parts = move || {
+    let made_of = move || {
         view.chat.with(|c| {
             let c = c.as_ref()?;
             let s = c.summary(id)?;
@@ -284,7 +268,7 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
                     .collect_view();
                 view! {
                     <details class="summary-parts">
-                        <summary class="small">{format!("Condensed from {} summaries", s.parts.len())}</summary>
+                        <summary class="small">{format!("A summary of {} summaries", s.parts.len())}</summary>
                         <ul class="stack">{parts}</ul>
                     </details>
                 }
@@ -292,14 +276,16 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
         })
     };
     let text = move || summary.with(|s| s.as_ref().map(|s| s.text().to_owned()).unwrap_or_default());
+    // A summary of summaries goes back to those; deleting it does that.
+    let parts = move || summary.with(|s| s.as_ref().map_or(0, |s| s.parts.len()));
     let delete = move || {
-        let condensed = summary.with_untracked(|s| s.as_ref().is_some_and(|s| !s.parts.is_empty()));
-        let question = if condensed {
-            "Delete this summary? The ones it was condensed from are used again."
-        } else {
-            "Delete this summary?"
-        };
-        confirm(question, Yes::Danger("Delete"), move || run.run(ChatCommand::DeleteSummary { id }));
+        confirm("Delete this summary?", Yes::Danger("Delete"), move || {
+            run.run(ChatCommand::DeleteSummary { id });
+        });
+    };
+    let split = move || {
+        let question = format!("Go back to the {} summaries this one was made from?", parts());
+        confirm(question, Yes::Plain("Go back"), move || run.run(ChatCommand::DeleteSummary { id }));
     };
     view! {
         <article class="summary-item stack tight">
@@ -311,7 +297,6 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
                     Some(SummaryState::Lost) => Some(view! { <span class="tag">"covers nothing"</span> }),
                     _ => None,
                 }}
-                {versions}
             </header>
             {move || match editing.get() {
                 Some(draft) => view! {
@@ -331,7 +316,7 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
                 }.into_any(),
                 None => view! { <p class="summary-text">{text}</p> }.into_any(),
             }}
-            {parts}
+            {made_of}
             <footer class="row tight">
                 <span class="muted small grow">{written}</span>
                 <button type="button" class="icon" title="Edit" aria-label="Edit"
@@ -342,9 +327,20 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
                     on:click=move |_| run.run(ChatCommand::RefreshSummary { id })>
                     <Icon icon=Ic::Refresh />
                 </button>
-                <button type="button" class="icon danger" title="Delete" aria-label="Delete" on:click=move |_| delete()>
-                    <Icon icon=Ic::Trash />
-                </button>
+                {move || if parts() > 0 {
+                    view! {
+                        <button type="button" class="icon" title="Go back to the summaries it was made from"
+                            aria-label="Go back to the summaries it was made from" on:click=move |_| split()>
+                            <Icon icon=Ic::Undo />
+                        </button>
+                    }.into_any()
+                } else {
+                    view! {
+                        <button type="button" class="icon danger" title="Delete" aria-label="Delete" on:click=move |_| delete()>
+                            <Icon icon=Ic::Trash />
+                        </button>
+                    }.into_any()
+                }}
             </footer>
         </article>
     }

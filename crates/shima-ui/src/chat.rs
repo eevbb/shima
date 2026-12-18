@@ -11,8 +11,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use shima_protocol::characters::CharacterDetail;
 use shima_protocol::chat::{
-    Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply, SummaryScope,
-    more_reasoning, more_reasoning_ms,
+    Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply, more_reasoning,
+    more_reasoning_ms,
 };
 use shima_protocol::layouts::Layout;
 use shima_protocol::messages::{Detail, MessageAction, MessageSettings};
@@ -1399,9 +1399,6 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             ),
             MessageAction::AddAbove => Some(MenuItem::new(label, icon, move || ctx.insert_above(id))),
             MessageAction::Branch => Some(MenuItem::new(label, icon, branch)),
-            MessageAction::Summarize => Some(MenuItem::new(label, icon, move || {
-                ctx.run(ChatCommand::Summarize { scope: SummaryScope::UpTo { message_id: id } });
-            })),
             // Swipes belong to the last message (the one replies swipe).
             MessageAction::DeleteSwipe => (count > 1 && is_last.get_untracked()).then(|| {
                 MenuItem::new(label, icon, move || {

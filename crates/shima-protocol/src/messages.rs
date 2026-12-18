@@ -12,8 +12,10 @@ pub struct MessageSettings {
     /// What messages don't show.
     pub hidden: BTreeSet<Detail>,
     /// These actions as buttons on each message, in order…
+    #[serde(deserialize_with = "known_actions")]
     pub buttons: Vec<MessageAction>,
     /// …and these in its ⋯ menu.
+    #[serde(deserialize_with = "known_actions")]
     pub menu: Vec<MessageAction>,
 }
 
@@ -49,9 +51,32 @@ impl MessageSettings {
                 true
             }
         });
-        self.menu.extend(MessageAction::ALL.into_iter().filter(|a| !seen.contains(a)));
+        // Those it lacks (new ones) go in the menu, above any deleting.
+        for a in MessageAction::ALL.into_iter().filter(|a| !seen.contains(a)) {
+            let at = if a.deletes() { None } else { self.menu.iter().position(|m| m.deletes()) };
+            self.menu.insert(at.unwrap_or(self.menu.len()), a);
+        }
         self
     }
+}
+
+/// A list of actions, leaving out those this version doesn't know (ones
+/// since removed).
+fn known_actions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<MessageAction>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Maybe {
+        Known(MessageAction),
+        Other(serde::de::IgnoredAny),
+    }
+    let list = Vec::<Maybe>::deserialize(d)?;
+    Ok(list
+        .into_iter()
+        .filter_map(|m| match m {
+            Maybe::Known(a) => Some(a),
+            Maybe::Other(_) => None,
+        })
+        .collect())
 }
 
 /// Something a message shows besides its text.
@@ -89,22 +114,24 @@ pub enum MessageAction {
     Swipes,
     AddAbove,
     Branch,
-    /// Summarize the messages up to it.
-    Summarize,
     DeleteSwipe,
     DeleteMessage,
 }
 
 impl MessageAction {
-    pub const ALL: [MessageAction; 7] = [
+    pub const ALL: [MessageAction; 6] = [
         MessageAction::Edit,
         MessageAction::Swipes,
         MessageAction::AddAbove,
         MessageAction::Branch,
-        MessageAction::Summarize,
         MessageAction::DeleteSwipe,
         MessageAction::DeleteMessage,
     ];
+
+    /// Whether it deletes something.
+    pub fn deletes(self) -> bool {
+        matches!(self, MessageAction::DeleteSwipe | MessageAction::DeleteMessage)
+    }
 }
 
 #[cfg(test)]
@@ -121,6 +148,14 @@ mod tests {
         }
         .normalized();
         assert_eq!(m.buttons, [Branch, Edit]);
-        assert_eq!(m.menu, [DeleteMessage, Swipes, AddAbove, Summarize, DeleteSwipe]);
+        assert_eq!(m.menu, [Swipes, AddAbove, DeleteMessage, DeleteSwipe]);
+    }
+
+    #[test]
+    fn unknown_actions_are_left_out() {
+        let m: MessageSettings =
+            serde_json::from_str(r#"{"buttons": ["edit", "gone"], "menu": ["gone", "branch"]}"#).unwrap();
+        assert_eq!(m.buttons, [MessageAction::Edit]);
+        assert_eq!(m.menu, [MessageAction::Branch]);
     }
 }

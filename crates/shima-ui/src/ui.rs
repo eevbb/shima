@@ -79,6 +79,8 @@ pub enum Ic {
     Ruler,
     /// Summaries: lines that get shorter.
     Summary,
+    /// Go back to how it was: an arrow turning back.
+    Undo,
 }
 
 impl Ic {
@@ -135,6 +137,7 @@ impl Ic {
                 "M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM20 4L8.12 15.88M14.47 14.48L20 20M8.12 8.12L12 12"
             }
             Ic::Summary => "M4 6h16M4 12h11M4 18h6",
+            Ic::Undo => "M9 14l-5-5 5-5M4 9h10.5a5.5 5.5 0 010 11H11",
             Ic::Ruler => {
                 "M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0zM14.5 12.5l2-2M11.5 9.5l2-2M8.5 6.5l2-2M17.5 15.5l2-2"
             }
@@ -763,7 +766,7 @@ pub fn Combobox(
     /// Shown in the list when there are no options.
     #[prop(optional, into)]
     empty: Option<Signal<String>>,
-    #[prop(optional, into)] placeholder: String,
+    #[prop(optional, into)] placeholder: Signal<String>,
     /// The list's search box placeholder.
     #[prop(default = "Search")]
     search: &'static str,
@@ -1055,14 +1058,13 @@ pub fn Menu(
     #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
     let head = StoredValue::new(head);
-    // Where the list is: its side (left or right) and how far in from that
-    // edge of the window, and its top or bottom, with which.
-    let open = RwSignal::new(None::<(&'static str, f64, f64, bool)>);
+    let open = RwSignal::new(None::<Placed>);
     let button = NodeRef::<html::Button>::new();
     let list = NodeRef::<html::Ul>::new();
     let items = StoredValue::new(items);
     // Where the list goes for the button as it is now, or `None` if the
-    // button can't be seen (scrolled away, or under something else).
+    // button can't be seen (scrolled away, or under something else). Until
+    // the list is shown, its height is a guess; once it is, it's measured.
     let place = move || {
         let b = button.get_untracked()?;
         let r = b.get_bounding_client_rect();
@@ -1082,14 +1084,27 @@ pub fn Menu(
         if !seen {
             return None;
         }
-        // Under the button, above if there's no room; lined up with the
-        // button's right edge, or its left one on the left of the window
-        // (so it doesn't run off it).
-        let below = vh - r.bottom() >= 220.0 || vh - r.bottom() >= r.top();
-        let y = if below { r.bottom() + 4.0 } else { vh - r.top() + 4.0 };
+        // Under the button, or above if it only fits there or there's
+        // more room there; past both, it scrolls. Lined up with the
+        // button's right edge, or its left one on the left of the window,
+        // so it runs off neither.
+        let height = list.get_untracked().map_or(220.0, |l| f64::from(l.scroll_height()));
+        let (room_below, room_above) = (vh - r.bottom() - 8.0, r.top() - 8.0);
+        let below = height <= room_below || (height > room_above && room_below >= room_above);
+        let (y, room) = if below { (r.bottom() + 4.0, room_below) } else { (vh - r.top() + 4.0, room_above) };
         let (side, x) = if cx < vw / 2.0 { ("left", r.left()) } else { ("right", vw - r.right()) };
-        Some((side, x.max(4.0), y, below))
+        let x = x.max(4.0);
+        Some(Placed { side, x, y, below, room: room.max(80.0), width: vw - x - 4.0 })
     };
+    // Measured once shown.
+    Effect::new(move |_| {
+        if list.get().is_some() && open.get_untracked().is_some() {
+            let placed = place();
+            if placed != open.get_untracked() {
+                open.set(placed);
+            }
+        }
+    });
     let toggle = move |_| {
         if open.get_untracked().is_some() {
             open.set(None);
@@ -1165,8 +1180,16 @@ pub fn Menu(
                 None => view! { <Icon icon />{label} }.into_any(),
             }}
         </button>
-        {move || open.get().map(|(side, x, y, below)| {
-            let style = format!("{side}: {x}px; {}: {y}px", if below { "top" } else { "bottom" });
+        {move || open.get().map(|p| {
+            let style = format!(
+                "{}: {}px; {}: {}px; max-height: {}px; max-width: {}px",
+                p.side,
+                p.x,
+                if p.below { "top" } else { "bottom" },
+                p.y,
+                p.room,
+                p.width
+            );
             view! {
                 <leptos::portal::Portal>
                     <ul class="action-menu" role="menu" node_ref=list style=style.clone()>
@@ -1196,6 +1219,19 @@ pub fn Menu(
             }
         })}
     }
+}
+
+/// Where a [`Menu`]'s list is: its side (left or right) and how far in from
+/// that edge of the window, its top (below the button) or bottom (above)
+/// and how far, and the most it may take each way.
+#[derive(Clone, Copy, PartialEq)]
+struct Placed {
+    side: &'static str,
+    x: f64,
+    y: f64,
+    below: bool,
+    room: f64,
+    width: f64,
 }
 
 /// A password-style box for a secret, with an eye button to show what's

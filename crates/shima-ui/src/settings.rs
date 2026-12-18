@@ -22,8 +22,9 @@ use crate::message_settings::MessageSettingsCards;
 use crate::panel::links;
 use crate::recent::recent;
 use crate::regexes::RegexPicker;
+use crate::reply_with::ModelList;
 use crate::socket::{ConnState, Socket};
-use crate::ui::{Actions, Choose, Field, Ic, Icon, Info, Lead, PageHeader, Pick};
+use crate::ui::{Actions, Choose, Combobox, Field, Ic, Icon, Info, Lead, PageHeader, Pick};
 use crate::util::{chosen_file, new_id};
 
 /// The key of "Same as replies" among the connections summaries can use.
@@ -168,6 +169,35 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
         items.extend(connection_items.get());
         items
     });
+    // The connection summaries are written with, as the server picks it,
+    // and its models.
+    let summary_connection = Memo::new(move |_| {
+        let list = connections.get().and_then(Result::ok).unwrap_or_default();
+        let id = form.with(|s| s.summary_connection_id.or(s.connection_id));
+        match id {
+            Some(id) => list.into_iter().find(|c| c.id == id),
+            None if list.len() == 1 => list.into_iter().next(),
+            None => None,
+        }
+    });
+    let summary_models =
+        ModelList::new(Memo::new(move |_| summary_connection.with(|c| c.as_ref().map(|c| c.id))));
+    // Left empty, the connection's own; the box follows the setting (which
+    // is cleared when the connection changes).
+    let summary_model = RwSignal::new(form.with_untracked(|s| s.summary_model.clone().unwrap_or_default()));
+    Effect::new(move |_| {
+        let model = summary_model.get();
+        let model = Some(model).filter(|m| !m.trim().is_empty());
+        if form.with_untracked(|s| s.summary_model != model) {
+            f.edit(&|s| s.summary_model.clone_from(&model));
+        }
+    });
+    Effect::new(move |_| {
+        let model = form.with(|s| s.summary_model.clone()).unwrap_or_default();
+        if summary_model.with_untracked(|m| m.trim() != model.trim()) {
+            summary_model.set(model);
+        }
+    });
     let preset_list = Memo::new(move |_| presets.get().and_then(Result::ok).unwrap_or_default());
     // With none chosen (or it was deleted), replies use the first by name:
     // show that one.
@@ -227,7 +257,13 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                         none="Choose a connection"
                         items=connection_items
                         current=Signal::derive(move || form.with(|s| s.connection_id).map(|id| id.to_string()))
-                        on_pick=move |key| choose(&key, |s, id| s.connection_id = id)
+                        on_pick=move |key| choose(&key, |s, id| {
+                            // Summaries written with it: its models, not the last one's.
+                            if s.summary_connection_id.is_none() && s.connection_id != id {
+                                s.summary_model = None;
+                            }
+                            s.connection_id = id;
+                        })
                         empty=Signal::derive(|| "No connections yet.".to_owned())
                         class="grow"
                     />
@@ -242,20 +278,28 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                         items=summary_items
                         current=Signal::derive(move || Some(form.with(|s| s.summary_connection_id)
                             .map_or_else(|| SAME.to_owned(), |id| id.to_string())))
-                        on_pick=move |key| choose(&key, |s, id| s.summary_connection_id = id)
+                        on_pick=move |key| choose(&key, |s, id| {
+                            if s.summary_connection_id != id {
+                                s.summary_model = None;
+                            }
+                            s.summary_connection_id = id;
+                        })
                         class="grow"
-                    />
-                    <input
-                        class="grow"
-                        aria-label="Summary model"
-                        placeholder="The connection's model"
-                        prop:value=move || form.with(|s| s.summary_model.clone().unwrap_or_default())
-                        on:change=move |ev| {
-                            let model = event_target_value(&ev).trim().to_owned();
-                            f.edit(&|s| s.summary_model = Some(model.clone()).filter(|m| !m.is_empty()));
-                        }
                     />
                 </div>
+            </Field>
+            <Field label="Summary model" group=true>
+                <Combobox
+                        value=summary_model
+                        options=Signal::derive(move || summary_models.options())
+                        on_open=summary_models.fetch
+                        empty=Signal::derive(move || summary_models.empty())
+                        placeholder=Signal::derive(move || summary_connection.with(|c| match c {
+                            Some(c) if !c.model.is_empty() => format!("Its own: {}", c.model),
+                            _ => "The connection's model".to_owned(),
+                        }))
+                        search="Search models"
+                    />
             </Field>
             <Field label="Preset" hint="Prompt building and sampling settings." group=true>
                 <div class="row tight">

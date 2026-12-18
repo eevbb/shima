@@ -3934,6 +3934,10 @@ def check_touch_swipe(s, ids):
 
 
 
+# The "Summarize everything" button in a chat's details.
+EVERYTHING = "[...document.querySelectorAll('.summaries button')].find(b => b.textContent.includes('Summarize everything'))"
+
+
 def check_summaries(s, ids):
     print(f"- {s.name} summaries")
     page, f, w = s.page, s.failures, s.where("summaries")
@@ -3988,32 +3992,44 @@ def check_summaries(s, ids):
     f.check(w, re.match(r"\d+ of 16 messages summarized", covered) is not None, f"it says how much is summarized ({covered!r})")
     s.shot("summaries-details", whole=False)
 
-    # Editing makes a version; the one before can be shown again.
+    # Editing changes it, with no versions to step through.
     items.first.locator("button[title=Edit]").click()
     page.locator("textarea[aria-label=Summary]").fill("They took the pass.")
     page.locator(".summary-item button", has_text="Save").click()
-    page.wait_for_function("document.querySelector('.summary-item .versions')?.textContent.includes('2/2')", timeout=5000)
-    f.check(w, "They took the pass." in items.first.inner_text(), "an edit is the summary now, as a new version")
-    items.first.locator("button[title='Version before']").click()
-    page.wait_for_function("document.querySelector('.summary-item .versions')?.textContent.includes('1/2')", timeout=5000)
-    f.check(w, "mountain pass" in items.first.inner_text(), "the version before can be chosen")
+    page.wait_for_function("document.querySelector('.summary-item .summary-text')?.textContent.includes('They took the pass.')", timeout=5000)
+    f.check(w, "Edited" in items.first.inner_text(), "an edit is the summary now, marked as edited")
+    f.check(w, items.first.locator("button[title='Version before']").count() == 0, "edits aren't versions to step through")
 
-    # From a message: the messages up to it.
+    # A message's menu: on screen at the top and bottom of the chat, nothing
+    # to summarize there, deleting last.
     details(False)
-    second = page.locator("article.msg").nth(1)
-    second.hover()
-    second.locator("button[title='More for this message']").click()
-    page.locator(".action-menu button[role=menuitem]", has_text="Summarize up to here").click()
-    details(True)
-    page.wait_for_function("document.querySelectorAll('.summary-item').length === 2", timeout=10000)
-    f.check(w, items.first.locator("strong").inner_text() == "#0–#1", f"“Summarize up to here” covers them ({items.first.locator('strong').inner_text()})")
+    vw, vh = page.viewport_size["width"], page.viewport_size["height"]
+    for which in ("first", "last"):
+        msg = getattr(page.locator("article.msg"), which)
+        msg.scroll_into_view_if_needed()
+        msg.hover()
+        msg.locator("button[title='More for this message']").click()
+        menu = page.locator(".action-menu")
+        menu.wait_for()
+        page.wait_for_timeout(100)
+        box = menu.bounding_box()
+        f.check(w, box and box["x"] >= 0 and box["y"] >= 0 and box["x"] + box["width"] <= vw and box["y"] + box["height"] <= vh,
+                f"the {which} message's menu fits on screen ({box}, {vw}x{vh})")
+        labels = menu.locator("button[role=menuitem]").all_inner_texts()
+        f.check(w, not any("Summarize" in l for l in labels), f"messages have no summarize item ({labels})")
+        f.check(w, labels and "Delete" in labels[-1], f"deleting is last ({labels})")
+        page.keyboard.press("Escape")
+        menu.wait_for(state="detached")
 
     # Editing a summarized message puts its summary out of date; rewriting fixes it.
+    details(True)
+    at = int(re.match(r"#(\d+)", items.first.locator("strong").inner_text()).group(1))
     details(False)
-    first = page.locator("article.msg").first
+    first = page.locator("article.msg").nth(at)
+    first.scroll_into_view_if_needed()
     first.hover()
     first.locator("button[title=Edit]").click()
-    page.locator("textarea.edit").fill("Line 0, said again.")
+    page.locator("textarea.edit").fill(f"Line {at}, said again.")
     page.locator("article.msg button", has_text="Save").click()
     details(True)
     stale = page.locator(".summary-item .tag", has_text="out of date")
@@ -4021,7 +4037,28 @@ def check_summaries(s, ids):
     f.check(w, stale.count() == 1, "editing a summarized message puts its summary out of date")
     page.locator(".summaries button", has_text="Rewrite those out of date").click()
     page.wait_for_function("!document.querySelector('.summary-item .tag')", timeout=10000)
-    f.check(w, page.locator(".summary-item").count() == 2, "rewriting brings it up to date")
+    f.check(w, page.locator(".summary-item").count() == 1, "rewriting brings it up to date")
+
+    # Everything, then (with almost no room for summaries) the oldest are
+    # summarized into one, which can go back to the ones it was made from.
+    p = api.get(f"/api/presets/{preset['id']}").json()
+    api.put(f"/api/presets/{preset['id']}", data={**p, "summaries": {**p["summaries"], "budget": 1}})
+    everything = page.locator(".summaries button", has_text="Summarize everything")
+    page.wait_for_function(f"!({EVERYTHING}).disabled", timeout=5000)
+    everything.click()
+    condensed = page.locator(".summary-item", has=page.locator("details.summary-parts"))
+    condensed.wait_for(timeout=15000)
+    page.wait_for_selector(".summary-status", state="detached", timeout=10000)
+    parts = int(re.search(r"\d+", condensed.locator("details.summary-parts summary").inner_text()).group())
+    before = items.count()
+    f.check(w, parts >= 2, f"the oldest summaries are summarized into one ({parts})")
+    page.wait_for_function(f"({EVERYTHING}).disabled", timeout=5000)
+    f.check(w, everything.is_disabled(), "with nothing left to summarize, Summarize everything is off")
+    s.shot("summaries-condensed", whole=False)
+    condensed.locator("button[aria-label='Go back to the summaries it was made from']").click()
+    answer(page)
+    page.wait_for_function(f"document.querySelectorAll('.summary-item').length === {before - 1 + parts}", timeout=5000)
+    f.check(w, condensed.count() == 0, "going back shows the summaries it was made from again")
     details(False)
 
     # A preset without the block says so, and adds it.
@@ -4033,12 +4070,28 @@ def check_summaries(s, ids):
     add.click()
     page.wait_for_selector("text=Add the block", state="detached", timeout=5000)
     f.check(w, page.locator(".block", has_text="Summaries").count() >= 1, "“Add the block” adds the Summaries block")
+    keep = page.get_by_role("checkbox", name="Keep summarized messages in the prompt")
+    f.check(w, keep.is_checked(), "summarized messages are kept in the prompt by default")
 
     # Settings: which connection writes them.
     s.goto("/settings")
     pick = page.locator("button[aria-label='Summaries with']")
     pick.wait_for()
     f.check(w, "Same as replies" in pick.inner_text(), "summaries are written with the replies' connection by default")
+    model = page.locator(".field", has_text="Summary model").locator(".combobox")
+    f.check(w, "Its own" in model.locator("input").get_attribute("placeholder"), "left empty, the connection's own model")
+    model.locator(".combobox-toggle").click()
+    page.locator(".combobox-list li[role=option]", has_text="other-model").first.click()
+    f.check(w, model.locator("input").input_value() == "other-model", "the summary model is picked from the provider's list")
+    def saved(want):
+        for _ in range(50):
+            if api.get("/api/settings").json().get("summary_model") == want:
+                return True
+            page.wait_for_timeout(100)
+        return False
+    f.check(w, saved("other-model"), "and saved")
+    model.locator("input").fill("")
+    f.check(w, saved(None), "emptied, it's the connection's own again")
     s.no_errors("summaries")
 
 CHECKS = [
