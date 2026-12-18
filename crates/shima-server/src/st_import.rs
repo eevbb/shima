@@ -529,9 +529,9 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
     for (path, file) in of_kind(FileKind::Chat) {
         let mut parts = path.split('/').skip(1);
         let (folder_name, file_name) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-        let key = import_key(path);
-        if here.imported.contains(&key) {
-            shown.already_imported += 1;
+        let title = stem(file_name).to_owned();
+        if here.imported.contains(&import_key(path)) {
+            shown.already_imported.push(title);
             continue;
         }
         let chat = match std::fs::read_to_string(file)
@@ -548,14 +548,11 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
             .map(CharacterRef::Planned)
             .or_else(|| by_name(&chat.character_name));
         let Some(who) = who else {
-            let why = (
-                "Its character's card isn't in the folder, and no character here has its name",
-                format!("characters/{folder_name}.png, “{}”", chat.character_name),
-            );
+            let why =
+                ("Character missing", format!("characters/{folder_name}.png, “{}”", chat.character_name));
             unreadable.push(skipped(path, why));
             continue;
         };
-        let title = stem(file_name).to_owned();
         gaps.add_all(folder::chat_gaps(&chat), Place::Chat, &title);
         shown.chats += 1;
         plan.chats.push(ChatPlan {
@@ -599,13 +596,14 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
             let chat_path = format!("group chats/{id}.jsonl");
             let Some(chat_file) = files.get(&chat_path) else { continue };
             in_groups.insert(chat_path.clone());
-            let key = import_key(&chat_path);
-            if here.imported.contains(&key) {
-                shown.already_imported += 1;
+            let title =
+                if id.starts_with(&group.name) { id.clone() } else { format!("{} – {id}", group.name) };
+            if here.imported.contains(&import_key(&chat_path)) {
+                shown.already_imported.push(title);
                 continue;
             }
             if cast.is_empty() {
-                let why = ("None of its group's cards are in the folder", format!("“{}”", group.name));
+                let why = ("Characters missing", format!("group “{}”", group.name));
                 unreadable.push(skipped(&chat_path, why));
                 continue;
             }
@@ -619,8 +617,6 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
                     continue;
                 }
             };
-            let title =
-                if id.starts_with(&group.name) { id.clone() } else { format!("{} – {id}", group.name) };
             let mut metadata = chat.metadata.clone();
             if metadata.is_empty()
                 && let Some(Value::Object(m)) = group.past_metadata.get(id)
@@ -653,7 +649,7 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
     }
     for (path, _) in of_kind(FileKind::GroupChat).filter(|(p, _)| !in_groups.contains(*p)) {
         if !here.imported.contains(&import_key(path)) {
-            unreadable.push(Unreadable::new(path, "It isn't in any group in the folder", None));
+            unreadable.push(Unreadable::new(path, "Group missing", None));
         }
     }
 

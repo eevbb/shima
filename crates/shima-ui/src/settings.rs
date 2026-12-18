@@ -94,7 +94,7 @@ pub fn SettingsPage() -> impl IntoView {
             <ServerStatus socket />
             <section class="card stack">
                 <h2>"Import from SillyTavern"</h2>
-                <p class="muted">"Bring over SillyTavern's characters, chats, group chats, personas and lorebooks at once, from its data folder."</p>
+                <p class="muted">"Bring over SillyTavern's characters, chats, group chats, personas and lorebooks all at once."</p>
                 <div class="row"><a class="button secondary" href=links.to("/import")>"Import"</a></div>
             </section>
             <section class="card stack">

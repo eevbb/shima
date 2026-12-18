@@ -95,7 +95,7 @@ fn place_count(n: usize, place: Place) -> String {
 pub fn ImportPage() -> impl IntoView {
     let stage = RwSignal::new(Stage::Choose);
     let error = RwSignal::new(None::<String>);
-    // Between choosing to choose and the folder coming in: the browser
+    // Between a folder being chosen and its files coming in: the browser
     // can take a while to list a big one.
     let waiting = RwSignal::new(false);
     // The folders found in what was chosen; files can't go in signals.
@@ -275,28 +275,45 @@ pub fn ImportPage() -> impl IntoView {
 
 #[component]
 fn Choose(chosen: impl Fn(leptos::ev::Event) + 'static, waiting: RwSignal<bool>) -> impl IntoView {
+    // The page hears of the folder only once the browser has listed its
+    // files, but it has the focus back as soon as the dialog closes:
+    // chosen, unless the dialog says it was canceled.
+    let asking = StoredValue::new(false);
+    let back = window_event_listener(leptos::ev::focus, move |_| {
+        if asking.get_value() {
+            asking.set_value(false);
+            waiting.set(true);
+        }
+    });
+    on_cleanup(move || back.remove());
+    let canceled = move |_: web_sys::Event| {
+        asking.set_value(false);
+        waiting.set(false);
+    };
     view! {
         <section class="card stack">
+            // Kept while waiting: the chosen folder comes to its input.
+            <div class="stack" style:display=move || if waiting.get() { "none" } else { "" }>
             <p>
                 "Choose SillyTavern's user data folder: " <code>"data/default-user"</code>
                 " in SillyTavern's folder. Choosing SillyTavern's folder itself works too."
             </p>
             <p>
                 "Its characters, chats, group chats, personas and lorebooks are imported. "
-                "Before anything is imported, you'll see what will be, and what won't come over as it was. "
-                "Nothing in the folder is changed."
+                "Before anything is imported, you'll see a comprehensive preview."
             </p>
             <div class="row">
                 <label class="button">
                     "Choose the folder"
                     <input type="file" prop:webkitdirectory=true multiple=true hidden
-                        on:click=move |_| waiting.set(true)
-                        on:cancel=move |_: web_sys::Event| waiting.set(false)
+                        on:click=move |_| asking.set_value(true)
+                        on:cancel=canceled
                         on:change=chosen />
                 </label>
                 <span class="hint">"Choosing a folder needs a desktop browser."</span>
             </div>
-            {move || waiting.get().then(|| view! { <p>"Waiting for the folder…"</p><progress></progress> })}
+            </div>
+            {move || waiting.get().then(|| view! { <p>"Reading the folder…"</p><progress></progress> })}
         </section>
     }
 }
@@ -319,16 +336,32 @@ fn Pick(folders: Vec<(String, usize)>, send: impl Fn(usize) + Copy + 'static) ->
     }
 }
 
-/// "Already here, so these are used instead: …".
-fn names_note(label: &'static str, names: &[String]) -> Option<impl IntoView + use<>> {
-    (!names.is_empty())
-        .then(|| view! { <p class="muted small">{format!("{label} {}.", names.join(", "))}</p> })
+/// A line that opens to a list, one item per line.
+#[component]
+fn Foldout(summary: String, items: Vec<String>) -> impl IntoView {
+    view! {
+        <details>
+            <summary class="muted small">{summary}</summary>
+            <ul class="plain small">{items.into_iter().map(|i| view! { <li>{i}</li> }).collect_view()}</ul>
+        </details>
+    }
+}
+
+/// "2 characters skipped because they're already here", opening to them.
+/// `why` is for one and for several.
+fn skipped(names: Vec<String>, one: &str, many: &str, why: (&str, &str)) -> Option<impl IntoView + use<>> {
+    (!names.is_empty()).then(|| {
+        let n = names.len();
+        let why = if n == 1 { why.0 } else { why.1 };
+        let summary = format!("{} skipped because {why}", count(n, one, many));
+        view! { <Foldout summary items=names /> }
+    })
 }
 
 #[component]
 fn PlanView(plan: ImportPlan, run: impl Fn() + 'static, cancel: impl Fn() + 'static) -> impl IntoView {
     let empty = plan.is_empty();
-    let reused = "Already here, so these are used instead of imported:";
+    let here = ("it's already here", "they're already here");
     let chats = match (plan.chats, plan.group_chats) {
         (n, 0) => count(n, "chat", "chats"),
         (0, g) => count(g, "group chat", "group chats"),
@@ -337,26 +370,27 @@ fn PlanView(plan: ImportPlan, run: impl Fn() + 'static, cancel: impl Fn() + 'sta
     let ImportPlan { left_out, unreadable, .. } = plan.clone();
     view! {
         <section class="card stack">
-            <h2>"What will be imported"</h2>
+            <h2>"To import"</h2>
             <ul class="plain import-counts">
                 <li>
                     <strong>{count(plan.characters, "character", "characters")}</strong>
-                    {names_note(reused, &plan.reused_characters)}
+                    {skipped(plan.reused_characters.clone(), "character", "characters", here)}
                 </li>
                 <li>
                     <strong>{chats}</strong>
-                    {(plan.already_imported > 0).then(|| view! {
-                        <p class="muted small">{format!("Imported before, so skipped: {}.", count(plan.already_imported, "chat", "chats"))}</p>
-                    })}
+                    {skipped(plan.already_imported.clone(), "chat", "chats", ("it was imported before", "they were imported before"))}
                 </li>
                 <li>
                     <strong>{count(plan.personas, "persona", "personas")}</strong>
-                    {names_note(reused, &plan.reused_personas)}
+                    {skipped(plan.reused_personas.clone(), "persona", "personas", here)}
                 </li>
                 <li>
                     <strong>{count(plan.lorebooks, "lorebook", "lorebooks")}</strong>
-                    {names_note(reused, &plan.reused_lorebooks)}
-                    {names_note("Used in every chat:", &plan.global_lorebooks)}
+                    {skipped(plan.reused_lorebooks.clone(), "lorebook", "lorebooks", here)}
+                    {(!plan.global_lorebooks.is_empty()).then(|| {
+                        let summary = format!("{} used in every chat", count(plan.global_lorebooks.len(), "lorebook", "lorebooks"));
+                        view! { <Foldout summary items=plan.global_lorebooks.clone() /> }
+                    })}
                 </li>
             </ul>
             <div class="row">
@@ -366,13 +400,13 @@ fn PlanView(plan: ImportPlan, run: impl Fn() + 'static, cancel: impl Fn() + 'sta
         </section>
         {(!left_out.is_empty()).then(|| view! {
             <section class="card stack">
-                <h2>"What won't come over as it was"</h2>
+                <h2>"Lost or changed"</h2>
                 <ul class="plain import-notes">{left_out.into_iter().map(|l| view! { <LeftOutItem l /> }).collect_view()}</ul>
             </section>
         })}
         {(!unreadable.is_empty()).then(|| view! {
             <section class="card stack">
-                <h2>"What can't be imported"</h2>
+                <h2>"Can't import"</h2>
                 <Unreadables list=unreadable />
             </section>
         })}
@@ -385,10 +419,7 @@ fn LeftOutItem(l: LeftOut) -> impl IntoView {
     view! {
         <li>
             <span><strong>{what}</strong>": "{instead}"."</span>
-            <details>
-                <summary class="muted small">{format!("In {}", place_count(places.len(), place))}</summary>
-                <p class="small">{places.join(", ")}</p>
-            </details>
+            <Foldout summary=format!("In {}", place_count(places.len(), place)) items=places />
         </li>
     }
 }
@@ -408,14 +439,11 @@ fn Unreadables(list: Vec<Unreadable>) -> impl IntoView {
             {by_reason.into_iter().map(|(reason, files)| view! {
                 <li>
                     <strong>{reason}</strong>
-                    <details>
-                        <summary class="muted small">{count(files.len(), "file", "files")}</summary>
-                        <ul class="plain small">
-                            {files.into_iter().map(|u| view! {
-                                <li><code>{u.path}</code>{u.detail.map(|d| view! { <span class="muted">" – "{d}</span> })}</li>
-                            }).collect_view()}
-                        </ul>
-                    </details>
+                    <Foldout summary=count(files.len(), "file", "files")
+                        items=files.into_iter().map(|u| match u.detail {
+                            Some(d) => format!("{} – {d}", u.path),
+                            None => u.path,
+                        }).collect() />
                 </li>
             }).collect_view()}
         </ul>
@@ -448,7 +476,7 @@ fn DoneView(progress: ImportProgress, again: impl Fn() + 'static) -> impl IntoVi
         </section>
         {(!failed.is_empty()).then(|| view! {
             <section class="card stack">
-                <h2>"What couldn't be imported after all"</h2>
+                <h2>"Couldn't import"</h2>
                 <Unreadables list=failed />
             </section>
         })}

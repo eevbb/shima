@@ -133,7 +133,7 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     assert_eq!((shown.characters, shown.reused_characters.as_slice()), (2, &["Aki".to_owned()][..]));
     assert_eq!((shown.personas, shown.reused_personas.as_slice()), (1, &["Mo".to_owned()][..]));
     assert_eq!((shown.lorebooks, shown.global_lorebooks.as_slice()), (2, &["Realm".to_owned()][..]));
-    assert_eq!((shown.chats, shown.group_chats, shown.already_imported), (2, 1, 0));
+    assert_eq!((shown.chats, shown.group_chats, shown.already_imported.len()), (2, 1, 0));
     let bad: Vec<_> = shown.unreadable.iter().map(|u| u.path.as_str()).collect();
     assert_eq!(bad, ["chats/Gone/Gone - x.jsonl", "group chats/stray.jsonl"], "{:?}", shown.unreadable);
     let gone = &shown.unreadable[0];
@@ -204,6 +204,6 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     // Again: everything is here already.
     let (plan, shown) = analyze(&files, &Existing::of(&state, &user).await);
     assert_eq!((shown.characters, shown.reused_characters.len()), (0, 3));
-    assert_eq!((shown.chats, shown.group_chats, shown.already_imported, plan.steps()), (0, 0, 3, 0));
+    assert_eq!((shown.chats, shown.group_chats, shown.already_imported.len(), plan.steps()), (0, 0, 3, 0));
     let _ = std::fs::remove_dir_all(dir);
 }
