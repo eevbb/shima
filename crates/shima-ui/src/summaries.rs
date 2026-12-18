@@ -5,7 +5,7 @@
 
 use leptos::prelude::*;
 use shima_protocol::chat::{Chat, ChatCommand, Summarizing, Summary, SummaryState};
-use shima_protocol::presets::AssembledPrompt;
+use shima_protocol::presets::{AssembledPrompt, MessageTokens};
 use uuid::Uuid;
 
 use crate::chat_info::{ContextRing, prompt_parts, prompt_room};
@@ -94,6 +94,17 @@ fn fix(p: &AssembledPrompt, run: Callback<ChatCommand>) {
     let question =
         format!("Fixing the summaries takes about {}{with}.", count(fix.requests, "request", "requests"));
     confirm(question, Yes::Plain("Fix"), move || run.run(ChatCommand::FixSummaries));
+}
+
+/// "≈8,000 → ≈500 tokens": what a summary stands in for, and its own
+/// size. Nothing until they're counted.
+fn sizes(chat: &Chat, tokens: Option<&MessageTokens>, s: &Summary) -> Option<String> {
+    let tokens = tokens?;
+    let own = *tokens.summaries.get(&s.id)?;
+    let range = chat.summary_range(s)?;
+    let covered: usize = chat.messages[range].iter().filter_map(|m| tokens.counts.get(&m.id)).sum();
+    let about = if tokens.tokenizer.is_exact() { "" } else { "≈" };
+    Some(format!("{about}{} → {about}{} tokens", format_count(covered), format_count(own)))
 }
 
 /// "#3–#9": the messages a summary covers, by their place in the chat.
@@ -221,6 +232,8 @@ pub fn SummaryStatus(view: ChatView, run: Callback<ChatCommand>) -> impl IntoVie
 pub fn SummariesSection(
     view: ChatView,
     prompt: Memo<Option<AssembledPrompt>>,
+    /// The messages' and summaries' sizes.
+    tokens: Memo<Option<MessageTokens>>,
     run: Callback<ChatCommand>,
 ) -> impl IntoView {
     let listed = Memo::new(move |_| {
@@ -273,15 +286,21 @@ pub fn SummariesSection(
                     "Fix summaries"
                 </button>
             </div>
-            <For each=move || listed.get() key=|id| *id children=move |id| view! { <SummaryItem view id run /> } />
+            <For each=move || listed.get() key=|id| *id children=move |id| view! { <SummaryItem view id tokens run /> } />
         </div>
     }
 }
 
-/// One summary: its messages and text, the ones it was made from (if
-/// it's a summary of summaries), and what can be done with it.
+/// One summary, folded to its messages and size: its text, the ones it was
+/// made from (if it's a summary of summaries), and what can be done with
+/// it.
 #[component]
-fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl IntoView {
+fn SummaryItem(
+    view: ChatView,
+    id: Uuid,
+    tokens: Memo<Option<MessageTokens>>,
+    run: Callback<ChatCommand>,
+) -> impl IntoView {
     let summary = Memo::new(move |_| view.chat.with(|c| c.as_ref().and_then(|c| c.summary(id).cloned())));
     let state = Memo::new(move |_| {
         view.chat.with(|c| {
@@ -298,6 +317,8 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
             Some(places(c, s))
         })
     };
+    let size =
+        move || view.chat.with(|c| tokens.with(|t| sizes(c.as_ref()?, t.as_ref(), c.as_ref()?.summary(id)?)));
     let written = move || {
         summary.with(|s| {
             let v = s.as_ref()?.current();
@@ -319,19 +340,26 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
                     .filter_map(|p| c.summary(*p))
                     .map(|p| {
                         let stale = c.summary_state(p) != SummaryState::Current;
+                        let size = tokens.with(|t| sizes(c, t.as_ref(), p));
                         view! {
-                            <li class="stack tight">
-                                <span class="muted small">{places(c, p)}{stale.then_some(" · out of date")}</span>
-                                <p class="summary-text">{p.text().to_owned()}</p>
+                            <li>
+                                <details>
+                                    <summary class="small">
+                                        {places(c, p)}
+                                        {size.map(|n| format!(" · {n}"))}
+                                        {stale.then_some(" · out of date")}
+                                    </summary>
+                                    <p class="summary-text">{p.text().to_owned()}</p>
+                                </details>
                             </li>
                         }
                     })
                     .collect_view();
                 view! {
-                    <details class="summary-parts">
-                        <summary class="small">{format!("A summary of {} summaries", s.parts.len())}</summary>
-                        <ul class="stack">{parts}</ul>
-                    </details>
+                    <div class="summary-parts stack tight">
+                        <span class="muted small">{format!("A summary of {} summaries", s.parts.len())}</span>
+                        <ul class="stack tight">{parts}</ul>
+                    </div>
                 }
             })
         })
@@ -349,10 +377,11 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
         confirm(question, Yes::Plain("Go back"), move || run.run(ChatCommand::DeleteSummary { id }));
     };
     view! {
-        <article class="summary-item stack tight">
-            <header class="row tight">
+        <details class="summary-item">
+            <summary class="row tight">
                 <Icon icon=Ic::Summary />
-                <strong class="grow">{head}</strong>
+                <strong>{head}</strong>
+                <span class="muted small grow">{size}</span>
                 {move || match state.get() {
                     Some(SummaryState::Stale) => Some(view! { <span class="tag warn">"out of date"</span> }),
                     Some(SummaryState::Lost) => Some(view! { <span class="tag">"covers nothing"</span> }),
@@ -361,7 +390,8 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
                 {move || summary.with(|s| s.as_ref().is_some_and(Summary::cut_off)).then(|| view! {
                     <span class="tag warn">"cut short"</span>
                 })}
-            </header>
+            </summary>
+            <div class="stack tight summary-body">
             {move || match editing.get() {
                 Some(draft) => view! {
                     <form class="stack tight" on:submit=move |ev| {
@@ -406,6 +436,7 @@ fn SummaryItem(view: ChatView, id: Uuid, run: Callback<ChatCommand>) -> impl Int
                     }.into_any()
                 }}
             </footer>
-        </article>
+            </div>
+        </details>
     }
 }

@@ -466,6 +466,7 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
         summary_block,
         breakdown,
         history_room,
+        squash_system: preset.reply.squash_system,
     }
 }
 

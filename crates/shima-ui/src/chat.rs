@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use shima_protocol::characters::CharacterDetail;
 use shima_protocol::chat::{
-    Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply, more_reasoning,
+    Author, AuthorChoice, BranchChat, Chat, ChatCommand, GenerationKind, Message, NextReply, more_reasoning,
     more_reasoning_ms,
 };
 use shima_protocol::layouts::Layout;
@@ -42,6 +42,7 @@ use crate::regexes::{sample_env, summary as regex_summary};
 use crate::reply_with::{ReplyWith, next_reply};
 use crate::socket::{ChatView, Socket};
 use crate::summaries::{PromptMenu, SummariesSection, SummaryStatus};
+use crate::tokens::format_count;
 use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, PageHeader, Pick};
 use crate::util::{ago, coarse_pointer, fit_textarea, when};
 
@@ -120,7 +121,18 @@ struct Ctx {
     reasoning_open: StoredValue<HashSet<(Uuid, usize)>>,
     /// The prompt the next reply would be written from.
     prompt: Memo<Option<AssembledPrompt>>,
+    /// The first message shown: a long chat shows its last `PAGE` at first,
+    /// and earlier ones as you scroll up to them. New messages don't push
+    /// any out.
+    first_shown: RwSignal<Option<Uuid>>,
+    /// How deep in summaries each message is (those in any), when messages
+    /// show that.
+    summary_levels: Memo<HashMap<Uuid, usize>>,
 }
+
+/// How many messages a chat shows at first, and how many more each time
+/// you scroll up to the earliest shown.
+const PAGE: usize = 50;
 
 impl Ctx {
     /// A message's tokens, and whether they're exact.
@@ -269,7 +281,8 @@ impl Ctx {
     fn shown_messages(self) -> Vec<Message> {
         let asked = self.swipe_asked.get();
         self.view.chat.with(|c| {
-            let mut messages = c.as_ref().map(|c| c.messages.clone()).unwrap_or_default();
+            let mut messages =
+                c.as_ref().map(|c| c.messages[self.shown_start(c)..].to_vec()).unwrap_or_default();
             if let Some((id, swipe)) = asked
                 && let Some(m) = messages.iter_mut().find(|m| m.id == id && swipe < m.swipes.len())
             {
@@ -277,6 +290,31 @@ impl Ctx {
             }
             messages
         })
+    }
+
+    /// Where the messages shown start: at the first shown, and at least
+    /// `PAGE` from the end.
+    fn shown_start(self, c: &Chat) -> usize {
+        let least = c.messages.len().saturating_sub(PAGE);
+        self.first_shown.with(|f| f.and_then(|id| c.index_of(id))).map_or(least, |i| i.min(least))
+    }
+
+    /// How many messages before those shown aren't.
+    fn earlier(self) -> usize {
+        self.view.chat.with(|c| c.as_ref().map_or(0, |c| self.shown_start(c)))
+    }
+
+    /// Show `PAGE` more of the messages before those shown.
+    fn show_earlier(self) {
+        let first = self.view.chat.with_untracked(|c| {
+            let c = c.as_ref()?;
+            let start = self.first_shown.with_untracked(|f| f.and_then(|id| c.index_of(id)));
+            let start = start.unwrap_or_else(|| c.messages.len().saturating_sub(PAGE));
+            (start > 0).then(|| c.messages[start.saturating_sub(PAGE)].id)
+        });
+        if let Some(first) = first {
+            self.first_shown.set(Some(first));
+        }
     }
 
     /// Show the last message's next (`forward`) or previous swipe; with
@@ -522,7 +560,36 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         swipe_at: StoredValue::new(0.0),
         reasoning_open: StoredValue::new(HashSet::new()),
         prompt: next_prompt(view),
+        first_shown: RwSignal::new(None),
+        summary_levels: Memo::new(move |_| {
+            if !settings.with(|s| s.as_ref().is_some_and(|s| s.messages.shows(Detail::SummaryLevel))) {
+                return HashMap::new();
+            }
+            view.chat.with(|c| {
+                let Some(c) = c else { return HashMap::new() };
+                c.messages
+                    .iter()
+                    .zip(c.summary_levels())
+                    .filter(|(_, l)| *l > 0)
+                    .map(|(m, l)| (m.id, l))
+                    .collect()
+            })
+        }),
     };
+    // Once there are messages, the first shown is fixed: new ones don't
+    // push it out.
+    Effect::new(move |_| {
+        if ctx.first_shown.with(Option::is_some) {
+            return;
+        }
+        let first = view.chat.with(|c| {
+            let c = c.as_ref()?;
+            Some(c.messages.get(c.messages.len().saturating_sub(PAGE))?.id)
+        });
+        if first.is_some() {
+            ctx.first_shown.set(first);
+        }
+    });
     swipe_keys(&ctx);
     // The server's answer may come before or after the change it made.
     Effect::new(move |_| {
@@ -736,10 +803,26 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 </div>
             </header>
             {move || view.closed.get().map(|reason| view! { <p class="error center">{reason}</p> })}
-            <div class="messages" node_ref=scroll.scroller on:scroll=move |_| scroll.on_scroll()>
+            <div class="messages" node_ref=scroll.scroller on:scroll=move |_| {
+                scroll.on_scroll();
+                // Near the earliest shown: show those before.
+                if scroll.top() < 600 && untrack(|| ctx.earlier()) > 0 {
+                    ctx.show_earlier();
+                }
+            }>
                 <div node_ref=scroll.content>
                 {move || view.chat.with(std::option::Option::is_none).then(|| view! { <p class="muted center">"Loading…"</p> })}
                 {notes}
+                {move || match ctx.earlier() {
+                    0 => None,
+                    n => Some(view! {
+                        <p class="center">
+                            <button type="button" class="secondary small" on:click=move |_| ctx.show_earlier()>
+                                {format!("Show earlier messages ({} more)", format_count(n))}
+                            </button>
+                        </p>
+                    }),
+                }}
                 <For
                     each=rows
                     // Its shown swipe isn't in its rev (the text is as it was).
@@ -1139,7 +1222,7 @@ pub fn DetailsPanel() -> impl IntoView {
             </section>
             <section class="card stack">
             <h2>"Summaries"</h2>
-            <SummariesSection view=t.ctx.view prompt=t.ctx.prompt run=Callback::new(move |c| t.ctx.run(c)) />
+            <SummariesSection view=t.ctx.view prompt=t.ctx.prompt tokens=t.ctx.tokens run=Callback::new(move |c| t.ctx.run(c)) />
             </section>
             <section class="card stack">
             <h2>"Lorebooks"</h2>
@@ -1238,7 +1321,7 @@ fn StreamingMessage(view: ChatView, ctx: Ctx) -> impl IntoView {
         Some(((ctx.now.get() - crate::util::ms_to_js(started)) / 1000.0).max(0.0))
     });
     // Under the avatar, or without one under the message.
-    let stats = move || view! { <MessageStats place tokens took /> };
+    let stats = move || view! { <MessageStats place tokens took level=Signal::stored(None) /> };
     view! {
         <article class="msg char streaming">
             <div class="msg-side">
@@ -1561,7 +1644,10 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         }
     });
     // Under the avatar, or without one under the message.
-    let stats = move || view! { <MessageStats place tokens took /> };
+    let level = Signal::derive(move || {
+        if shows(Detail::SummaryLevel) { ctx.summary_levels.with(|l| l.get(&id).copied()) } else { None }
+    });
+    let stats = move || view! { <MessageStats place tokens took level /> };
     let time_title = match &swipe.gen_info {
         Some(g) => format!("{} · {} · {}", when(created), g.connection, g.model),
         None => when(created),
@@ -1740,7 +1826,10 @@ fn Editor(id: Uuid, swipe: usize, rev: u64, ctx: Ctx) -> impl IntoView {
                         d.insert(id, value);
                     });
                     if let Some(el) = area.get_untracked() {
+                        // Shorter text mustn't pull the list up under you.
+                        let top = ctx.scroll.top();
                         fit_textarea(&el);
+                        ctx.scroll.hold_at(top);
                     }
                 }
                 on:keydown=on_keydown
@@ -2065,15 +2154,23 @@ fn Composer(ctx: Ctx) -> impl IntoView {
     }
 }
 
+/// A reply being written: its id, kind and target, and whether its text
+/// has started arriving.
+type Started = (Uuid, GenerationKind, Option<Uuid>, bool);
+
 /// Scrolling for the message list:
 ///
 /// - opening a chat shows the newest message;
 /// - new messages are followed only while you're at the bottom;
-/// - a reply that starts being written is scrolled to the top of the list
-///   once, then left alone: streaming never moves the list, and you can
-///   scroll freely while it writes;
+/// - a new reply that starts being written is scrolled to the top of the
+///   list once (with the message it answers above it, if that's yours and
+///   fits), then left alone: streaming never moves the list, and you can
+///   scroll freely while it writes. A new swipe doesn't move the list;
 /// - a spacer after the last message makes that position reachable while the
-///   reply is short, and shrinks as it grows, so the list never jumps.
+///   reply is short, and shrinks as it grows, so the list never jumps;
+/// - the list getting shorter under the view (a message edited shorter, a
+///   reply a regex shortens as it streams) doesn't pull the view up: the
+///   spacer holds the room until you scroll back up.
 #[derive(Clone, Copy)]
 struct ChatScroll {
     scroller: NodeRef<html::Div>,
@@ -2086,8 +2183,12 @@ struct ChatScroll {
     /// frame later, maybe after the content grew: that one isn't the user
     /// scrolling up, so it mustn't stop the list following.
     pinned: StoredValue<Option<i32>>,
-    /// Top of the reply being written (or last written), in list coordinates.
+    /// Where the view was put for the reply being written (or last
+    /// written), in list coordinates: the spacer keeps it reachable.
     anchor: StoredValue<Option<i32>>,
+    /// Where the list was last scrolled to (by you or by this), to tell the
+    /// list getting shorter under the view from you scrolling up.
+    last_top: StoredValue<i32>,
     /// Extra spacer that keeps the view still when the list gets shorter
     /// under it (see `keep_still`). Trimmed away as you scroll back up, so
     /// it never shows as blank space.
@@ -2106,6 +2207,7 @@ impl ChatScroll {
             at_bottom: StoredValue::new(true),
             pinned: StoredValue::new(None),
             anchor: StoredValue::new(None),
+            last_top: StoredValue::new(0),
             hold: StoredValue::new(0),
             seen: StoredValue::new(None),
         };
@@ -2138,36 +2240,40 @@ impl ChatScroll {
             now
         });
 
-        // A reply starting: bring it to the top, once, when its first text
-        // arrives (until then there's nothing to read, and the provider may
-        // still fail).
+        // A new reply starting: bring it to the top, once, when its first
+        // text arrives (until then there's nothing to read, and the provider
+        // may still fail). A new swipe stays where it is; the spacer only
+        // keeps its message's top reachable as it starts again short.
         let started = Memo::new(move |_| {
             view.generation.with(|g| {
-                g.as_ref()
-                    .filter(|g| !g.text.is_empty() || !g.reasoning.is_empty())
-                    .map(|g| (g.id, g.kind, g.target))
+                g.as_ref().map(|g| (g.id, g.kind, g.target, !g.text.is_empty() || !g.reasoning.is_empty()))
             })
         });
-        Effect::new(move |prev: Option<Option<(Uuid, GenerationKind, Option<Uuid>)>>| {
+        Effect::new(move |prev: Option<Option<Started>>| {
             let now = started.get();
-            if let Some((id, kind, target)) = now
-                && prev.flatten().map(|p| p.0) != Some(id)
-            {
-                let selector = match (kind, target) {
-                    (GenerationKind::New, _) => Some(".msg.streaming".to_owned()),
-                    (GenerationKind::Swipe, Some(target)) => Some(format!("[data-msg=\"{target}\"]")),
-                    _ => None,
-                };
-                if let Some(selector) = selector {
-                    this.later(move |s| s.align(&selector));
+            let before = prev.flatten();
+            if let Some((id, kind, target, has_text)) = now {
+                let same = before.is_some_and(|p| p.0 == id);
+                match (kind, target) {
+                    (GenerationKind::New, _) if has_text && !(same && before.is_some_and(|p| p.3)) => {
+                        this.later(Self::align_reply);
+                    }
+                    (GenerationKind::Swipe, Some(target)) if !same => {
+                        this.later(move |s| s.anchor_to(&format!("[data-msg=\"{target}\"]")));
+                    }
+                    _ => {}
                 }
             }
             now
         });
-        // While it streams, only the spacer changes.
+        // While it streams, only the spacer changes, unless the reply got
+        // shorter under the view.
         Effect::new(move |_| {
             view.generation.with(|g| g.as_ref().map(|g| g.text.len() + g.reasoning.len()));
-            this.later(Self::fit);
+            this.later(|s| {
+                s.undo_shrink();
+                s.fit();
+            });
         });
 
         // The list or what's in it changing size (the keyboard opening, the
@@ -2185,6 +2291,10 @@ impl ChatScroll {
             let callback = Closure::<dyn FnMut()>::new(move || {
                 if !this.alive() {
                     return;
+                }
+                // A reply getting shorter as it streams.
+                if view.generation.with_untracked(Option::is_some) {
+                    this.undo_shrink();
                 }
                 this.fit();
                 if this.at_bottom.get_value() && this.anchor.get_value().is_none() {
@@ -2232,6 +2342,7 @@ impl ChatScroll {
             if self.pinned.get_value() == Some(el.scroll_top()) {
                 return;
             }
+            self.last_top.set_value(el.scroll_top());
             self.pinned.set_value(None);
             self.at_bottom.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
         }
@@ -2241,22 +2352,90 @@ impl ChatScroll {
         if let Some(el) = self.scroller.get_untracked() {
             el.set_scroll_top(el.scroll_height());
             self.pinned.set_value(Some(el.scroll_top()));
+            self.last_top.set_value(el.scroll_top());
             self.at_bottom.set_value(true);
         }
     }
 
-    /// Scroll the element matching `selector` to the top, and anchor the spacer to it.
-    fn align(self, selector: &str) {
+    /// The message element matching `selector`.
+    fn find(self, selector: &str) -> Option<web_sys::HtmlElement> {
+        let el = self.scroller.get_untracked()?;
+        el.query_selector(selector).ok().flatten()?.dyn_into::<web_sys::HtmlElement>().ok()
+    }
+
+    /// Scroll the reply being written to the top of the view, or, if the
+    /// message before it is yours, that one, as long as the reply still gets
+    /// `REPLY_SHARE` of the view (else only that one's end shows above it).
+    /// The spacer keeps that place reachable.
+    fn align_reply(self) {
+        /// The least of the view a new reply gets.
+        const REPLY_SHARE: f64 = 0.6;
         let Some(el) = self.scroller.get_untracked() else { return };
-        let Some(target) = el.query_selector(selector).ok().flatten() else { return };
-        let Ok(target) = target.dyn_into::<web_sys::HtmlElement>() else { return };
-        let top = target.offset_top();
+        let Some(reply) = self.find(".msg.streaming") else { return };
+        let reply_top = reply.offset_top() - 8;
+        let yours = el
+            .query_selector_all("[data-msg]")
+            .ok()
+            .and_then(|list| list.item(list.length().checked_sub(1)?))
+            .and_then(|m| m.dyn_into::<web_sys::HtmlElement>().ok())
+            .filter(|m| m.class_list().contains("user") && m.offset_top() < reply.offset_top());
+        let top = match yours {
+            Some(m) => {
+                #[allow(clippy::cast_possible_truncation)]
+                let least = (f64::from(el.client_height()) * (1.0 - REPLY_SHARE)) as i32;
+                (m.offset_top() - 8).max(reply_top - least)
+            }
+            None => reply_top,
+        }
+        .max(0);
         self.anchor.set_value(Some(top));
         self.fit();
         let options = web_sys::ScrollToOptions::new();
-        options.set_top(f64::from((top - 8).max(0)));
+        options.set_top(f64::from(top));
         options.set_behavior(web_sys::ScrollBehavior::Smooth);
         el.scroll_to_with_scroll_to_options(&options);
+    }
+
+    /// Keep the top of the element matching `selector` reachable at the top
+    /// of the view, without scrolling.
+    fn anchor_to(self, selector: &str) {
+        let Some(target) = self.find(selector) else { return };
+        self.anchor.set_value(Some((target.offset_top() - 8).max(0)));
+        self.fit();
+        // The swipe it had is gone: if the list ends above where it was
+        // scrolled to now, that's where it stays.
+        self.last_top.set_value(self.top());
+    }
+
+    /// The list's scroll position now.
+    fn top(self) -> i32 {
+        self.scroller.get_untracked().map_or(0, |el| el.scroll_top())
+    }
+
+    /// If the list got shorter under the view, so it's at its end above
+    /// where it was scrolled to (`last_top`), put it back there, the spacer
+    /// holding the room.
+    fn undo_shrink(self) {
+        self.hold_at(self.last_top.get_value());
+    }
+
+    /// Back to `top` if the list got shorter and pulled the view above it
+    /// (it's at its end now): the spacer holds the room that takes.
+    fn hold_at(self, top: i32) {
+        let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked()) else {
+            return;
+        };
+        let at_end = el.scroll_top() + el.client_height() >= el.scroll_height() - 1;
+        if el.scroll_top() >= top || !at_end {
+            return;
+        }
+        let below = top + el.client_height() - (el.scroll_height() - spacer.offset_height());
+        self.hold.set_value(below.max(0));
+        self.size_spacer();
+        el.set_scroll_top(top);
+        self.pinned.set_value(Some(el.scroll_top()));
+        self.last_top.set_value(el.scroll_top());
+        self.note_seen();
     }
 
     /// Make a change to one message's size (its editor opening or closing) without
@@ -2300,6 +2479,7 @@ impl ChatScroll {
         self.size_spacer();
         el.set_scroll_top(top);
         self.pinned.set_value(Some(el.scroll_top()));
+        self.last_top.set_value(el.scroll_top());
         self.at_bottom.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
         self.note_seen();
     }

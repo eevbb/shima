@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MessageSettings {
-    /// What messages don't show.
+    /// What messages don't show (of those they show unless told not to).
     pub hidden: BTreeSet<Detail>,
+    /// What messages show of those they don't unless told to.
+    pub shown: BTreeSet<Detail>,
     /// These actions as buttons on each message, in order…
     #[serde(deserialize_with = "known_actions")]
     pub buttons: Vec<MessageAction>,
@@ -23,6 +25,7 @@ impl Default for MessageSettings {
     fn default() -> Self {
         Self {
             hidden: BTreeSet::from([Detail::SwipeCount]),
+            shown: BTreeSet::new(),
             buttons: vec![MessageAction::Edit],
             menu: MessageAction::ALL[1..].to_vec(),
         }
@@ -32,7 +35,18 @@ impl Default for MessageSettings {
 impl MessageSettings {
     /// Whether messages show `detail`.
     pub fn shows(&self, detail: Detail) -> bool {
-        !self.hidden.contains(&detail)
+        if detail.opt_in() { self.shown.contains(&detail) } else { !self.hidden.contains(&detail) }
+    }
+
+    /// Show `detail`, or not.
+    pub fn set_shown(&mut self, detail: Detail, on: bool) {
+        let (add, remove) = if detail.opt_in() { (on, !on) } else { (!on, on) };
+        let set = if detail.opt_in() { &mut self.shown } else { &mut self.hidden };
+        if add {
+            set.insert(detail);
+        } else if remove {
+            set.remove(&detail);
+        }
     }
 
     /// It with each action once: as a button, or else in the menu.
@@ -91,10 +105,19 @@ pub enum Detail {
     Timer,
     /// Its swipe count, on messages without the swipe arrows.
     SwipeCount,
+    /// How deep in summaries it is: 1 if a summary covers it, 2 if that
+    /// summary was combined into another, and so on.
+    SummaryLevel,
 }
 
 impl Detail {
-    pub const ALL: [Detail; 7] = [
+    /// Whether messages show it only once asked to (it came after settings
+    /// were saved without it in `hidden`).
+    pub fn opt_in(self) -> bool {
+        matches!(self, Detail::SummaryLevel)
+    }
+
+    pub const ALL: [Detail; 8] = [
         Detail::Time,
         Detail::Provider,
         Detail::StopReason,
@@ -102,6 +125,7 @@ impl Detail {
         Detail::Tokens,
         Detail::Timer,
         Detail::SwipeCount,
+        Detail::SummaryLevel,
     ];
 }
 

@@ -43,12 +43,15 @@ async fn tokens(
     let chat = state.chats.snapshot(&state, id).await?;
     let settings = state.settings.get(user.id).await;
     let tokenizer = crate::chats::choice::tokenizer(&state, &settings).await;
-    let counts = tokio::task::spawn_blocking(move || {
-        chat.messages.iter().map(|m| (m.id, shima_core::tokens::count(tokenizer, m.text()))).collect()
+    let (counts, summaries) = tokio::task::spawn_blocking(move || {
+        let count = |text: &str| shima_core::tokens::count(tokenizer, text);
+        let messages = chat.messages.iter().map(|m| (m.id, count(m.text()))).collect();
+        let summaries = chat.header.summaries.iter().map(|s| (s.id, count(s.text()))).collect();
+        (messages, summaries)
     })
     .await
     .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(MessageTokens { tokenizer, counts }))
+    Ok(Json(MessageTokens { tokenizer, counts, summaries }))
 }
 
 /// The regex scripts the chat uses: shown messages go through those of

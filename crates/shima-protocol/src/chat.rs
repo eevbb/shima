@@ -1002,6 +1002,34 @@ impl Chat {
         spans
     }
 
+    /// How deep in summaries each message is, by index: 0 if no summary
+    /// covers it, 1 if one does, 2 if that one was combined into another,
+    /// and so on.
+    pub fn summary_levels(&self) -> Vec<usize> {
+        let mut levels = vec![0; self.messages.len()];
+        for span in self.summary_spans() {
+            self.mark_levels(span.summary, 1, &mut levels);
+        }
+        levels
+    }
+
+    /// The summary's messages are at least `level` deep; those of the ones
+    /// it was combined from, deeper.
+    fn mark_levels(&self, s: &Summary, level: usize, levels: &mut [usize]) {
+        // Summaries combined from each other in a loop would never end.
+        if level > 64 {
+            return;
+        }
+        if let Some(range) = self.summary_range(s) {
+            for l in &mut levels[range] {
+                *l = (*l).max(level);
+            }
+        }
+        for part in s.parts.iter().filter_map(|p| self.summary(*p)) {
+            self.mark_levels(part, level + 1, levels);
+        }
+    }
+
     /// The stretches of the first `end` messages that no summary covers.
     pub fn summary_gaps(&self, end: usize) -> Vec<Range<usize>> {
         let end = end.min(self.messages.len());
@@ -1724,9 +1752,12 @@ mod tests {
         assert_eq!(c.summary_gaps(4), vec![3..4]);
 
         // Condensed: one span in place of its parts, which stay.
+        assert_eq!(c.summary_levels()[..8], [1, 1, 1, 0, 0, 1, 1, 0]);
         let condensed = summary_of(&c, 3, 10, 16, &[1, 2]);
         add(&mut c, ChatOp::SummaryAdded { summary: condensed });
         assert_eq!(spans(&c), [(0..7, "s3".into())]);
+        // Its parts' messages are a level deeper; those between them aren't.
+        assert_eq!(c.summary_levels()[..8], [2, 2, 2, 1, 1, 2, 2, 0]);
         assert!(c.is_part(Uuid::from_u128(1)));
         assert_eq!(c.summary_state(c.summary(Uuid::from_u128(3)).unwrap()), SummaryState::Current);
         // A part going stale makes it stale.

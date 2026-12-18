@@ -25,6 +25,9 @@ pub fn MessageStats(
     /// Seconds.
     #[prop(into)]
     took: Signal<Option<f64>>,
+    /// How deep in summaries it is, if shown (and in any).
+    #[prop(into)]
+    level: Signal<Option<usize>>,
 ) -> impl IntoView {
     view! {
         <div class="msg-stats">
@@ -34,6 +37,13 @@ pub fn MessageStats(
                 view! { <span title=tokens_label(n, exact)>{short}</span> }
             })}
             {move || took.get().map(|s| view! { <span title="How long it took to write">{format!("{s:.1}s")}</span> })}
+            {move || level.get().map(|n| {
+                let title = match n {
+                    1 => "Summarized".to_owned(),
+                    n => format!("Summary level {n}: its summary was combined into others {} times", n - 1),
+                };
+                view! { <span title=title>{format!("Σ{n}")}</span> }
+            })}
         </div>
     }
 }

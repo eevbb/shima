@@ -94,30 +94,41 @@ fn Assembled(prompt: AssembledPrompt) -> impl IntoView {
     let counts = format!("{} of {} messages{examples}", prompt.history_used, prompt.history_total);
     let counted_with = format!("Counted with {}.", prompt.tokenizer.label());
 
-    // Consecutive history messages are shown as one collapsible group.
-    let mut groups: Vec<Vec<PromptPart>> = Vec::new();
+    // The messages as they're sent: system parts that follow each other go
+    // as one when the preset merges them.
+    let mut sent: Vec<Vec<PromptPart>> = Vec::new();
     for part in prompt.parts {
-        let is_history = matches!(part.source, PartSource::History { .. });
+        match sent.last_mut() {
+            Some(m) if prompt.squash_system && part.role == Role::System && m[0].role == Role::System => {
+                m.push(part);
+            }
+            _ => sent.push(vec![part]),
+        }
+    }
+    let is_history = |m: &[PromptPart]| m.iter().all(|p| matches!(p.source, PartSource::History { .. }));
+    // Consecutive history messages are shown as one collapsible group.
+    let mut groups: Vec<Vec<Vec<PromptPart>>> = Vec::new();
+    for message in sent {
         match groups.last_mut() {
-            Some(g) if is_history && matches!(g[0].source, PartSource::History { .. }) => g.push(part),
-            _ => groups.push(vec![part]),
+            Some(g) if is_history(&message) && is_history(&g[0]) => g.push(message),
+            _ => groups.push(vec![message]),
         }
     }
     let rows = groups
         .into_iter()
         .map(|group| {
-            if matches!(group[0].source, PartSource::History { .. }) {
-                let tokens: usize = group.iter().map(|p| p.tokens).sum();
+            if is_history(&group[0]) {
+                let tokens: usize = group.iter().flatten().map(|p| p.tokens).sum();
                 let title = format!("Chat history · {} messages · {approx}{tokens} tokens", group.len());
                 view! {
                     <details class="part history">
                         <summary>{title}</summary>
-                        {group.into_iter().map(|p| part_view(p, approx)).collect_view()}
+                        {group.into_iter().map(|m| message_view(m, approx)).collect_view()}
                     </details>
                 }
                 .into_any()
             } else {
-                group.into_iter().map(|p| part_view(p, approx)).collect_view().into_any()
+                group.into_iter().map(|m| message_view(m, approx)).collect_view().into_any()
             }
         })
         .collect_view();
@@ -147,20 +158,29 @@ fn Assembled(prompt: AssembledPrompt) -> impl IntoView {
     }
 }
 
-fn part_view(part: PromptPart, approx: &'static str) -> impl IntoView {
-    let source = match &part.source {
-        PartSource::Block { name, .. } => name.clone(),
-        PartSource::History { index } => format!("message {}", index + 1),
-        PartSource::Lore { book, entry } => format!("{book} › {entry}"),
-    };
+/// One message as it's sent, made of one part or of several merged ones.
+fn message_view(parts: Vec<PromptPart>, approx: &'static str) -> impl IntoView {
+    let role = parts[0].role;
+    let source = parts
+        .iter()
+        .map(|p| match &p.source {
+            PartSource::Block { name, .. } => name.clone(),
+            PartSource::History { index } => format!("message {}", index + 1),
+            PartSource::Lore { book, entry } => format!("{book} › {entry}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let tokens: usize = parts.iter().map(|p| p.tokens).sum();
+    // Joined as the server joins them.
+    let content = parts.into_iter().map(|p| p.content).collect::<Vec<_>>().join("\n");
     view! {
         <div class="part">
             <div class="row small">
-                <span class=format!("tag role-{}", role_label(part.role))>{role_label(part.role)}</span>
-                <span class="grow clamp muted">{source}</span>
-                <span class="muted nowrap">{format!("{approx}{}", part.tokens)}</span>
+                <span class=format!("tag role-{}", role_label(role))>{role_label(role)}</span>
+                <span class="grow clamp muted" title=source.clone()>{source.clone()}</span>
+                <span class="muted nowrap">{format!("{approx}{tokens}")}</span>
             </div>
-            <pre class="part-text">{part.content}</pre>
+            <pre class="part-text">{content}</pre>
         </div>
     }
 }

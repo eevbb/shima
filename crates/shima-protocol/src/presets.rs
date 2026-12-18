@@ -576,6 +576,9 @@ pub struct AssembledPrompt {
     /// chat's preview fills it in.
     #[serde(default)]
     pub summary_fix: Option<SummaryFix>,
+    /// Whether system parts that follow each other are sent as one message.
+    #[serde(default)]
+    pub squash_system: bool,
 }
 
 /// What it takes to cover what's left out of a prompt with summaries,
@@ -644,11 +647,14 @@ pub struct TokenCounts {
     pub counts: Vec<usize>,
 }
 
-/// `GET /api/chats/{id}/tokens`: each message's size, as shown.
+/// `GET /api/chats/{id}/tokens`: each message's size, as shown, and each
+/// summary's.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageTokens {
     pub tokenizer: Tokenizer,
     pub counts: std::collections::HashMap<uuid::Uuid, usize>,
+    #[serde(default)]
+    pub summaries: std::collections::HashMap<uuid::Uuid, usize>,
 }
 
 /// One activated lorebook entry, for the inspector.

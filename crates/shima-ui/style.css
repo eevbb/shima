@@ -773,7 +773,9 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
 /* A chat's summaries, in its details. */
 .summaries p { margin: 0; }
 .summary-item { border-top: 1px solid var(--border); padding-top: var(--sp-2); }
-.summary-item header .ico { color: var(--muted); }
+.summary-item > summary { color: var(--text); flex-wrap: wrap; }
+.summary-item > summary .ico { color: var(--muted); }
+.summary-body { padding-top: var(--sp-2); }
 .summary-text { white-space: pre-wrap; font-family: var(--chat-font); }
 .summary-parts ul { list-style: none; margin: var(--sp-2) 0 0; padding-left: var(--sp-3); border-left: 2px solid var(--border); }
 .msg header { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--control-sm); }

@@ -22,7 +22,7 @@ pub fn action_look(action: MessageAction) -> (&'static str, Ic) {
 }
 
 /// The details messages can show or hide.
-const DETAILS: [(Detail, &str); 7] = [
+const DETAILS: [(Detail, &str); 8] = [
     (Detail::Time, "Time"),
     (Detail::Provider, "Provider API icon"),
     (Detail::StopReason, "Stop reason"),
@@ -30,6 +30,7 @@ const DETAILS: [(Detail, &str); 7] = [
     (Detail::Tokens, "Tokens"),
     (Detail::Timer, "Writing time"),
     (Detail::SwipeCount, "Swipe number on all messages"),
+    (Detail::SummaryLevel, "Summary level"),
 ];
 
 /// A checkbox showing `detail`.
@@ -42,13 +43,7 @@ fn detail_setting(form: RwSignal<UserSettings>, detail: Detail, label: &'static 
             <input type="checkbox" prop:checked=move || form.with(|s| s.messages.shows(detail))
                 on:change=move |ev| {
                     let on = event_target_checked(&ev);
-                    form.update(|s| {
-                        if on {
-                            s.messages.hidden.remove(&detail);
-                        } else {
-                            s.messages.hidden.insert(detail);
-                        }
-                    });
+                    form.update(|s| s.messages.set_shown(detail, on));
                 } />
         </label>
     }
