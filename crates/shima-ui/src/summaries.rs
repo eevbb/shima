@@ -16,7 +16,8 @@ use crate::ui::{Ic, Icon, Menu, MenuItem};
 
 /// What's wrong with the next prompt's summaries: messages left out that
 /// no summary covers, and summaries it sends that are out of date or were
-/// cut short.
+/// cut short. Nothing, when the preset doesn't summarize automatically:
+/// then leaving messages out is what it's set to do.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Problems {
     left_out: usize,
@@ -26,6 +27,9 @@ struct Problems {
 
 impl Problems {
     fn of(p: &AssembledPrompt, chat: Option<&Chat>) -> Self {
+        if !(p.summary_block && p.auto_summaries) {
+            return Self::default();
+        }
         let sent = || p.summaries_sent.iter().filter_map(|id| chat?.summary(*id));
         Self {
             left_out: p.uncovered_dropped,
@@ -50,6 +54,8 @@ fn notes(p: &AssembledPrompt, chat: Option<&Chat>) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     if !p.summary_block {
         out.push(("The preset has no Summaries block, so summaries aren't sent.".into(), false));
+    } else if !p.auto_summaries {
+        out.push(("The preset doesn't summarize automatically.".into(), false));
     }
     let problems = Problems::of(p, chat);
     if problems.left_out > 0 {
@@ -69,7 +75,9 @@ fn notes(p: &AssembledPrompt, chat: Option<&Chat>) -> Vec<(String, bool)> {
         let what = count(problems.cut_short, "summary", "summaries");
         let were = if problems.cut_short == 1 { "was" } else { "were" };
         out.push((
-            format!("{what} in the prompt {were} cut short: the preset's Longest summary may be too small."),
+            format!(
+                "{what} in the prompt {were} cut short: the preset's Summary max length may be too small."
+            ),
             true,
         ));
     }

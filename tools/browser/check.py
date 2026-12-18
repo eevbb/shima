@@ -1831,7 +1831,8 @@ def check_character_browsing(s, ids):
 
     # Open its latest chat, come back: the search and the character are kept.
     latest = max((c for c in api.get("/api/chats").json() if ids["aki"] in [m["character_id"] for m in c["cast"]]), key=lambda c: c["updated_at"])
-    f.check(w, hub.locator(".list-item").first.inner_text().startswith(latest["title"]), "its chats come first, the latest at the top")
+    first = hub.locator(".list-item").first.get_attribute("href")
+    f.check(w, latest["id"] in first, f"its chats come first, the latest at the top ({first!r}, {latest['id']!r})")
     f.check(w, hub.locator(".character-head a", has_text="Resume").count() == 0, "no Resume button")
     hub.locator(".list-item").first.click()
     page.wait_for_url(f"**/chat/{latest['id']}**", timeout=5000)
@@ -4053,6 +4054,15 @@ def check_summaries(s, ids):
     stale.wait_for(timeout=5000)
     f.check(w, stale.count() == 1, "editing a summarized message puts its summary out of date")
     f.check(w, page.locator(".summaries .warn-text", has_text="out of date").count() == 1, "Details says so too")
+    # A preset that doesn't summarize automatically leaves messages out on
+    # purpose: no warnings then.
+    p = api.get(f"/api/presets/{preset['id']}").json()
+    api.put(f"/api/presets/{preset['id']}", data={**p, "summaries": {**p["summaries"], "auto": False}})
+    page.locator(".summaries", has_text="doesn't summarize automatically").wait_for(timeout=5000)
+    f.check(w, warn.count() == 0 and page.locator(".summaries .warn-text").count() == 0,
+            "no warnings when the preset doesn't summarize automatically")
+    api.put(f"/api/presets/{preset['id']}", data=p)
+    f.check(w, appears(warn), "they're back with automatic summaries")
     count = items.count()
     fix = page.locator(".summaries button", has_text="Fix summaries")
     fix.click()
@@ -4090,12 +4100,14 @@ def check_summaries(s, ids):
     page.wait_for_selector("text=Add the block", state="detached", timeout=5000)
     f.check(w, page.locator(".block", has_text="Summaries").count() >= 1, "“Add the block” adds the Summaries block")
     # Sizes that don't fit say what's wrong as they're typed.
-    longest = page.locator(".field", has_text="Longest summary").locator("input")
-    f.check(w, "% of the context" in page.locator(".field", has_text="Longest summary").inner_text(), "sizes say what share of the context they are")
+    longest = page.locator(".field", has_text="Summary max length").locator("input")
+    f.check(w, "% of the context" in page.locator(".field", has_text="Summary max length").inner_text(), "sizes say what share of the context they are")
     longest.fill("400")
     longest.press("Tab")
     problem = page.locator(".summary-problem")
-    f.check(w, appears(problem) and "at most half of Messages per summary" in problem.inner_text(), "a summary longer than what it covers is refused")
+    f.check(w, appears(problem) and "at most half of Tokens summarized at once" in problem.inner_text(), "a summary longer than what it covers is refused")
+    problem.scroll_into_view_if_needed()
+    s.shot("summaries-preset", whole=False)
     longest.fill("60")
     longest.press("Tab")
     problem.wait_for(state="detached", timeout=5000)

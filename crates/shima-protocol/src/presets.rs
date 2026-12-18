@@ -359,21 +359,21 @@ impl SummarySettings {
     pub fn problem(&self, context: u32, reply: u32) -> Option<String> {
         let (covers, length, total) = (self.max_content, self.max_length, self.max_total);
         if length == 0 || covers == 0 {
-            return Some("Messages per summary and Longest summary can't be 0.".into());
+            return Some("Tokens summarized at once and Summary max length can't be 0.".into());
         }
         if length.saturating_mul(2) > covers {
             return Some(format!(
-                "Longest summary can be at most half of Messages per summary ({}).",
+                "Summary max length can be at most half of Tokens summarized at once ({}).",
                 covers / 2
             ));
         }
         if length >= total {
-            return Some(format!("Room for summaries must be more than Longest summary ({length})."));
+            return Some(format!("Room for summaries must be more than Summary max length ({length})."));
         }
         let left = context.saturating_sub(reply).saturating_sub(total);
         if covers > left / 2 {
             return Some(format!(
-                "Messages per summary can be at most half of what the context has left after the reply \
+                "Tokens summarized at once can be at most half of what the context has left after the reply \
                  length and Room for summaries: {}.",
                 left / 2
             ));
@@ -685,7 +685,7 @@ mod tests {
             max_total: total,
             ..SummarySettings::default()
         };
-        assert!(with(1000, 501, 4096).problem(32_768, 1024).unwrap().starts_with("Longest summary"));
+        assert!(with(1000, 501, 4096).problem(32_768, 1024).unwrap().starts_with("Summary max length"));
         assert!(with(4096, 512, 512).problem(32_768, 1024).unwrap().starts_with("Room for summaries"));
         assert!(with(4096, 512, 4096).problem(8192, 1024).unwrap().ends_with("1536."));
         // Made to fit a small context, keeping the rest.

@@ -551,13 +551,14 @@ const INFO_SHOW_REASONING: &str = "Ask for the model's thoughts and keep them wi
 Some models only give a summary, and some none at all.";
 const INFO_SUMMARY_PROMPT: &str = "What the model that writes summaries is asked. It gets only the messages \
 to summarize, as “Name: text”, or the summaries to combine.\n\n`{{char}}`, `{{user}}` and `{{group}}` work here.";
-const INFO_SUMMARY_AUTO: &str = "After a reply, if the next prompt would leave out messages no summary covers, \
-the oldest of them are summarized while you read. Messages are sent as they are for as long as they fit.";
-const INFO_MAX_CONTENT: &str = "How much one summary covers. Its summary then takes the place of all of it at \
-once, which leaves room for the next messages.\n\nBigger means fewer summaries, but more taken out of the \
-prompt each time.";
-const INFO_MAX_LENGTH: &str = "The most a summary may run to: the model is stopped there, and the summary is \
-marked as cut short. Say how long you want them in the instructions; this is the limit.";
+const INFO_SUMMARY_AUTO: &str = "Summarize older messages just before the prompt runs out of room for them, \
+and send the summary in their place. Until then, messages are sent in full.\n\nSummaries are written after a \
+reply, while you read.";
+const INFO_MAX_CONTENT: &str = "How many tokens of messages each summary is written from. The summary is then \
+sent in place of all those messages.\n\nBigger means fewer summaries, but more of the chat in short form at a \
+time.";
+const INFO_MAX_LENGTH: &str = "The reply length limit for writing a summary. A summary that doesn't fit is cut \
+short and marked as such. To get shorter summaries, ask for them in the instructions.";
 const INFO_MAX_TOTAL: &str = "Once all the summaries take more than this, the oldest summaries are themselves \
 summarized into one.";
 const INFO_STREAM: &str = "Show the reply as it's written. Off, it appears all at once when it's done.";
@@ -1384,12 +1385,12 @@ fn SummarySection() -> impl IntoView {
                         ed.edit(|p| p.summaries.auto = on);
                     }
                 />
-                "Summarize old messages automatically"
-                <Info title="Summarize old messages automatically" text=INFO_SUMMARY_AUTO />
+                "Summarize automatically"
+                <Info title="Summarize automatically" text=INFO_SUMMARY_AUTO />
             </label>
             <div class="fields">
-                <Field label="Messages per summary" hint=content_hint info=INFO_MAX_CONTENT>{content}</Field>
-                <Field label="Longest summary" hint=length_hint info=INFO_MAX_LENGTH>{length}</Field>
+                <Field label="Tokens summarized at once" hint=content_hint info=INFO_MAX_CONTENT>{content}</Field>
+                <Field label="Summary max length" hint=length_hint info=INFO_MAX_LENGTH>{length}</Field>
                 <Field label="Room for summaries" hint=total_hint info=INFO_MAX_TOTAL>{total}</Field>
             </div>
             {move || problem().map(|p| view! { <p class="error small summary-problem">{p}</p> })}
