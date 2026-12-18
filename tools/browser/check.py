@@ -1547,6 +1547,9 @@ def check_lore_panel(s, ids):
     f.check(w, 0 <= at("Willowmere") < at("card lorebook") < at("World"), f"global first, then the character's ({texts})")
     f.check(w, books.locator(".lore-pick button[title=Remove]").count() == 0, "books from elsewhere can't be removed here")
     f.check(w, panel.locator("p.hint").count() == 0, "no explanation paragraph")
+    # What overflows, and by how much; the Details page may already scroll.
+    overflow = "p => Object.fromEntries([p, ...p.querySelectorAll('*')].filter(e => !e.closest('.search-pop') && e.scrollHeight > e.clientHeight + 1 && getComputedStyle(e).overflowY !== 'visible').map(e => [e.className, e.scrollHeight]))"
+    before = panel.evaluate(overflow)
     books.locator("button", has_text="Add lorebook").click()
     found = panel.locator(".search-pop li[role=option]").all_inner_texts()
     f.check(w, len(found) == 1 and "Old magic" in found[0], f"the search offers only books not in use ({found})")
@@ -1554,8 +1557,8 @@ def check_lore_panel(s, ids):
     vw, vh = page.viewport_size["width"], page.viewport_size["height"]
     f.check(w, pop and pop["x"] >= 0 and pop["x"] + pop["width"] <= vw and pop["y"] >= 0 and pop["y"] + pop["height"] <= vh,
             f"the search list fits on screen ({pop})")
-    scrollbars = panel.evaluate("p => [p, ...p.querySelectorAll('*')].filter(e => !e.closest('.search-pop') && e.scrollHeight > e.clientHeight + 1 && getComputedStyle(e).overflowY !== 'visible').length")
-    f.check(w, scrollbars == 0, f"opening it doesn't make the panel scroll ({scrollbars})")
+    after = panel.evaluate(overflow)
+    f.check(w, after == before, f"opening it doesn't make the panel scroll ({before} then {after})")
     panel.locator(".search-pop input").fill("magic")
     panel.locator(".search-pop input").press("Enter")
     page.wait_for_timeout(300)
@@ -3930,6 +3933,114 @@ def check_touch_swipe(s, ids):
     s.no_errors("touch swipe")
 
 
+
+def check_summaries(s, ids):
+    print(f"- {s.name} summaries")
+    page, f, w = s.page, s.failures, s.where("summaries")
+    api = s.context.request
+    # Its own character, with a preset that has room for a few messages,
+    # and a long chat imported for it: nothing in it is summarized.
+    base = api.get(f"/api/presets/{ids['preset']}").json()
+    nil = "00000000-0000-0000-0000-000000000000"
+    blocks = [{**b, "id": nil} for b in base["blocks"]]
+    preset = api.post("/api/presets", data={
+        **base, "id": nil, "name": f"Short ({s.name})", "blocks": blocks,
+        "sampling": {**base["sampling"], "context_tokens": 1200, "max_tokens": 100},
+        "summaries": {**base.get("summaries", {}), "words": 40},
+    }).json()
+    sumi = api.post("/api/characters", data={"name": f"Sumi {s.name}"}).json()["summary"]["id"]
+    api.put(f"/api/characters/{sumi}/defaults", data={"preset_id": preset["id"]})
+    lines = [{"user_name": "Mo", "character_name": "Sumi", "create_date": "2024-03-01@10h00m00s", "chat_metadata": {}}]
+    for i in range(16):
+        mine = i % 2 == 1
+        lines.append({"name": "Mo" if mine else "Sumi", "is_user": mine, "send_date": "March 1, 2024 10:00am",
+                      "mes": f"Line {i}. " + "We walked on along the road and talked about the weather. " * 5})
+    chat = api.post(f"/api/chats/import?character_id={sumi}&filename=Long.jsonl",
+                    data="\n".join(json.dumps(x) for x in lines), headers={"content-type": "text/plain"}).json()
+    s.goto(f"/chat/{chat['id']}")
+    page.wait_for_selector("article.msg")
+
+    # The ring: in parts, marked while messages are left out with no summary.
+    page.wait_for_selector(".context-ring.full circle.seg-messages", timeout=10000)
+    f.check(w, page.locator(".context-ring circle.seg-prompt").count() == 1, "the ring shows the prompt's own part")
+    page.locator("button.ring-button").click()
+    head = page.locator(".action-menu .prompt-breakdown")
+    head.wait_for()
+    text = head.inner_text()
+    f.check(w, "Messages" in text and "left out with no summary" in text, f"it opens what's in the prompt ({text!r})")
+    s.shot("summaries-ring", whole=False)
+    page.locator(".action-menu button[role=menuitem]", has_text="Summarize now").click()
+
+    def details(open):
+        # On a phone it covers the chat, closed with its own button.
+        shown = page.locator(".side-panel.open .summaries").count() > 0
+        if shown and not open:
+            page.locator(".side-panel a.panel-close").click()
+        elif open and not shown:
+            page.locator(".chat-tools a", has_text="Details").click()
+        page.locator(".summaries").wait_for(state="visible" if open else "detached")
+
+    items = page.locator(".summary-item")
+    details(True)
+    page.wait_for_function("document.querySelectorAll('.summary-item').length === 1", timeout=10000)
+    f.check(w, "chose the mountain pass" in items.first.inner_text(), "Summarize now writes one, shown in Details")
+    covered = page.locator(".summaries p", has_text="messages summarized").inner_text()
+    f.check(w, re.match(r"\d+ of 16 messages summarized", covered) is not None, f"it says how much is summarized ({covered!r})")
+    s.shot("summaries-details", whole=False)
+
+    # Editing makes a version; the one before can be shown again.
+    items.first.locator("button[title=Edit]").click()
+    page.locator("textarea[aria-label=Summary]").fill("They took the pass.")
+    page.locator(".summary-item button", has_text="Save").click()
+    page.wait_for_function("document.querySelector('.summary-item .versions')?.textContent.includes('2/2')", timeout=5000)
+    f.check(w, "They took the pass." in items.first.inner_text(), "an edit is the summary now, as a new version")
+    items.first.locator("button[title='Version before']").click()
+    page.wait_for_function("document.querySelector('.summary-item .versions')?.textContent.includes('1/2')", timeout=5000)
+    f.check(w, "mountain pass" in items.first.inner_text(), "the version before can be chosen")
+
+    # From a message: the messages up to it.
+    details(False)
+    second = page.locator("article.msg").nth(1)
+    second.hover()
+    second.locator("button[title='More for this message']").click()
+    page.locator(".action-menu button[role=menuitem]", has_text="Summarize up to here").click()
+    details(True)
+    page.wait_for_function("document.querySelectorAll('.summary-item').length === 2", timeout=10000)
+    f.check(w, items.first.locator("strong").inner_text() == "#0–#1", f"“Summarize up to here” covers them ({items.first.locator('strong').inner_text()})")
+
+    # Editing a summarized message puts its summary out of date; rewriting fixes it.
+    details(False)
+    first = page.locator("article.msg").first
+    first.hover()
+    first.locator("button[title=Edit]").click()
+    page.locator("textarea.edit").fill("Line 0, said again.")
+    page.locator("article.msg button", has_text="Save").click()
+    details(True)
+    stale = page.locator(".summary-item .tag", has_text="out of date")
+    stale.wait_for(timeout=5000)
+    f.check(w, stale.count() == 1, "editing a summarized message puts its summary out of date")
+    page.locator(".summaries button", has_text="Rewrite those out of date").click()
+    page.wait_for_function("!document.querySelector('.summary-item .tag')", timeout=10000)
+    f.check(w, page.locator(".summary-item").count() == 2, "rewriting brings it up to date")
+    details(False)
+
+    # A preset without the block says so, and adds it.
+    api.put(f"/api/presets/{preset['id']}", data={**api.get(f"/api/presets/{preset['id']}").json(),
+            "blocks": [b for b in api.get(f"/api/presets/{preset['id']}").json()["blocks"] if b["kind"] != "summary"]})
+    s.goto(f"/presets/{preset['id']}")
+    add = page.locator("button", has_text="Add the block")
+    add.wait_for(timeout=10000)
+    add.click()
+    page.wait_for_selector("text=Add the block", state="detached", timeout=5000)
+    f.check(w, page.locator(".block", has_text="Summaries").count() >= 1, "“Add the block” adds the Summaries block")
+
+    # Settings: which connection writes them.
+    s.goto("/settings")
+    pick = page.locator("button[aria-label='Summaries with']")
+    pick.wait_for()
+    f.check(w, "Same as replies" in pick.inner_text(), "summaries are written with the replies' connection by default")
+    s.no_errors("summaries")
+
 CHECKS = [
     check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
@@ -3937,6 +4048,7 @@ CHECKS = [
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info, check_group_chat,
     check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_logs, check_theme_gallery, check_layout_gallery, check_layouts, check_message_settings, check_reasoning,
+    check_summaries,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

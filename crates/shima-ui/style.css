@@ -737,8 +737,27 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
 .context-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
 .context-ring circle { fill: none; stroke-width: 2.5; }
 .context-ring .track { stroke: var(--border); }
-.context-ring .used { stroke: var(--accent); stroke-linecap: round; transition: stroke-dasharray 0.3s; }
-.context-ring.full .used { stroke: var(--warn); }
+/* The ring's parts, and the swatches naming them. */
+.seg-prompt { --seg: var(--muted); }
+.seg-lore { --seg: var(--quote); }
+.seg-summaries { --seg: var(--ok); }
+.seg-messages { --seg: var(--accent); }
+.context-ring.full .seg-messages { --seg: var(--warn); }
+.context-ring circle[class^="seg-"] { stroke: var(--seg); transition: stroke-dasharray 0.3s, stroke-dashoffset 0.3s; }
+.ring-button { width: auto; height: auto; padding: 4px; }
+.action-menu .menu-head { padding: 8px 10px; border-bottom: 1px solid var(--border); margin-bottom: 4px; max-width: 300px; }
+.prompt-breakdown ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.prompt-breakdown li { display: flex; align-items: center; gap: var(--sp-2); font-size: 0.9rem; }
+.prompt-breakdown p { margin: 0; }
+.swatch { width: 10px; height: 10px; border-radius: 50%; background: var(--seg); flex-shrink: 0; }
+/* While a summary is written, over the message box. */
+.summary-status { display: flex; align-items: center; gap: var(--sp-2); margin: 0; }
+/* A chat's summaries, in its details. */
+.summaries p { margin: 0; }
+.summary-item { border-top: 1px solid var(--border); padding-top: var(--sp-2); }
+.summary-item header .ico { color: var(--muted); }
+.summary-text { white-space: pre-wrap; font-family: var(--chat-font); }
+.summary-parts ul { list-style: none; margin: var(--sp-2) 0 0; padding-left: var(--sp-3); border-left: 2px solid var(--border); }
 .msg header { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--control-sm); }
 .msg .name { font-weight: 600; }
 .msg.user .name { color: var(--accent); }

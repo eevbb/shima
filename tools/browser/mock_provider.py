@@ -1,7 +1,8 @@
 """A fake OpenAI-compatible provider for tests.
 
 Streams a fixed markdown reply word by word; asked to "think it over", it
-reasons first. A connection test it answers in one piece. Usage:
+reasons first. A connection test it answers in one piece, and a request
+for a summary with SUMMARY. Usage:
     python mock_provider.py PORT [DELAY_SECONDS]
 """
 import json
@@ -16,6 +17,7 @@ REPLY = (
     "2. The ~~old~~ river road, long and <mark>safe</mark>.\n\n"
     '"Which one?" she asks, tapping the map. ' + "She waits. " * 40
 )
+SUMMARY = "They met on the road, argued about the way, and chose the mountain pass."
 THOUGHTS = "Two roads. The pass is quicker, but it's cold up there and night is coming. " * 3
 
 
@@ -53,7 +55,16 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        LAST[0] = self.rfile.read(int(self.headers.get("content-length", 0)))
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        if b"Summarize this part of a story" in body:
+            # Not kept as the last request: that's a reply's, for the checks.
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            chunk = {"choices": [{"delta": {"content": SUMMARY}, "finish_reason": "stop"}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
+            return
+        LAST[0] = body
         if b"connection test" in LAST[0]:
             body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "Hello there!"},
                                             "finish_reason": "stop"}],

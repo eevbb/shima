@@ -77,6 +77,8 @@ pub enum Ic {
     Scissors,
     /// Cut off at the reply length.
     Ruler,
+    /// Summaries: lines that get shorter.
+    Summary,
 }
 
 impl Ic {
@@ -132,6 +134,7 @@ impl Ic {
             Ic::Scissors => {
                 "M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM20 4L8.12 15.88M14.47 14.48L20 20M8.12 8.12L12 12"
             }
+            Ic::Summary => "M4 6h16M4 12h11M4 18h6",
             Ic::Ruler => {
                 "M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0zM14.5 12.5l2-2M11.5 9.5l2-2M8.5 6.5l2-2M17.5 15.5l2-2"
             }
@@ -1043,9 +1046,18 @@ pub fn Menu(
     /// Text after the button's icon (for a button that isn't just one).
     #[prop(optional)]
     label: Option<&'static str>,
+    /// What the button shows instead of the icon and label.
+    #[prop(optional, into)]
+    face: Option<ViewFn>,
+    /// Shown above the actions, worked out when the menu opens.
+    #[prop(optional, into)]
+    head: Option<ViewFn>,
     #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
-    let open = RwSignal::new(None::<(f64, f64, bool)>);
+    let head = StoredValue::new(head);
+    // Where the list is: its side (left or right) and how far in from that
+    // edge of the window, and its top or bottom, with which.
+    let open = RwSignal::new(None::<(&'static str, f64, f64, bool)>);
     let button = NodeRef::<html::Button>::new();
     let list = NodeRef::<html::Ul>::new();
     let items = StoredValue::new(items);
@@ -1070,10 +1082,13 @@ pub fn Menu(
         if !seen {
             return None;
         }
-        // Under the button, its right edge on the button's; above if there's no room.
+        // Under the button, above if there's no room; lined up with the
+        // button's right edge, or its left one on the left of the window
+        // (so it doesn't run off it).
         let below = vh - r.bottom() >= 220.0 || vh - r.bottom() >= r.top();
         let y = if below { r.bottom() + 4.0 } else { vh - r.top() + 4.0 };
-        Some(((vw - r.right()).max(4.0), y, below))
+        let (side, x) = if cx < vw / 2.0 { ("left", r.left()) } else { ("right", vw - r.right()) };
+        Some((side, x.max(4.0), y, below))
     };
     let toggle = move |_| {
         if open.get_untracked().is_some() {
@@ -1145,14 +1160,17 @@ pub fn Menu(
             node_ref=button
             on:click=toggle
         >
-            <Icon icon />
-            {label}
+            {match face {
+                Some(face) => face.run(),
+                None => view! { <Icon icon />{label} }.into_any(),
+            }}
         </button>
-        {move || open.get().map(|(right, y, below)| {
-            let style = if below { format!("right: {right}px; top: {y}px") } else { format!("right: {right}px; bottom: {y}px") };
+        {move || open.get().map(|(side, x, y, below)| {
+            let style = format!("{side}: {x}px; {}: {y}px", if below { "top" } else { "bottom" });
             view! {
                 <leptos::portal::Portal>
                     <ul class="action-menu" role="menu" node_ref=list style=style.clone()>
+                        {head.with_value(|h| h.as_ref().map(|h| view! { <li role="none" class="menu-head">{h.run()}</li> }))}
                         {items.with_value(|f| f()).into_iter().map(|item| {
                             let action = item.action;
                             view! {

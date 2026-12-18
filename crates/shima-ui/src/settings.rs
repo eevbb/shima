@@ -26,6 +26,9 @@ use crate::socket::{ConnState, Socket};
 use crate::ui::{Actions, Choose, Field, Ic, Icon, Info, Lead, PageHeader, Pick};
 use crate::util::{chosen_file, new_id};
 
+/// The key of "Same as replies" among the connections summaries can use.
+const SAME: &str = "same";
+
 /// The settings, loaded once: the page keeps its own copy, saved as it
 /// changes.
 #[component]
@@ -157,6 +160,14 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
             })
             .collect::<Vec<_>>()
     });
+    // Summaries: the replies' connection unless another is chosen.
+    let summary_items = Signal::derive(move || {
+        let same =
+            Pick { key: SAME.to_owned(), title: "Same as replies".to_owned(), detail: None, lead: None };
+        let mut items = vec![same];
+        items.extend(connection_items.get());
+        items
+    });
     let preset_list = Memo::new(move |_| presets.get().and_then(Result::ok).unwrap_or_default());
     // With none chosen (or it was deleted), replies use the first by name:
     // show that one.
@@ -221,6 +232,29 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                         class="grow"
                     />
                     <a class="button secondary" href=links.to("/connections")>"Edit connections"</a>
+                </div>
+            </Field>
+            <Field label="Summaries with" group=true>
+                <div class="row tight">
+                    <Choose
+                        label="Summaries with"
+                        search="Search connections"
+                        items=summary_items
+                        current=Signal::derive(move || Some(form.with(|s| s.summary_connection_id)
+                            .map_or_else(|| SAME.to_owned(), |id| id.to_string())))
+                        on_pick=move |key| choose(&key, |s, id| s.summary_connection_id = id)
+                        class="grow"
+                    />
+                    <input
+                        class="grow"
+                        aria-label="Summary model"
+                        placeholder="The connection's model"
+                        prop:value=move || form.with(|s| s.summary_model.clone().unwrap_or_default())
+                        on:change=move |ev| {
+                            let model = event_target_value(&ev).trim().to_owned();
+                            f.edit(&|s| s.summary_model = Some(model.clone()).filter(|m| !m.is_empty()));
+                        }
+                    />
                 </div>
             </Field>
             <Field label="Preset" hint="Prompt building and sampling settings." group=true>

@@ -516,6 +516,13 @@ pub struct AssembledPrompt {
     /// context after the reply and everything else (bar example dialogues).
     #[serde(default)]
     pub history_room: usize,
+    /// About how many tokens of new messages still fit before messages no
+    /// summary covers are left out (and the next is summarized).
+    #[serde(default)]
+    pub headroom: usize,
+    /// Whether the preset summarizes on its own after replies.
+    #[serde(default)]
+    pub auto_summaries: bool,
 }
 
 /// A prompt's tokens by what they are.

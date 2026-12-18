@@ -220,6 +220,7 @@ impl Socket {
             ServerMsg::GenerationStarted { chat_id, generation } => {
                 if let Some(view) = self.view_of(chat_id) {
                     view.failure.set(None);
+                    view.summary_failure.set(None);
                     view.generation.set(Some(generation));
                 }
             }

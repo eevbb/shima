@@ -12,7 +12,7 @@ use leptos_router::hooks::use_params_map;
 use shima_protocol::Role;
 use shima_protocol::connections::{ProviderKind, SamplingParam};
 use shima_protocol::presets::{
-    BlockKind, NamesInPrompt, Preset, PromptBlock, Reasoning, ReplySettings, TokensRequest,
+    BlockKind, Covered, NamesInPrompt, Preset, PromptBlock, Reasoning, ReplySettings, TokensRequest,
 };
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
@@ -549,6 +549,14 @@ Off gives the lowest level for models where reasoning can't be turned off. Model
 this setting.";
 const INFO_SHOW_REASONING: &str = "Ask for the model's thoughts and keep them with each reply, folded above it. \
 Some models only give a summary, and some none at all.";
+const INFO_SUMMARY_PROMPT: &str = "What the model that writes summaries is asked. It gets only the messages \
+to summarize, as “Name: text”.\n\n`{{words}}` is the length below; `{{char}}`, `{{user}}` and `{{group}}` work too.";
+const INFO_KEEP_RECENT: &str = "The newest messages that fill this share of the room for messages are never \
+summarized. More keeps more word for word; less leaves more room before the next summary.";
+const INFO_SUMMARY_SHARE: &str = "Once summaries take more than this share of the context, the oldest are \
+condensed into one.";
+const INFO_COVERED: &str = "Messages that have a summary can be sent word for word while they fit, or always as \
+their summary: a smaller prompt, which changes less from one reply to the next.";
 const INFO_STREAM: &str = "Show the reply as it's written. Off, it appears all at once when it's done.";
 const INFO_NAMES: &str = "Each chat message is sent as \"Name: message\". This helps some models tell who said what, \
 but makes others write names too. \"With several characters\" sends names only in chats with more than one.";
@@ -778,6 +786,8 @@ fn PresetEditor(mut initial: Preset, version: Option<String>) -> impl IntoView {
                 </section>
 
                 <SamplingSection />
+
+                <SummarySection />
 
                 <section class="card stack">
                     <h2>"Regexes"</h2>
@@ -1310,6 +1320,91 @@ fn RepliesSection(provider: Memo<ProviderKind>) -> impl IntoView {
             {check(|r| r.stream, |r, on| r.stream = on, "Stream replies as they're written", INFO_STREAM)}
             {check(|r| r.strip_char_name, |r, on| r.strip_char_name = on, "Remove the character's name from the start of replies", INFO_STRIP_NAME)}
             {check(|r| r.squash_system, |r, on| r.squash_system = on, "Merge system messages that follow each other", INFO_SQUASH)}
+        </section>
+    }
+}
+
+/// How the chat's earlier messages are summarized, and sent.
+#[component]
+fn SummarySection() -> impl IntoView {
+    let ed = expect_context::<Editor>();
+    let preset = ed.preset;
+    let block =
+        move || preset.with(|p| p.blocks.iter().find(|b| b.kind == BlockKind::Summary).map(|b| b.enabled));
+    // Right before the history, where the default preset has it.
+    let add_block = move |_| {
+        ed.edit(|p| {
+            let at = p.blocks.iter().position(|b| b.kind == BlockKind::ChatHistory).unwrap_or(p.blocks.len());
+            p.blocks.insert(at, PromptBlock { id: new_id(), ..PromptBlock::new(BlockKind::Summary) });
+        });
+    };
+    let number = move |get: fn(&Preset) -> u32, set: fn(&mut Preset, u32)| {
+        view! {
+            <NumberField
+                value=Signal::derive(move || preset.with(get))
+                format=num::show
+                parse=num::req
+                on_change=move |v| ed.edit(|p| set(p, v))
+            />
+        }
+    };
+    let covered = move || preset.with(|p| p.summaries.covered);
+    view! {
+        <section class="card stack">
+            <h2>"Summaries"</h2>
+            {move || match block() {
+                None => view! {
+                    <p class="hint warn-text row tight wrap">
+                        <span class="grow">"This preset has no Summaries block, so summaries aren't sent."</span>
+                        <button type="button" class="secondary small" on:click=add_block>"Add the block"</button>
+                    </p>
+                }.into_any(),
+                Some(false) => view! {
+                    <p class="hint warn-text">"The Summaries block is off, so summaries aren't sent."</p>
+                }.into_any(),
+                Some(true) => ().into_any(),
+            }}
+            <label class="inline">
+                <input
+                    type="checkbox"
+                    prop:checked=move || preset.with(|p| p.summaries.auto)
+                    on:change=move |ev| {
+                        let on = event_target_checked(&ev);
+                        ed.edit(|p| p.summaries.auto = on);
+                    }
+                />
+                "Summarize after replies, once messages no summary covers are left out"
+            </label>
+            <div class="fields">
+                <Field label="Length" hint="Words">
+                    {number(|p| p.summaries.words, |p, v| p.summaries.words = v)}
+                </Field>
+                <Field label="Keep recent" hint="% of the room for messages" info=INFO_KEEP_RECENT>
+                    {number(|p| u32::from(p.summaries.keep_recent), |p, v| p.summaries.keep_recent = u8::try_from(v.min(100)).unwrap_or(100))}
+                </Field>
+                <Field label="Most for summaries" hint="% of the context" info=INFO_SUMMARY_SHARE>
+                    {number(|p| u32::from(p.summaries.budget), |p, v| p.summaries.budget = u8::try_from(v.clamp(1, 100)).unwrap_or(100))}
+                </Field>
+                <Field label="Summarized messages" info=INFO_COVERED>
+                    <select on:change=move |ev| {
+                        let c = if event_target_value(&ev) == "summary" { Covered::Summary } else { Covered::Verbatim };
+                        ed.edit(|p| p.summaries.covered = c);
+                    }>
+                        <option value="verbatim" selected=move || covered() == Covered::Verbatim>"Word for word while they fit"</option>
+                        <option value="summary" selected=move || covered() == Covered::Summary>"Always as their summary"</option>
+                    </select>
+                </Field>
+            </div>
+            <Field label="Instructions" info=INFO_SUMMARY_PROMPT>
+                <textarea
+                    rows=5
+                    prop:value=move || preset.with(|p| p.summaries.prompt.clone())
+                    on:input=move |ev| {
+                        let text = event_target_value(&ev);
+                        ed.edit(|p| p.summaries.prompt = text);
+                    }
+                ></textarea>
+            </Field>
         </section>
     }
 }

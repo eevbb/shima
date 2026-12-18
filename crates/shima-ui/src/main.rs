@@ -33,6 +33,7 @@ mod regexes;
 mod reply_with;
 mod settings;
 mod socket;
+mod summaries;
 mod theme;
 mod tokens;
 mod ui;

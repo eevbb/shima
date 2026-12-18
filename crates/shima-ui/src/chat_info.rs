@@ -6,7 +6,7 @@ use gloo_timers::callback::Interval;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shima_protocol::chat::{GenInfo, StopReason};
-use shima_protocol::presets::{AssembledPrompt, TokensRequest};
+use shima_protocol::presets::{AssembledPrompt, TokenBreakdown, TokensRequest};
 
 use crate::api;
 
@@ -103,31 +103,59 @@ pub fn reply_icons(info: &GenInfo, provider: bool, stop: bool) -> impl IntoView 
     }
 }
 
-/// How full the next prompt is: a ring that fills up.
+/// What a prompt's tokens are, in the order the ring shows them: its
+/// class, name and tokens.
+pub fn prompt_parts(p: &AssembledPrompt) -> [(&'static str, &'static str, usize); 4] {
+    let b = p.breakdown;
+    // From before prompts were counted by kind: all one.
+    let messages = if b == TokenBreakdown::default() { p.tokens } else { b.messages };
+    [
+        ("seg-prompt", "Prompt", b.prompt),
+        ("seg-lore", "Lorebooks", b.lore),
+        ("seg-summaries", "Summaries", b.summaries),
+        ("seg-messages", "Messages", messages),
+    ]
+}
+
+/// The tokens a prompt may take: the context, less the reply.
+pub fn prompt_room(p: &AssembledPrompt) -> usize {
+    p.context_tokens.saturating_sub(p.max_tokens).max(1) as usize
+}
+
+/// How full the next prompt is: a ring that fills up, in a part for each
+/// kind of token. It's marked when messages no summary covers are left out.
 #[component]
 pub fn ContextRing(#[prop(into)] prompt: Signal<Option<AssembledPrompt>>) -> impl IntoView {
     // The circle's length, for drawing part of it.
     const R: f64 = 8.0;
     let around = 2.0 * std::f64::consts::PI * R;
-    let fill = move || {
+    // Each part's class, where it starts and how long it is (of 1).
+    let parts = move || {
         prompt.with(|p| {
-            p.as_ref().map(|p| {
-                let room = f64::from(p.context_tokens.saturating_sub(p.max_tokens).max(1));
-                #[allow(clippy::cast_precision_loss)]
-                let used = p.tokens as f64;
-                (used / room).clamp(0.0, 1.0)
-            })
+            let Some(p) = p else { return Vec::new() };
+            #[allow(clippy::cast_precision_loss)]
+            let room = prompt_room(p) as f64;
+            let mut at = 0.0;
+            prompt_parts(p)
+                .into_iter()
+                .filter(|(_, _, n)| *n > 0)
+                .map(|(class, _, n)| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let len = (n as f64 / room).min(1.0 - at).max(0.0);
+                    at += len;
+                    (class, at - len, len)
+                })
+                .collect()
         })
     };
     let title = move || {
         prompt.with(|p| {
             let Some(p) = p else { return "Working out the prompt's size…".to_owned() };
-            let room = p.context_tokens.saturating_sub(p.max_tokens) as usize;
             let about = if p.tokenizer.is_exact() { "" } else { "≈" };
             format!(
                 "{about}{} out of {} tokens used\n{} out of {} messages will be sent",
                 format_count(p.tokens),
-                format_count(room),
+                format_count(prompt_room(p)),
                 format_count(p.history_used),
                 format_count(p.history_total),
             )
@@ -135,11 +163,14 @@ pub fn ContextRing(#[prop(into)] prompt: Signal<Option<AssembledPrompt>>) -> imp
     };
     view! {
         <span class="context-ring" role="img" title=title aria-label=title
-            class:full={move || prompt.with(|p| p.as_ref().is_some_and(|p| p.history_used < p.history_total))}>
+            class:full={move || prompt.with(|p| p.as_ref().is_some_and(|p| p.uncovered_dropped > 0))}>
             <svg viewBox="0 0 20 20" aria-hidden="true">
                 <circle class="track" cx="10" cy="10" r=R />
-                <circle class="used" cx="10" cy="10" r=R
-                    stroke-dasharray=move || format!("{} {around}", fill().unwrap_or(0.0) * around) />
+                {move || parts().into_iter().map(|(class, start, len)| view! {
+                    <circle class=class cx="10" cy="10" r=R
+                        stroke-dasharray=format!("{} {around}", len * around)
+                        stroke-dashoffset=format!("{}", -start * around) />
+                }).collect_view()}
             </svg>
         </span>
     }

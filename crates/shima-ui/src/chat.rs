@@ -11,8 +11,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use shima_protocol::characters::CharacterDetail;
 use shima_protocol::chat::{
-    Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply, more_reasoning,
-    more_reasoning_ms,
+    Author, AuthorChoice, BranchChat, ChatCommand, GenerationKind, Message, NextReply, SummaryScope,
+    more_reasoning, more_reasoning_ms,
 };
 use shima_protocol::layouts::Layout;
 use shima_protocol::messages::{Detail, MessageAction, MessageSettings};
@@ -28,7 +28,7 @@ use wasm_bindgen::closure::Closure;
 use crate::OpenChatCharacter;
 use crate::api;
 use crate::cast::{CastEditor, Member, stacked};
-use crate::chat_info::{ContextRing, MessageStats, live_tokens, reply_icons};
+use crate::chat_info::{MessageStats, live_tokens, reply_icons};
 use crate::chats::{Avatar, character_avatar};
 use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
@@ -41,6 +41,7 @@ use crate::recent::recent;
 use crate::regexes::{sample_env, summary as regex_summary};
 use crate::reply_with::{ReplyWith, next_reply};
 use crate::socket::{ChatView, Socket};
+use crate::summaries::{PromptMenu, SummariesSection, SummaryStatus};
 use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, PageHeader, Pick};
 use crate::util::{ago, coarse_pointer, fit_textarea, when};
 
@@ -117,6 +118,8 @@ struct Ctx {
     /// The reasoning opened, by message and swipe: a reply's stays open
     /// when the streamed reply becomes the saved one.
     reasoning_open: StoredValue<HashSet<(Uuid, usize)>>,
+    /// The prompt the next reply would be written from.
+    prompt: Memo<Option<AssembledPrompt>>,
 }
 
 impl Ctx {
@@ -509,6 +512,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         swipe_pending: StoredValue::new(0),
         swipe_at: StoredValue::new(0.0),
         reasoning_open: StoredValue::new(HashSet::new()),
+        prompt: next_prompt(view),
     };
     swipe_keys(&ctx);
     // The server's answer may come before or after the change it made.
@@ -710,7 +714,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                         "Preset".into(),
                         "The preset the next reply is written with",
                     )}
-                    {move || tool(Some("/details".into()), None, "Details".into(), "The lorebooks and regexes this chat uses")}
+                    {move || tool(Some("/details".into()), None, "Details".into(), "This chat's summaries, lorebooks and regexes")}
                     {move || tool(Some("/prompt".into()), None, "Prompt".into(), "See the prompt the next reply will be written from")}
                 </nav>
                 <a
@@ -1125,6 +1129,10 @@ pub fn DetailsPanel() -> impl IntoView {
             <CastSection ctx=t.ctx />
             </section>
             <section class="card stack">
+            <h2>"Summaries"</h2>
+            <SummariesSection view=t.ctx.view prompt=t.ctx.prompt run=Callback::new(move |c| t.ctx.run(c)) />
+            </section>
+            <section class="card stack">
             <h2>"Lorebooks"</h2>
             <LorebookPicker
                 selected=t.chat_lorebooks
@@ -1391,6 +1399,9 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             ),
             MessageAction::AddAbove => Some(MenuItem::new(label, icon, move || ctx.insert_above(id))),
             MessageAction::Branch => Some(MenuItem::new(label, icon, branch)),
+            MessageAction::Summarize => Some(MenuItem::new(label, icon, move || {
+                ctx.run(ChatCommand::Summarize { scope: SummaryScope::UpTo { message_id: id } });
+            })),
             // Swipes belong to the last message (the one replies swipe).
             MessageAction::DeleteSwipe => (count > 1 && is_last.get_untracked()).then(|| {
                 MenuItem::new(label, icon, move || {
@@ -1819,6 +1830,11 @@ enum Submit {
 fn Composer(ctx: Ctx) -> impl IntoView {
     let text = RwSignal::new(String::new());
     let view = ctx.view;
+    let run = Callback::new(move |c| ctx.run(c));
+    let navigate = StoredValue::new(use_navigate());
+    let details = Callback::new(move |()| {
+        navigate.get_value()(&format!("/chat/{}/details", view.id), NavigateOptions::default());
+    });
     let generating = move || view.generation.with(Option::is_some);
     let textarea = NodeRef::<html::Textarea>::new();
     // Grows with the text (also when it's cleared after sending).
@@ -1963,6 +1979,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         <div class="composer-wrap">
             {move || ctx.error.get().map(|e| view! { <p class="error small">{e}</p> })}
             {move || view.failure.get().map(|e| view! { <p class="error small">{format!("The reply failed: {e}")}</p> })}
+            <SummaryStatus view run />
             // Laid out like a posted message: the picture at the top left, then
             // who it's from (and what the reply is written with), then the text.
             <div class="composer-main">
@@ -1984,7 +2001,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                     character_id=Signal::derive(move || view.chat.with(|c| c.as_ref().and_then(|c| c.header.lead())))
                     error=ctx.error
                 >
-                    <ContextRing prompt=next_prompt(view) />
+                    <PromptMenu view prompt=ctx.prompt run details />
                 </ReplyWith>
             </div>
             <form class="composer" on:submit=on_submit>

@@ -571,7 +571,7 @@ impl Actor {
                 self.commit(vec![op], user.as_ref().map(|u| u.id)).await.err()
             }
             Ok(_) => Some("The model returned an empty summary.".to_owned()),
-            Err(e) => Some(e),
+            Err(e) => Some(format!("Writing a summary failed: {e}")),
         };
         if let Some(error) = error {
             let jobs = self.summary_jobs.take();

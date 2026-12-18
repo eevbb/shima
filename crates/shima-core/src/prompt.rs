@@ -449,6 +449,8 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
         lore_warnings: lore.warnings,
         summaries_used: fitted.summaries_used,
         uncovered_dropped: fitted.uncovered_dropped,
+        headroom: fitted.headroom,
+        auto_summaries: preset.summaries.auto,
         summary_block,
         breakdown,
         history_room,
@@ -475,6 +477,8 @@ struct Fitted {
     tokens: usize,
     summaries_used: usize,
     uncovered_dropped: usize,
+    /// See `AssembledPrompt::headroom`.
+    headroom: usize,
 }
 
 /// Fit `n` messages to `budget`: those from a cut point on are sent word
@@ -512,6 +516,17 @@ fn fit_history(
         sent[cut - 1] = Some(part);
         cut -= 1;
     }
+    // Room left once the messages no summary covers and all the summaries
+    // are sent: past it, messages no summary covers are left out.
+    let summarized = spans.last().map_or(0, |(r, _)| r.end);
+    let headroom = if cut > summarized {
+        0
+    } else {
+        let unsummarized: usize = sent[summarized..].iter().flatten().map(|p| p.tokens).sum();
+        let texts: Vec<&str> = spans.iter().map(|(_, text)| *text).collect();
+        let summaries = if texts.is_empty() { None } else { summarize(&texts.join("\n\n"), env) };
+        budget.saturating_sub(unsummarized + summaries.map_or(0, |p| p.tokens))
+    };
     if spans.is_empty() || (cut == 0 && covered == Covered::Verbatim) {
         return Fitted {
             history: sent.into_iter().flatten().collect(),
@@ -519,6 +534,7 @@ fn fit_history(
             tokens: kept,
             summaries_used: 0,
             uncovered_dropped: cut,
+            headroom,
         };
     }
     // Moving the cut on leaves out the messages it passes.
@@ -530,7 +546,6 @@ fn fit_history(
         *cut = to;
     };
     if covered == Covered::Summary {
-        let summarized = spans.last().map_or(0, |(r, _)| r.end);
         move_to(summarized, &mut cut, &mut kept, &mut sent);
     }
     // The oldest summaries left out, when even the newest message and the
@@ -545,14 +560,15 @@ fn fit_history(
         let summary = (!used.is_empty()).then(|| summarize(&used.join("\n\n"), env)).flatten();
         let tokens = kept + summary.as_ref().map_or(0, |p| p.tokens);
         if tokens <= budget || (cut >= newest && used.is_empty()) {
-            let summarized: usize =
+            let covered_now: usize =
                 spans.iter().skip(skip).filter(|(r, _)| r.end <= cut).map(|(r, _)| r.len()).sum();
             return Fitted {
                 history: sent.into_iter().flatten().collect(),
                 summary,
                 tokens,
                 summaries_used: used.len(),
-                uncovered_dropped: cut - summarized,
+                uncovered_dropped: cut - covered_now,
+                headroom,
             };
         }
         if cut < newest {
@@ -846,7 +862,11 @@ mod tests {
     fn summaries_stand_in_for_whole_stretches_left_out() {
         let both: &[(Range<usize>, &str)] = &[(0..4, "They met."), (4..7, "They fought.")];
         // Everything fits: no summaries.
-        let all = summarized(Covered::Verbatim, |t| 10 * t, both, true);
+        let all = summarized(Covered::Verbatim, |t| 10 * t + 100, both, true);
+        // Room for the summaries and the three messages after them, and 100 more.
+        let summaries =
+            message_tokens(Tokenizer::Estimate, "[Earlier in the story:\nThey met.\n\nThey fought.]");
+        assert_eq!(all.headroom, 7 * message_tokens(Tokenizer::Estimate, &"x".repeat(350)) + 100 - summaries);
         assert_eq!((sent(&all), all.summaries_used, all.uncovered_dropped), ((0..10).collect(), 0, 0));
         assert!(all.summary_block);
 
@@ -887,6 +907,7 @@ mod tests {
         // Room for less than the newest: it's still sent, the summaries aren't.
         let out = summarized(Covered::Verbatim, |t| t / 2, both, true);
         assert_eq!((sent(&out), out.summaries_used, out.uncovered_dropped), (vec![9], 0, 9));
+        assert_eq!(out.headroom, 0);
         // Room for the newest and one summary: the newer one.
         let out = summarized(Covered::Verbatim, |t| t + 15, both, true);
         assert_eq!(sent(&out), [9]);
