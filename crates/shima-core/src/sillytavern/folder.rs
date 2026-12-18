@@ -7,7 +7,7 @@
 
 use serde_json::{Map, Value};
 
-use super::{ImportError, format, int_of, str_of, strings_of};
+use super::{ImportError, bool_of, format, int_of, str_of, strings_of};
 use crate::card::CharacterCard;
 
 /// What `settings.json` says about personas and lorebooks.
@@ -178,9 +178,7 @@ pub fn card_lorebook(card: &CharacterCard) -> Option<String> {
     (!world.is_empty()).then(|| world.to_owned())
 }
 
-/// Something of SillyTavern's that shima has no place for. Only what's
-/// SillyTavern's own is listed: options cards and lorebooks can carry
-/// beyond the character card spec aren't.
+/// Something of SillyTavern's that shima has no place for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Gap {
     // Chats.
@@ -189,6 +187,10 @@ pub enum Gap {
     ChatVariables,
     Attachments,
     ExtensionSummaries,
+    // Characters.
+    CharactersNote,
+    CardRegexes,
+    Favorite,
     // Personas.
     PersonaPosition,
     PersonaTitle,
@@ -199,8 +201,17 @@ pub enum Gap {
     PooledOrder,
     JoinedCards,
     MissingMembers,
-    // Links to lorebooks.
+    // Lorebooks, and links to them.
     MissingLorebooks,
+    EntryChance,
+    InclusionGroups,
+    TimedEffects,
+    RecursionOptions,
+    VectorMatching,
+    OtherPlaces,
+    KeyLogic,
+    CharacterFilter,
+    GenerationTriggers,
 }
 
 impl Gap {
@@ -212,6 +223,9 @@ impl Gap {
             Gap::ChatVariables => "Chat variables",
             Gap::Attachments => "Pictures and files attached to messages",
             Gap::ExtensionSummaries => "Summaries from the Summarize extension",
+            Gap::CharactersNote => "Character's notes",
+            Gap::CardRegexes => "Regex scripts in cards",
+            Gap::Favorite => "Favorites",
             Gap::PersonaPosition => "Where persona descriptions go",
             Gap::PersonaTitle => "Persona titles",
             Gap::PersonaLorebook => "Persona lorebooks",
@@ -221,16 +235,32 @@ impl Gap {
             Gap::JoinedCards => "Joined character cards",
             Gap::MissingMembers => "Group members whose card isn't in the folder",
             Gap::MissingLorebooks => "Links to lorebooks that aren't in the folder",
+            Gap::EntryChance => "Entry trigger chances",
+            Gap::InclusionGroups => "Inclusion groups",
+            Gap::TimedEffects => "Sticky, cooldown and delay",
+            Gap::RecursionOptions => "Recursion options of entries",
+            Gap::VectorMatching => "Vector matching",
+            Gap::OtherPlaces => "Entries placed at the author's note, the examples or an outlet",
+            Gap::KeyLogic => "“Not all” and “And all” key logic",
+            Gap::CharacterFilter => "Entries limited to some characters",
+            Gap::GenerationTriggers => "Entries limited to some kinds of generation",
         }
     }
 
     /// What happens to it instead.
     pub fn instead(self) -> &'static str {
         match self {
-            Gap::AuthorsNote | Gap::ChatVariables | Gap::PersonaTitle => "not supported",
+            Gap::AuthorsNote
+            | Gap::ChatVariables
+            | Gap::CharactersNote
+            | Gap::Favorite
+            | Gap::PersonaTitle
+            | Gap::TimedEffects
+            | Gap::RecursionOptions => "not supported",
             Gap::ChatScenario => "the character's scenario is used",
             Gap::Attachments => "only the text comes over",
             Gap::ExtensionSummaries => "summaries are written anew",
+            Gap::CardRegexes => "they stay in the card, unused",
             Gap::PersonaPosition => "the description goes where the preset's Persona block is",
             Gap::PersonaLorebook => "not supported; the lorebook is imported on its own",
             Gap::PersonaGroups => "groups aren't supported",
@@ -238,6 +268,12 @@ impl Gap {
             Gap::PooledOrder => "the characters reply by talkativeness instead",
             Gap::JoinedCards => "each character replies with its own card",
             Gap::MissingMembers | Gap::MissingLorebooks => "they're left out",
+            Gap::EntryChance => "entries always trigger",
+            Gap::InclusionGroups => "every matching entry is used",
+            Gap::VectorMatching => "only keys trigger entries",
+            Gap::OtherPlaces => "they go before or after the character instead",
+            Gap::KeyLogic => "they act like “And any”",
+            Gap::CharacterFilter | Gap::GenerationTriggers => "they apply everywhere",
         }
     }
 }
@@ -263,6 +299,19 @@ pub fn chat_gaps(chat: &super::Chat) -> Vec<Gap> {
     .collect()
 }
 
+/// What a card has that shima doesn't use.
+pub fn card_gaps(card: &CharacterCard) -> Vec<Gap> {
+    let ext = &card.data.extensions;
+    let note =
+        ext.get("depth_prompt").and_then(|d| str_of(d, "prompt")).is_some_and(|p| !p.trim().is_empty());
+    let regexes = ext.get("regex_scripts").and_then(Value::as_array).is_some_and(|r| !r.is_empty());
+    let fav = ext.get("fav").is_some_and(|f| f.as_bool().unwrap_or(false) || f.as_str() == Some("true"));
+    [(Gap::CharactersNote, note), (Gap::CardRegexes, regexes), (Gap::Favorite, fav)]
+        .into_iter()
+        .filter_map(|(gap, found)| found.then_some(gap))
+        .collect()
+}
+
 /// What a persona has that shima doesn't.
 pub fn persona_gaps(p: &Persona) -> Vec<Gap> {
     [
@@ -274,6 +323,40 @@ pub fn persona_gaps(p: &Persona) -> Vec<Gap> {
     .into_iter()
     .filter_map(|(gap, found)| found.then_some(gap))
     .collect()
+}
+
+/// What a World Info file's entries use that shima doesn't have.
+pub fn lorebook_gaps(v: &Value) -> Vec<Gap> {
+    let Some(Value::Object(entries)) = v.get("entries") else { return Vec::new() };
+    let mut gaps = Vec::new();
+    for e in entries.values() {
+        let positive = |k: &str| int_of(e, k).is_some_and(|n| n > 0);
+        let on = |k: &str| bool_of(e, k).unwrap_or(false);
+        let listed = |k: &str| !strings_of(e, k).is_empty();
+        let filter = e.get("characterFilter").unwrap_or(&Value::Null);
+        let found = [
+            (Gap::EntryChance, on("useProbability") && int_of(e, "probability").is_some_and(|p| p < 100)),
+            (Gap::InclusionGroups, str_of(e, "group").is_some_and(|g| !g.trim().is_empty())),
+            (Gap::TimedEffects, positive("sticky") || positive("cooldown") || positive("delay")),
+            (
+                Gap::RecursionOptions,
+                on("excludeRecursion") || on("preventRecursion") || on("delayUntilRecursion"),
+            ),
+            (Gap::VectorMatching, on("vectorized")),
+            (Gap::OtherPlaces, matches!(int_of(e, "position"), Some(2 | 3 | 5 | 6 | 7))),
+            (Gap::KeyLogic, matches!(int_of(e, "selectiveLogic"), Some(1 | 3)) && listed("keysecondary")),
+            (Gap::CharacterFilter, listed_in(filter, "names") || listed_in(filter, "tags")),
+            (Gap::GenerationTriggers, listed("triggers")),
+        ];
+        gaps.extend(found.into_iter().filter_map(|(gap, f)| f.then_some(gap)));
+    }
+    gaps.sort();
+    gaps.dedup();
+    gaps
+}
+
+fn listed_in(v: &Value, key: &str) -> bool {
+    !strings_of(v, key).is_empty()
 }
 
 #[cfg(test)]
@@ -330,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn what_chats_have_that_shima_doesnt() {
+    fn what_chats_and_lorebooks_have_that_shima_doesnt() {
         let file = [
             r#"{"user_name":"Mo","character_name":"Aki","chat_metadata":{"note_prompt":"Be brief.","variables":{}}}"#,
             r#"{"name":"Aki","is_user":false,"is_system":true,"mes":"Hidden."}"#,
@@ -339,5 +422,11 @@ mod tests {
         .join("\n");
         let chat = super::super::chat(&file, 0).unwrap();
         assert_eq!(chat_gaps(&chat), [Gap::AuthorsNote, Gap::Attachments]);
+        let book = json!({"entries": {
+            "0": {"key": ["a"], "useProbability": true, "probability": 50, "position": 2},
+            "1": {"key": ["b"], "useProbability": true, "probability": 100, "selectiveLogic": 3, "keysecondary": [],
+                  "characterFilter": {"names": ["Aki"], "tags": []}, "sticky": 0, "group": " "}
+        }});
+        assert_eq!(lorebook_gaps(&book), [Gap::EntryChance, Gap::OtherPlaces, Gap::CharacterFilter]);
     }
 }

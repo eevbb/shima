@@ -4017,9 +4017,9 @@ def check_st_import(s, ids):
     f.check(w, "2 characters" in text and "Aki" in text, f"new characters, and the one already here, by name ({text!r})")
     f.check(w, "1 chat and 1 group chat" in text and "1 lorebook" in text, f"its chats and lorebooks ({text!r})")
     notes = page.locator(".st-import section", has_text="What won't come over").inner_text()
-    f.check(w, all(t in notes for t in ["Author's notes", "Groups"]) and "Hidden" not in notes,
+    f.check(w, all(t in notes for t in ["Author's notes", "Character's notes", "Entry trigger chances", "Groups"]),
             f"it says what won't come over as it was ({notes!r})")
-    f.check(w, "Character's notes" not in notes and "Entry" not in notes, f"not what's beyond the card spec ({notes!r})")
+    f.check(w, "Hidden" not in notes and "has none" not in notes, f"hidden messages come over; nothing says “has none” ({notes!r})")
     bad_section = page.locator(".st-import section", has_text="What can't be imported")
     reasons = bad_section.locator(".import-notes > li")
     f.check(w, reasons.count() == 1 and "2 files" in reasons.first.inner_text(),

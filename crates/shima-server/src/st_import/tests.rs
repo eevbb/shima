@@ -144,7 +144,9 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     assert_eq!(left_out(&shown, Gap::MissingMembers), Some(&["Tavern".to_owned()][..]));
     assert_eq!(left_out(&shown, Gap::Groups), Some(&["Tavern".to_owned()][..]));
     assert_eq!(left_out(&shown, Gap::PersonaPosition), Some(&["Kit".to_owned()][..]));
-    assert_eq!(shown.left_out.len(), 5, "{:?}", shown.left_out);
+    assert_eq!(left_out(&shown, Gap::CharactersNote), Some(&["Bo".to_owned()][..]));
+    assert_eq!(left_out(&shown, Gap::EntryChance), Some(&["Harbor".to_owned()][..]));
+    assert_eq!(shown.left_out.len(), 7, "{:?}", shown.left_out);
 
     let total = plan.steps();
     let session = Session {

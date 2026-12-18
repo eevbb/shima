@@ -417,6 +417,7 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
             shown.reused_lorebooks.push(name.clone());
         } else {
             shown.lorebooks += 1;
+            gaps.add_all(folder::lorebook_gaps(&value), Place::Lorebook, &name);
         }
         plan.lorebooks.push(BookPlan { path: path.clone(), file: file.clone(), name, reuse });
     }
@@ -479,6 +480,7 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
         let mut card_lorebook = None;
         if reuse.is_none() {
             shown.characters += 1;
+            gaps.add_all(folder::card_gaps(card), Place::Character, &name);
             let own = folder::card_lorebook(card).filter(|w| {
                 // SillyTavern uses the linked lorebook, and writes it into
                 // the card when it exports one: the card's own is a copy,
