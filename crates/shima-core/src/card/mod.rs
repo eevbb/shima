@@ -293,6 +293,15 @@ fn strip_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
 }
 
+/// The JSON in a PNG card's chunk, before it's read as a card: what an
+/// app wrote besides the card's fields. Older specs' chunk first, where
+/// SillyTavern keeps its own fields.
+pub fn png_payload(bytes: &[u8]) -> Option<Value> {
+    let texts = png::text_chunks(bytes).ok()?;
+    let find = |key: &str| texts.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str());
+    decode_payload(find(CHUNK_V2).or_else(|| find(CHUNK_V3))?).ok()
+}
+
 fn import_png(bytes: &[u8]) -> Result<ImportedCard, CardError> {
     let texts = png::text_chunks(bytes)?;
     let find = |key: &str| texts.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str());

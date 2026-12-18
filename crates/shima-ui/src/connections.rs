@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::dialog::{Yes, confirm};
+use crate::list::{BY_USE, ListBar, Listing, Pager, no_match};
 use crate::panel::links;
 use crate::recent::recent;
 use crate::socket::Socket;
@@ -35,6 +36,7 @@ pub fn ConnectionsPage() -> impl IntoView {
     });
     let default = Memo::new(move |_| settings.get().and_then(Result::ok).and_then(|s| s.connection_id));
     let recent = recent();
+    let listing = Listing::new("connections", BY_USE, 100);
 
     view! {
         <div class="stack narrow">
@@ -48,6 +50,7 @@ pub fn ConnectionsPage() -> impl IntoView {
         <p class="muted small">
             "To use a reverse proxy, set its URL as the base URL and its password as the key."
         </p>
+        {move || list.get().and_then(Result::ok).is_some_and(|l| !l.is_empty()).then(|| view! { <ListBar listing what="connections" /> })}
         <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
             {move || {
                 list.get()
@@ -61,14 +64,27 @@ pub fn ConnectionsPage() -> impl IntoView {
                         }
                         Ok(mut items) => {
                             recent.sort(&mut items, Used::Connection, |c| c.id, default.get());
-                            items
-                                .into_iter()
-                                .map(|c| {
-                                    let id = c.id;
-                                    let is_default = Signal::derive(move || default.get() == Some(id));
-                                    view! { <ConnectionCard connection=c keys is_default on_deleted=reload /> }
-                                })
-                                .collect_view()
+                            if listing.sort() == "name" {
+                                items.sort_by_cached_key(|c| c.name.to_lowercase());
+                            }
+                            listing.search(&mut items, |c| {
+                                vec![c.name.clone(), c.model.clone(), c.provider.label().to_owned(), c.base_url.clone().unwrap_or_default()]
+                            });
+                            if items.is_empty() {
+                                return no_match(listing).into_any();
+                            }
+                            let (items, total) = listing.page(items);
+                            view! {
+                                {items
+                                    .into_iter()
+                                    .map(|c| {
+                                        let id = c.id;
+                                        let is_default = Signal::derive(move || default.get() == Some(id));
+                                        view! { <ConnectionCard connection=c keys is_default on_deleted=reload /> }
+                                    })
+                                    .collect_view()}
+                                <Pager listing total />
+                            }
                                 .into_any()
                         }
                     })

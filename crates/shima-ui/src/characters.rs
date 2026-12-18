@@ -17,6 +17,7 @@ use crate::api::{self, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec, downloader};
 use crate::chats::{Avatar, CastAvatars, by_activity, character_avatar, chat_list, chats_href, start_chat};
 use crate::dialog::{Yes, confirm};
+use crate::list::{ListBar, Listing, Pager, Sort, matches, no_match};
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker, LorebookRow};
 use crate::markdown::to_html;
 use crate::panel::{Here, links, with_param};
@@ -30,10 +31,15 @@ use crate::util::{ago, chosen_file, keep_scroll, plural, when};
 /// The characters page's address: the search, the character open and its
 /// tab. Kept in the address so coming back (from a chat, or a reload)
 /// finds them as they were, and the next character opens on the same tab.
-fn characters_href(q: &str, c: Option<Uuid>, tab: Option<&str>) -> String {
+const CHARACTER_SORTS: &[Sort] = &[("active", "Last active"), ("name", "Name"), ("new", "Newest")];
+
+fn characters_href(q: &str, page: Option<&str>, c: Option<Uuid>, tab: Option<&str>) -> String {
     let mut parts = Vec::new();
     if !q.is_empty() {
         parts.push(format!("q={}", String::from(js_sys::encode_uri_component(q))));
+    }
+    if let Some(page) = page {
+        parts.push(format!("page={page}"));
     }
     if let Some(c) = c {
         parts.push(format!("c={c}"));
@@ -85,7 +91,9 @@ pub fn CharactersPage() -> impl IntoView {
     let busy = RwSignal::new(false);
     let links = links();
     let query = use_query_map();
-    let filter = Memo::new(move |_| query.read().get("q").unwrap_or_default());
+    let listing = Listing::new("characters", CHARACTER_SORTS, 100);
+    let filter = listing.query;
+    let page = move || query.read().get("page");
     let selected = Memo::new(move |_| query.read().get("c").and_then(|s| Uuid::parse_str(&s).ok()));
     let tab = move || query.with_untracked(|q| q.get("tab"));
     let search = NodeRef::<html::Input>::new();
@@ -100,7 +108,13 @@ pub fn CharactersPage() -> impl IntoView {
             busy.set(false);
             match result {
                 Ok(c) => {
-                    links.go(&characters_href(&filter.get_untracked(), Some(c.summary.id), tab().as_deref()));
+                    let page = untrack(page);
+                    links.go(&characters_href(
+                        &filter.get_untracked(),
+                        page.as_deref(),
+                        Some(c.summary.id),
+                        tab().as_deref(),
+                    ));
                 }
                 Err(e) => error.set(Some(format!("Couldn't import {}: {e}", file.name()))),
             }
@@ -181,24 +195,14 @@ pub fn CharactersPage() -> impl IntoView {
     };
 
     // The open character's Back: the list as searched, on the tab now open.
-    let back_to_list =
-        Signal::derive(move || characters_href(&filter.get(), None, query.read().get("tab").as_deref()));
+    let back_to_list = Signal::derive(move || {
+        characters_href(&filter.get(), page().as_deref(), None, query.read().get("tab").as_deref())
+    });
     view! {
         <div class="characters stack" class:selected=move || selected.get().is_some()>
             <PageHeader>
                 <h1>"Characters"</h1>
                 <Actions slot>
-                    <input
-                        class="search"
-                        type="search"
-                        placeholder="Search"
-                        aria-label="Search characters"
-                        title="Search characters (/)"
-                        node_ref=search
-                        prop:value=filter
-                        on:input=move |ev| links.replace(&characters_href(&event_target_value(&ev), selected.get_untracked(), tab().as_deref()))
-                        on:keydown=on_search_key
-                    />
                     <label class="button secondary" class:disabled=busy title="Import a character card: PNG, CHARX or JSON (V1, V2 and V3)">
                         {move || if busy.get() { "Importing…" } else { "Import" }}
                         <input type="file" accept=".png,.json,.charx,image/png,application/json" hidden on:change=import />
@@ -207,6 +211,7 @@ pub fn CharactersPage() -> impl IntoView {
                 </Actions>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            <ListBar listing what="characters" input=search on_key=on_search_key />
             <div class="characters-body">
                 <div class="characters-list">
                     <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
@@ -216,18 +221,22 @@ pub fn CharactersPage() -> impl IntoView {
                                 view! { <p class="muted center">"No characters yet."</p> }.into_any()
                             }
                             Ok(list) => {
-                                let list = by_activity(list, &chats.get().and_then(Result::ok).unwrap_or_default());
+                                let mut list = by_activity(list, &chats.get().and_then(Result::ok).unwrap_or_default());
+                                match listing.sort() {
+                                    "name" => list.sort_by_cached_key(|c| c.name.to_lowercase()),
+                                    "new" => list.sort_by_key(|c| std::cmp::Reverse(c.created_at)),
+                                    _ => {}
+                                }
                                 let q = filter.get();
-                                let needle = q.to_lowercase();
+                                list.retain(|c| matches(&q, std::iter::once(c.name.as_str()).chain(c.tags.iter().map(String::as_str))));
+                                if list.is_empty() {
+                                    return no_match(listing).into_any();
+                                }
+                                let (list, total) = listing.page(list);
                                 view! {
                                     <div class="grid" node_ref=grid on:keydown=on_grid_key>
                                         {list
                                             .into_iter()
-                                            .filter(|c| {
-                                                needle.is_empty()
-                                                    || c.name.to_lowercase().contains(&needle)
-                                                    || c.tags.iter().any(|t| t.to_lowercase().contains(&needle))
-                                            })
                                             .map(|c| {
                                                 let url = character_avatar(&c);
                                                 let id = c.id;
@@ -236,7 +245,7 @@ pub fn CharactersPage() -> impl IntoView {
                                                         class="tile"
                                                         href={
                                                             let q = q.clone();
-                                                            move || links.to(&characters_href(&q, Some(id), query.read().get("tab").as_deref()))
+                                                            move || links.to(&characters_href(&q, page().as_deref(), Some(id), query.read().get("tab").as_deref()))
                                                         }
                                                         title=c.name.clone()
                                                         aria-current=move || (selected.get() == Some(id)).then_some("true")
@@ -248,6 +257,7 @@ pub fn CharactersPage() -> impl IntoView {
                                             })
                                             .collect_view()}
                                     </div>
+                                    <Pager listing total />
                                 }
                                     .into_any()
                             }

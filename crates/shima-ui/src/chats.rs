@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::dialog::{Yes, confirm};
+use crate::list::{ListBar, Listing, Pager, Sort, matches, no_match};
 use crate::panel::{Links, links};
 use crate::socket::Socket;
 use crate::ui::{Actions, Choose, Ic, Icon, Lead, PageHeader, Pick};
@@ -75,6 +76,8 @@ pub fn by_activity(mut characters: Vec<CharacterSummary>, chats: &[ChatSummary])
     characters
 }
 
+const CHAT_SORTS: &[Sort] = &[("active", "Last active"), ("new", "Newest"), ("title", "Title")];
+
 /// Where the chats list is, showing only `character`'s chats if given.
 pub fn chats_href(character: Option<Uuid>) -> String {
     character.map_or_else(|| "/".to_owned(), |id| format!("/?character={id}"))
@@ -123,6 +126,7 @@ pub fn ChatsPage() -> impl IntoView {
     let picking = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let links = links();
+    let listing = Listing::new("chats", CHAT_SORTS, 100);
     // The filter lives in the address (`/?character=<id>`), so a chat's back
     // button and the browser's both come back to it.
     let query = use_query_map();
@@ -255,7 +259,7 @@ pub fn ChatsPage() -> impl IntoView {
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
             {pick_list}
-            <div class="row">
+            <ListBar listing what="chats">
                 <Choose
                     label="Show chats with"
                     search="Search characters"
@@ -279,15 +283,30 @@ pub fn ChatsPage() -> impl IntoView {
                         </button>
                     }
                 })}
-            </div>
+            </ListBar>
             <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || {
                     chats.get().map(|r| match r {
                         Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                         Ok(list) => {
                             let only = only.get();
-                            let list: Vec<_> =
+                            let mut list: Vec<_> =
                                 list.into_iter().filter(|c| only.is_none_or(|id| c.has(id))).collect();
+                            let q = listing.query.get();
+                            if !list.is_empty() && !q.is_empty() {
+                                list.retain(|c| {
+                                    let names = c.cast.iter().map(|m| m.name.as_str());
+                                    matches(&q, names.chain([c.title.as_str(), c.preview.as_str()]))
+                                });
+                                if list.is_empty() {
+                                    return no_match(listing).into_any();
+                                }
+                            }
+                            match listing.sort() {
+                                "new" => list.sort_by_key(|c| std::cmp::Reverse(c.created_at)),
+                                "title" => list.sort_by_cached_key(|c| c.title.to_lowercase()),
+                                _ => list.sort_by_key(|c| std::cmp::Reverse(c.updated_at)),
+                            }
                             if list.is_empty() {
                                 let text = match only_name() {
                                     Some(name) if only.is_some() => format!("No chats with {name} yet."),
@@ -296,10 +315,12 @@ pub fn ChatsPage() -> impl IntoView {
                                 };
                                 return view! { <p class="muted center">{text}</p> }.into_any();
                             }
+                            let (shown, total) = listing.page(list);
                             view! {
-                            <ul class="list card flush">
-                                {list.into_iter().map(row).collect_view()}
-                            </ul>
+                                <ul class="list card flush">
+                                    {shown.into_iter().map(row).collect_view()}
+                                </ul>
+                                <Pager listing total />
                             }.into_any()
                         }
                     })

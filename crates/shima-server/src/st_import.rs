@@ -297,6 +297,8 @@ struct CharacterPlan {
     card_lorebook: Option<PathBuf>,
     /// Its persona's picture file.
     persona: Option<String>,
+    /// When SillyTavern says the card was made.
+    created_at: Option<u64>,
 }
 
 /// A character a chat is with: one being imported, or one already here.
@@ -455,18 +457,18 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
 
     // Characters: one already here with the same name is used, unless the
     // name is ambiguous; one imported from the same file wins.
-    let mut cards: Vec<(String, PathBuf, String, CharacterCard)> = Vec::new();
+    let mut cards: Vec<(String, PathBuf, String, CharacterCard, Option<u64>)> = Vec::new();
     for (path, file) in of_kind(FileKind::Card) {
         let file_name = path.rsplit('/').next().unwrap_or(path).to_owned();
-        match std::fs::read(file)
-            .map_err(|e| (UNREAD, reason(e)))
-            .and_then(|b| card::import(&b).map_err(|e| ("Not a character card", reason(e))))
-        {
-            Ok(imported) => cards.push((path.clone(), file.clone(), file_name, imported.card)),
+        match std::fs::read(file).map_err(|e| (UNREAD, reason(e))).and_then(|b| {
+            let made = card::png_payload(&b).as_ref().and_then(sillytavern::card_created);
+            card::import(&b).map(|i| (i, made)).map_err(|e| ("Not a character card", reason(e)))
+        }) {
+            Ok((imported, made)) => cards.push((path.clone(), file.clone(), file_name, imported.card, made)),
             Err(why) => unreadable.push(skipped(path, why)),
         }
     }
-    for (path, file, file_name, card) in &cards {
+    for (path, file, file_name, card, made) in &cards {
         let name = card.data.name.trim().to_owned();
         let named: Vec<_> = here.characters.iter().filter(|(_, n, _)| same(n, &name)).collect();
         let twins = cards.iter().filter(|c| same(&c.3.data.name, &name)).count();
@@ -511,6 +513,7 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
             lorebooks,
             card_lorebook,
             persona: persona.map(|p| p.avatar.clone()),
+            created_at: *made,
         });
     }
     let by_file = |file_name: &str| plan.characters.iter().position(|c| c.file_name == file_name);
@@ -757,9 +760,13 @@ async fn execute(state: &AppState, user: &UserInfo, session: &Session, plan: &Pl
         Ok(_) => {
             for (id, file, avatar) in pictures {
                 let set = async {
-                    anyhow::Ok(
-                        state.settings.set_avatar(user.id, id, Some(tokio::fs::read(&file).await?)).await?,
-                    )
+                    let image = tokio::fs::read(&file).await?;
+                    // SillyTavern's stand-in for no picture isn't the persona's.
+                    if sillytavern::is_default_picture(&image) {
+                        return anyhow::Ok(());
+                    }
+                    state.settings.set_avatar(user.id, id, Some(image)).await?;
+                    anyhow::Ok(())
                 };
                 if let Err(e) = set.await
                     && let Some(p) = session.staged().progress.as_mut()
@@ -826,6 +833,18 @@ async fn execute(state: &AppState, user: &UserInfo, session: &Session, plan: &Pl
             state.notify(Resource::Chats);
         }
     }
+    // The new characters were last active in their last chat (or, with
+    // none, when they were made), not when they were imported.
+    let chats = state.chats.list(user);
+    for (c, id) in plan.characters.iter().zip(&characters) {
+        let Some(id) = id.filter(|_| c.reuse.is_none()) else { continue };
+        let last_chat = chats.iter().filter(|s| s.has(id)).map(|s| s.updated_at).max();
+        let created = c.created_at.or_else(|| chats.iter().filter(|s| s.has(id)).map(|s| s.created_at).min());
+        if let Some(created) = created.or(last_chat) {
+            let _ = state.characters.set_times(id, created, last_chat.unwrap_or(created).max(created)).await;
+        }
+    }
+    state.notify(Resource::Characters);
     state.notify(Resource::Chats);
     if let Some(p) = session.staged().progress.as_mut() {
         p.finished = true;
@@ -880,6 +899,8 @@ async fn add_chat(
         let by_name = || names.iter().find(|(_, n)| same(n, &m.name)).map(|(id, _)| *id);
         if c.group { by_card.or_else(by_name) } else { Some(lead) }
     };
+    // A chat without its own date (group chats) began with its first message.
+    let created = chat.created_at.or_else(|| chat.messages.first().map(|m| m.created_at)).unwrap_or(now);
     let ops = imported_ops(chat.messages, |m| match m.speaker {
         Speaker::User => Author::User {
             user_id: user.id,
@@ -889,7 +910,6 @@ async fn add_chat(
         Speaker::Character => Author::Character { character_id: character_of(m), name: m.name.clone() },
         Speaker::System => Author::System,
     });
-    let created = chat.created_at.unwrap_or(now);
     let mut header = ChatHeader::new(Uuid::new_v4(), user.id, cast, c.title.clone(), created);
     header.imported_from = Some(import_key(&c.path));
     let meta =

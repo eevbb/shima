@@ -10,7 +10,7 @@
 use serde_json::{Map, Value};
 use shima_protocol::Role;
 use shima_protocol::chat::{GenInfo, Swipe};
-use shima_protocol::connections::Usage;
+use shima_protocol::connections::{ProviderKind, Usage};
 use shima_protocol::presets::{BlockKind, NamesInPrompt, Preset, PromptBlock, Reasoning};
 use shima_protocol::regexes::{Affects, RegexFlags, RegexKind, RegexMode, RegexScript};
 
@@ -18,6 +18,9 @@ use crate::lorebook::{Lorebook, LorebookEntry};
 use crate::rewrite::{split_slashed, to_slashed};
 
 pub mod folder;
+mod picture;
+
+pub use picture::is_default_picture;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -545,6 +548,7 @@ fn chat_message(m: &Value, at: u64) -> ChatMessage {
     };
     let text = str_of(m, "mes").unwrap_or_default();
     let infos = m.get("swipe_info").and_then(Value::as_array);
+    let shown = int_of(m, "swipe_id").and_then(|i| usize::try_from(i).ok()).unwrap_or(0);
     let swipe = |text: &str, extra: &Value, info: Option<&Value>, at: u64| Swipe {
         text: text.to_owned(),
         reasoning: str_of(extra, "reasoning").unwrap_or_default().to_owned(),
@@ -556,16 +560,21 @@ fn chat_message(m: &Value, at: u64) -> ChatMessage {
             .iter()
             .enumerate()
             .map(|(j, s)| {
-                let info = infos.and_then(|i| i.get(j));
+                // The shown swipe's are the message's own, kept up to date;
+                // the others' in `swipe_info`.
+                let info = if j == shown { Some(m) } else { infos.and_then(|i| i.get(j)) };
                 let at = info.and_then(|i| i.get("send_date")).and_then(parse_time).unwrap_or(at);
-                let extra = info.and_then(|i| i.get("extra")).unwrap_or(&Value::Null);
+                let extra = if j == shown {
+                    extra
+                } else {
+                    info.and_then(|i| i.get("extra")).unwrap_or(&Value::Null)
+                };
                 swipe(s.as_str().unwrap_or_default(), extra, info, at)
             })
             .collect(),
         _ => vec![swipe(text, extra, None, at)],
     };
-    let active =
-        int_of(m, "swipe_id").and_then(|i| usize::try_from(i).ok()).unwrap_or(0).min(swipes.len() - 1);
+    let active = shown.min(swipes.len() - 1);
     // The message text is what was shown: trust it over a stale swipe.
     if swipes[active].text != text {
         text.clone_into(&mut swipes[active].text);
@@ -629,13 +638,46 @@ fn gen_info(m: &Value, extra: &Value) -> Option<GenInfo> {
     Some(GenInfo {
         connection: str_of(extra, "api").unwrap_or_default().to_owned(),
         model: model.to_owned(),
-        provider: None,
+        provider: str_of(extra, "api").map(provider_of),
         finish_reason: None,
         stopped: false,
         usage: Usage::default(),
         elapsed_ms: started.zip(finished).map_or(0, |(s, f)| f.saturating_sub(s)),
         reasoning_ms: int_of(extra, "reasoning_duration").and_then(|n| u64::try_from(n).ok()),
     })
+}
+
+/// The provider behind one of SillyTavern's API names: chat completion
+/// sources, and text completion servers (which all take the place of an
+/// OpenAI-compatible connection here).
+fn provider_of(api: &str) -> ProviderKind {
+    match api.trim().to_ascii_lowercase().as_str() {
+        "openai" => ProviderKind::OpenAi,
+        "claude" => ProviderKind::Anthropic,
+        "makersuite" | "vertexai" => ProviderKind::Gemini,
+        "openrouter" => ProviderKind::OpenRouter,
+        "deepseek" => ProviderKind::DeepSeek,
+        "mistralai" => ProviderKind::Mistral,
+        "xai" => ProviderKind::XAi,
+        "groq" => ProviderKind::Groq,
+        _ => ProviderKind::Custom,
+    }
+}
+
+/// When a card says it was made: SillyTavern's `create_date`, as
+/// `2024-1-2 @15h 4m 5s 6ms`, or in a form [`parse_time`] reads.
+pub fn card_created(payload: &Value) -> Option<u64> {
+    let text = str_of(payload, "create_date")?.trim();
+    let human = text.split_once('@').and_then(|(date, time)| {
+        let mut ymd = date.trim().split('-').map(|n| n.trim().parse::<u32>().ok());
+        let (y, mo, d) = (ymd.next()??, ymd.next()??, ymd.next()??);
+        let mut hms =
+            time.split_whitespace().map(|p| p.trim_end_matches(char::is_alphabetic).parse::<u32>().ok());
+        let mut next = || hms.next().flatten().unwrap_or(0);
+        let (h, mi, s, ms) = (next(), next(), next(), next());
+        to_ms(i64::from(y), mo, d, h, mi, s, ms)
+    });
+    human.or_else(|| parse_time(&Value::String(text.to_owned())))
 }
 
 /// SillyTavern has written dates as milliseconds, ISO 8601, and
@@ -911,6 +953,32 @@ mod tests {
         .join("\n");
         let times: Vec<_> = chat(&file, now).unwrap().messages.iter().map(|m| m.created_at).collect();
         assert_eq!(times, [1_704_207_900_000, 1_704_207_900_000]);
+    }
+
+    #[test]
+    fn the_shown_swipe_has_the_messages_reasoning_times_and_provider() {
+        let file = [
+            r#"{"user_name":"Mo","character_name":"Aki","create_date":"2024-01-02@15h00m00s"}"#,
+            r#"{"name":"Aki","is_user":false,"mes":"Two.","swipe_id":1,"swipes":["One.","Two."],"gen_started":"2024-01-02T15:01:00.000Z","gen_finished":"2024-01-02T15:01:04.000Z","extra":{"api":"claude","model":"c-1","reasoning":"Hm, two.","reasoning_duration":1500},"swipe_info":[{"extra":{"api":"koboldcpp","model":"k","reasoning":"Hm, one."}},{"extra":{}}]}"#,
+        ]
+        .join("\n");
+        let c = chat(&file, 0).unwrap();
+        let [one, two] = &c.messages[0].swipes[..] else { panic!() };
+        assert_eq!((one.reasoning.as_str(), two.reasoning.as_str()), ("Hm, one.", "Hm, two."));
+        let info = two.gen_info.clone().unwrap();
+        assert_eq!(
+            (info.provider, info.elapsed_ms, info.reasoning_ms),
+            (Some(ProviderKind::Anthropic), 4000, Some(1500))
+        );
+        assert_eq!(one.gen_info.clone().unwrap().provider, Some(ProviderKind::Custom));
+    }
+
+    #[test]
+    fn when_a_card_was_made() {
+        let at = |d: &str| card_created(&serde_json::json!({ "create_date": d }));
+        assert_eq!(at("2024-1-2 @15h 4m 5s 6ms"), Some(1_704_207_845_006));
+        assert_eq!(at("2024-01-02T15:04:05.006Z"), Some(1_704_207_845_006));
+        assert_eq!(at("someday"), None);
     }
 
     #[test]

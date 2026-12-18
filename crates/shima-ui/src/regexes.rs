@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::api;
 use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
 use crate::dialog::{Yes, confirm, notify};
+use crate::list::{BY_USE, ListBar, Listing, Pager, no_match};
 use crate::panel::links;
 use crate::recent::recent;
 use crate::socket::Socket;
@@ -61,6 +62,7 @@ pub fn RegexesPage() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let links = links();
     let recent = recent();
+    let listing = Listing::new("regexes", BY_USE, 100);
     // Global ones are used in every chat: they're in your settings.
     let settings = LocalResource::new(move || {
         socket.version(Resource::Settings);
@@ -117,12 +119,21 @@ pub fn RegexesPage() -> impl IntoView {
             </PageHeader>
             <p class="muted small">"Find-and-replace rules for chat messages."</p>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            {move || scripts.get().and_then(Result::ok).is_some_and(|l| !l.is_empty()).then(|| view! { <ListBar listing what="regexes" /> })}
             <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || scripts.get().map(|r| match r {
                     Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                     Ok(list) if list.is_empty() => view! { <p class="muted center">"No regexes yet."</p> }.into_any(),
                     Ok(mut list) => {
                         recent.sort(&mut list, Used::Regex, |s| s.id, None);
+                        if listing.sort() == "name" {
+                            list.sort_by_cached_key(|s| s.name.to_lowercase());
+                        }
+                        listing.search(&mut list, |s| vec![s.name.clone(), summary(s)]);
+                        if list.is_empty() {
+                            return no_match(listing).into_any();
+                        }
+                        let (list, total) = listing.page(list);
                         view! {
                             <ul class="list card flush">
                                 {list.into_iter().map(|s| {
@@ -162,6 +173,7 @@ pub fn RegexesPage() -> impl IntoView {
                                     }
                                 }).collect_view()}
                             </ul>
+                            <Pager listing total />
                             <p class="small"><a href=api::REGEXES_EXPORT_URL download>"Export all"</a></p>
                         }.into_any()
                     }

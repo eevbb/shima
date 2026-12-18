@@ -18,6 +18,7 @@ mod highlight;
 mod history;
 mod inspector;
 mod layout;
+mod list;
 mod logos;
 mod logs;
 mod looks;
@@ -193,6 +194,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
     provide_context(user);
     provide_context(OpenChatCharacter(RwSignal::new(None)));
     recent::provide();
+    list::provide();
     looks::provide::<Theme>();
     looks::provide::<Layout>();
     provide_context(Logout(Callback::new(move |()| {

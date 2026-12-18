@@ -16,6 +16,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 fancy-regex = "0.21.0"
 # Real token counts for OpenAI models (the server; the browser build stays small).
 tiktoken-rs = { version = "0.12.1", optional = true }
+png = "0.18.1"
 
 [features]
 tiktoken = ["dep:tiktoken-rs"]

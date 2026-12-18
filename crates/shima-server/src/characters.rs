@@ -361,9 +361,31 @@ impl CharacterStore {
     ) -> Result<CharacterId, CharacterError> {
         let imported =
             card::import(bytes).map_err(|e| CharacterError::Invalid(format!("not a card: {e}")))?;
-        let avatar = imported.avatar().filter(|a| image_type(a).is_some()).map(std::borrow::Cow::into_owned);
+        // SillyTavern's stand-in for no picture isn't the character's.
+        let avatar = imported
+            .avatar()
+            .filter(|a| image_type(a).is_some() && !shima_core::sillytavern::is_default_picture(a))
+            .map(std::borrow::Cow::into_owned);
         let name = file_name.unwrap_or_else(|| "card".into());
         Ok(self.insert(imported.card, avatar.as_deref(), Some((bytes, name))).await?)
+    }
+
+    /// Set when a character was made and last changed, as they were where
+    /// it was imported from (otherwise it'd be the import's time).
+    pub async fn set_times(
+        &self,
+        id: CharacterId,
+        created_at: u64,
+        updated_at: u64,
+    ) -> Result<(), CharacterError> {
+        let mut entries = self.entries.write().await;
+        let entry = entries.get_mut(&id).ok_or(CharacterError::NotFound)?;
+        let mut meta = entry.meta.clone();
+        meta.created_at = created_at;
+        meta.updated_at = updated_at;
+        storage::write_json(&self.path(id).join("meta.json"), &meta).await?;
+        entry.meta = meta;
+        Ok(())
     }
 
     pub async fn create(&self, fields: CharacterFields) -> Result<CharacterId, CharacterError> {

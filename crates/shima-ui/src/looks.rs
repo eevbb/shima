@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::api;
 use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::dialog::{Yes, confirm};
+use crate::list::{ListBar, Listing, Pager, Sort, no_match};
 use crate::panel::links;
 use crate::socket::Socket;
 use crate::ui::{Actions, Ic, Icon, Menu, MenuItem, PageHeader};
@@ -46,6 +47,8 @@ pub trait Look: api::Library + PartialEq + Send + Sync {
     fn built_in() -> Vec<Self>;
     /// The built-in one it's exactly, if any (the server links them).
     fn built_in_id(&self) -> Option<Uuid>;
+    /// When it was last changed.
+    fn updated_at(&self) -> u64;
     fn chosen(settings: &UserSettings) -> Option<Uuid>;
     fn choose(settings: &mut UserSettings, id: Option<Uuid>);
     /// The stylesheet's variables it sets.
@@ -177,11 +180,14 @@ fn apply<T: Look>(it: &T, keep: bool) {
     }
 }
 
+const LOOK_SORTS: &[Sort] = &[("name", "Name"), ("changed", "Last changed")];
+
 /// A kind's list (a page of its own).
 pub fn looks_page<T: Look>() -> impl IntoView {
     let looks = expect_context::<Looks<T>>();
     let error = RwSignal::new(None::<String>);
     let links = links();
+    let listing = Listing::new(T::PAGE.trim_start_matches('/'), LOOK_SORTS, 100);
     let opened = move |made: Result<T, String>| match made {
         Ok(t) => links.go(&format!("{}/{}", T::PAGE, t.id())),
         Err(e) => error.set(Some(e)),
@@ -234,14 +240,26 @@ pub fn looks_page<T: Look>() -> impl IntoView {
                 </Actions>
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            {move || looks.list.with(|l| l.as_ref().is_some_and(|l| !l.is_empty())).then(|| view! {
+                <ListBar listing what=T::TITLE />
+            })}
             {move || {
                 if looks.list.with(Option::is_none) {
                     return view! { <p class="muted">"Loading…"</p> }.into_any();
                 }
-                let list = looks.list();
+                let mut list = looks.list();
                 if list.is_empty() {
                     return view! { <p class="muted center">{empty.clone()}</p> }.into_any();
                 }
+                // By name, as they come.
+                if listing.sort() == "changed" {
+                    list.sort_by_key(|t| std::cmp::Reverse(t.updated_at()));
+                }
+                listing.search(&mut list, |t| vec![t.name().to_owned()]);
+                if list.is_empty() {
+                    return no_match(listing).into_any();
+                }
+                let (list, total) = listing.page(list);
                 let in_use = looks.in_use_id();
                 view! {
                     <ul class="list card flush looks">
@@ -285,6 +303,7 @@ pub fn looks_page<T: Look>() -> impl IntoView {
                             }
                         }).collect_view()}
                     </ul>
+                    <Pager listing total />
                 }.into_any()
             }}
         </div>

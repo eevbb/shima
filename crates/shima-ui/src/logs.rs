@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::highlight::highlight;
+use crate::list::{ListBar, Listing, Pager, Sort, no_match};
 use crate::logos::ProviderLogo;
 use crate::panel::links;
 use crate::socket::Socket;
@@ -68,6 +69,8 @@ fn facts(s: &LogSummary) -> String {
     }
 }
 
+const LOG_SORTS: &[Sort] = &[("new", "Newest"), ("old", "Oldest")];
+
 #[component]
 pub fn LogsPage() -> impl IntoView {
     let socket = expect_context::<Socket>();
@@ -77,6 +80,7 @@ pub fn LogsPage() -> impl IntoView {
     });
     let error = RwSignal::new(None::<String>);
     let links = links();
+    let listing = Listing::new("logs", LOG_SORTS, 100);
     let empty = move || logs.get().and_then(Result::ok).is_none_or(|l| l.is_empty());
     let clear = move |_| {
         spawn_local(async move {
@@ -95,11 +99,22 @@ pub fn LogsPage() -> impl IntoView {
             </PageHeader>
             <p class="muted small">"The latest requests to providers, as sent, and their responses, as received. Kept until shima restarts."</p>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            {move || (!empty()).then(|| view! { <ListBar listing what="logs" /> })}
             <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || logs.get().map(|r| match r {
                     Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                     Ok(list) if list.is_empty() => view! { <p class="muted center">"No requests yet."</p> }.into_any(),
-                    Ok(list) => view! {
+                    Ok(mut list) => {
+                        // Newest first, as they come.
+                        if listing.sort() == "old" {
+                            list.reverse();
+                        }
+                        listing.search(&mut list, |s| vec![s.connection.clone(), s.model.clone(), what(s.what).to_owned()]);
+                        if list.is_empty() {
+                            return no_match(listing).into_any();
+                        }
+                        let (list, total) = listing.page(list);
+                        view! {
                         <ul class="list card flush logs">
                             {list.into_iter().map(|s| {
                                 let started = s.started_at;
@@ -122,7 +137,8 @@ pub fn LogsPage() -> impl IntoView {
                                 }
                             }).collect_view()}
                         </ul>
-                    }.into_any(),
+                        <Pager listing total />
+                    }.into_any() }
                 })}
             </Transition>
         </div>

@@ -17,6 +17,7 @@ use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::chats::Avatar;
 use crate::dialog::{Yes, confirm};
 use crate::fold::Fold;
+use crate::list::{BY_USE, ListBar, Listing, Pager, matches, no_match};
 use crate::lorebooks::LorebookPicker;
 use crate::message_settings::MessageSettingsCards;
 use crate::panel::links;
@@ -362,7 +363,7 @@ fn PersonasForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
     let edit = move |g: &dyn Fn(&mut UserSettings)| f.edit(g);
     // One persona is open for editing at a time; the rest are one line each.
     let open = RwSignal::new(None::<Uuid>);
-    let filter = RwSignal::new(String::new());
+    let listing = Listing::new("personas", BY_USE, 50);
     let recent = recent();
     let add_persona = move |_| {
         let persona = Persona { id: new_id(), ..Persona::default() };
@@ -373,28 +374,34 @@ fn PersonasForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                 s.persona_id = Some(persona.id);
             }
         });
-        filter.set(String::new());
+        listing.set_query("");
         open.set(Some(persona.id));
     };
     let default_id = move || form.with(|s| s.persona(None).map(|p| p.id));
-    let ids = move || {
-        let q = filter.get().to_lowercase();
+    // Those found, in order, with how many there are; the one open is
+    // always among them.
+    let found = Memo::new(move |_| {
+        let q = listing.query.get();
         let mut ids = form.with(|s| {
             s.personas
                 .iter()
                 .filter(|p| {
-                    q.is_empty()
-                        || open.get() == Some(p.id)
-                        || p.name.to_lowercase().contains(&q)
-                        || p.description.to_lowercase().contains(&q)
+                    open.get() == Some(p.id) || matches(&q, [p.name.as_str(), p.description.as_str()])
                 })
                 .map(|p| p.id)
                 .collect::<Vec<_>>()
         });
         recent.sort(&mut ids, Used::Persona, |id| *id, default_id());
-        ids
-    };
-    let many = move || form.with(|s| s.personas.len() > 5);
+        if listing.sort() == "name" {
+            form.with(|s| {
+                let name = |id: &Uuid| s.personas.iter().find(|p| p.id == *id).map(|p| p.name.to_lowercase());
+                ids.sort_by_cached_key(name);
+            });
+        }
+        listing.page(ids)
+    });
+    let ids = move || found.get().0;
+    let any = move || form.with(|s| !s.personas.is_empty());
 
     view! {
         <PageHeader>
@@ -407,15 +414,7 @@ fn PersonasForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
         {move || form.with(|s| s.personas.is_empty()).then(|| view! {
             <p class="muted center">{format!("No personas yet: characters call you {}.", user.username)}</p>
         })}
-        {move || many().then(|| view! {
-            <input
-                type="search"
-                placeholder="Find a persona"
-                aria-label="Find a persona"
-                prop:value=filter
-                on:input=move |ev| filter.set(event_target_value(&ev))
-            />
-        })}
+        {move || any().then(|| view! { <ListBar listing what="personas" /> })}
         <ul class="personas">
             <For
                 each=ids
@@ -425,7 +424,8 @@ fn PersonasForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
                 }
             />
         </ul>
-        {move || (many() && ids().is_empty()).then(|| view! { <p class="muted small">"No persona matches."</p> })}
+        {move || (any() && ids().is_empty()).then(|| no_match(listing))}
+        {move || view! { <Pager listing total=found.get().1 /> }}
     }
 }
 

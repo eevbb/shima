@@ -97,9 +97,12 @@ fn folder(dir: &Path) -> BTreeMap<String, PathBuf> {
         (
             "group chats/Tavern - 1.jsonl",
             lines(&[
-                json!({"name": "Kit", "is_user": true, "mes": "Evening.", "force_avatar": "User Avatars/kit.png"}),
-                json!({"name": "Bo", "is_user": false, "mes": "Evening!", "original_avatar": "Bo.png"}),
-                json!({"name": "Cy", "is_user": false, "mes": "Hm.", "original_avatar": "Cy.png"}),
+                json!({"name": "Kit", "is_user": true, "mes": "Evening.", "force_avatar": "User Avatars/kit.png",
+                    "send_date": "2024-03-01T20:00:00.000Z"}),
+                json!({"name": "Bo", "is_user": false, "mes": "Evening!", "original_avatar": "Bo.png",
+                    "send_date": "2024-03-01T20:01:00.000Z"}),
+                json!({"name": "Cy", "is_user": false, "mes": "Hm.", "original_avatar": "Cy.png",
+                    "send_date": "2024-03-01T20:02:00.000Z"}),
             ]),
         ),
         ("group chats/stray.jsonl", lines(&[json!({"name": "Bo", "mes": "Lost."})])),
@@ -200,6 +203,16 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     let cast: Vec<_> = group.header.cast.iter().map(|m| (m.character_id, m.muted, m.chance)).collect();
     assert_eq!(cast, [(bo, false, 80), (cy, true, 50)], "talkativeness is the chance, half by default");
     assert!(matches!(group.messages[2].author, Author::Character { character_id: Some(c), .. } if c == cy));
+
+    // Times are the chats' own, not the import's: the group chat (with no
+    // date of its own) began with its first message, and its characters
+    // were last active in it.
+    let march = 1_709_323_200_000;
+    let summary = chats.iter().find(|c| c.title == "Tavern - 1").unwrap();
+    assert_eq!((summary.created_at, summary.updated_at), (march, march + 120_000));
+    let listed = state.characters.list().await;
+    let cy_listed = listed.iter().find(|c| c.id == cy).unwrap();
+    assert_eq!((cy_listed.created_at, cy_listed.updated_at), (march, march + 120_000));
 
     // Again: everything is here already.
     let (plan, shown) = analyze(&files, &Existing::of(&state, &user).await);

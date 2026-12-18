@@ -427,6 +427,14 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 .dot.ok { background: var(--ok); }
 .dot.bad { background: var(--error); }
 .search { width: 180px; }
+/* Above a list: its search, other ways to narrow it, and its order. */
+.list-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.list-bar .search { flex: 1 1 12rem; width: auto; min-width: 0; }
+.list-bar .list-sort { width: auto; }
+/* Below a list: its pages. */
+.pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2); }
+.pager-size { flex-direction: row; align-items: center; gap: var(--sp-2); }
+.pager-size select { width: auto; }
 
 /* Avatars: every character and persona picture. A place sets --avatar (the
    width); the shape comes from --avatar-ratio (width / height) and
@@ -506,7 +514,7 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 .character-head { flex-direction: row; align-items: flex-start; gap: var(--sp-4); }
 .tile:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 /* A character opened from the list takes its place (the list stays, hidden). */
-.characters.selected > .page-head, .characters.selected .characters-list { display: none; }
+.characters.selected > .page-head, .characters.selected > .list-bar, .characters.selected .characters-list { display: none; }
 .avatar-upload { cursor: pointer; }
 .avatar-upload .avatar { --avatar: 120px; }
 /* Personas: one line each, the open one below its line. */
@@ -1020,7 +1028,8 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
   .messages { padding: var(--sp-1) var(--messages-pad) var(--sp-3); }
   .composer-wrap { padding-left: var(--sp-2); padding-right: var(--sp-2); }
   .character-head { flex-direction: column; align-items: center; }
-  .search { width: 100%; order: 5; }
+  .list-bar .search { flex-basis: 100%; }
+  .row.wrap > .search { width: 100%; order: 5; }
 }
 
 /* Themes and layouts (looks.rs). */

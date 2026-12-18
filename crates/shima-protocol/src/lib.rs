@@ -510,6 +510,19 @@ pub mod settings {
         pub layout_id: Option<Uuid>,
         /// What messages show, and their actions.
         pub messages: crate::messages::MessageSettings,
+        /// How each list page is sorted and paged, by the list's name.
+        pub lists: std::collections::BTreeMap<String, ListPrefs>,
+    }
+
+    /// How a list page is sorted and paged; its own default when unset.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct ListPrefs {
+        /// The name of the sort chosen.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub sort: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<u32>,
     }
 
     impl UserSettings {
@@ -536,6 +549,7 @@ pub mod settings {
         theme_id: Option<Uuid>,
         layout_id: Option<Uuid>,
         messages: crate::messages::MessageSettings,
+        lists: std::collections::BTreeMap<String, ListPrefs>,
         /// Before personas: one name and description.
         display_name: String,
         persona: String,
@@ -567,6 +581,7 @@ pub mod settings {
                 theme_id: s.theme_id,
                 layout_id: s.layout_id,
                 messages: s.messages.normalized(),
+                lists: s.lists,
             }
         }
     }

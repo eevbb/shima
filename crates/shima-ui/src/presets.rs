@@ -26,6 +26,7 @@ use crate::chats::{cast_avatar, chat_list};
 use crate::dialog::{Yes, confirm};
 use crate::fold::Fold;
 use crate::inspector::PromptInspector;
+use crate::list::{BY_USE, ListBar, Listing, Pager, no_match};
 use crate::panel::links;
 use crate::recent::recent;
 use crate::regexes::RegexPicker;
@@ -52,6 +53,7 @@ pub fn PresetsPage() -> impl IntoView {
     let links = links();
     let open = move |p: Preset| links.go(&format!("/presets/{}", p.id));
     let recent = recent();
+    let listing = Listing::new("presets", BY_USE, 100);
 
     let create = move |_| {
         spawn_local(async move {
@@ -92,6 +94,7 @@ pub fn PresetsPage() -> impl IntoView {
             </PageHeader>
             <p class="muted small">"A preset decides what goes into the prompt, in what order, and the sampling settings."</p>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            {move || presets.get().and_then(Result::ok).is_some_and(|l| !l.is_empty()).then(|| view! { <ListBar listing what="presets" /> })}
             <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || {
                     let active = settings.get().and_then(Result::ok).and_then(|s| s.preset_id);
@@ -101,6 +104,14 @@ pub fn PresetsPage() -> impl IntoView {
                             // With no choice saved, the first preset is used.
                             let active = active.filter(|id| list.iter().any(|p| p.id == *id)).or(list.first().map(|p| p.id));
                             recent.sort(&mut list, Used::Preset, |p| p.id, active);
+                            if listing.sort() == "name" {
+                                list.sort_by_cached_key(|p| p.name.to_lowercase());
+                            }
+                            listing.search(&mut list, |p| vec![p.name.clone()]);
+                            if list.is_empty() {
+                                return no_match(listing).into_any();
+                            }
+                            let (list, total) = listing.page(list);
                             view! {
                                 <ul class="list card flush">
                                     {list.into_iter().map(|p| {
@@ -150,6 +161,7 @@ pub fn PresetsPage() -> impl IntoView {
                                         }
                                     }).collect_view()}
                                 </ul>
+                                <Pager listing total />
                             }.into_any()
                         }
                     })

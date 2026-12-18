@@ -19,6 +19,7 @@ use crate::api::{self, SaveError, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec, download_saved};
 use crate::dialog::{Yes, confirm};
 use crate::fold::Fold;
+use crate::list::{BY_USE, ListBar, Listing, Pager, no_match};
 use crate::panel::links;
 use crate::recent::recent;
 use crate::socket::Socket;
@@ -38,6 +39,7 @@ pub fn LorebooksPage() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let links = links();
     let recent = recent();
+    let listing = Listing::new("lorebooks", BY_USE, 100);
     let open = move |s: LorebookSummary| {
         links.go(&format!("/lorebooks/{}", s.id));
     };
@@ -77,11 +79,22 @@ pub fn LorebooksPage() -> impl IntoView {
                 "Entries are added to the prompt when their keywords come up in the chat."
             </p>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
+            {move || books.get().and_then(Result::ok).is_some_and(|l| !l.is_empty()).then(|| view! { <ListBar listing what="lorebooks" /> })}
             <Transition fallback=|| view! { <p class="muted">"Loading…"</p> }>
                 {move || books.get().map(|r| match r {
                     Err(e) => view! { <p class="error">{e}</p> }.into_any(),
                     Ok(list) if list.is_empty() => view! { <p class="muted center">"No lorebooks yet."</p> }.into_any(),
-                    Ok(mut list) => { recent.sort(&mut list, Used::Lorebook, |b| b.id, None); view! {
+                    Ok(mut list) => {
+                        recent.sort(&mut list, Used::Lorebook, |b| b.id, None);
+                        if listing.sort() == "name" {
+                            list.sort_by_cached_key(|b| b.name.to_lowercase());
+                        }
+                        listing.search(&mut list, |b| vec![b.name.clone(), b.description.clone()]);
+                        if list.is_empty() {
+                            return no_match(listing).into_any();
+                        }
+                        let (list, total) = listing.page(list);
+                        view! {
                         <ul class="list card flush">
                             {list.into_iter().map(|b| {
                                 let id = b.id;
@@ -106,6 +119,7 @@ pub fn LorebooksPage() -> impl IntoView {
                                 }
                             }).collect_view()}
                         </ul>
+                        <Pager listing total />
                     }.into_any() }
                 })}
             </Transition>

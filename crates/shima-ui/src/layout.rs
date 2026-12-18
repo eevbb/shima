@@ -26,6 +26,9 @@ impl Look for Layout {
     fn built_in_id(&self) -> Option<Uuid> {
         self.built_in
     }
+    fn updated_at(&self) -> u64 {
+        self.updated_at
+    }
     fn name(&self) -> &str {
         &self.name
     }

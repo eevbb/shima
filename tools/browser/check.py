@@ -4000,6 +4000,48 @@ def st_folder():
     return root
 
 
+def check_lists(s, ids):
+    print(f"- {s.name} lists: pages, search and order")
+    page, f, w = s.page, s.failures, s.where("lists")
+    api = s.context.request
+    made = [api.post("/api/chats", data={"characters": [ids["aki"]], "title": f"Paged {i:02}"}).json()["id"]
+            for i in range(30)]
+    s.goto("/?q=Paged")
+    titles = page.locator("ul.list .chat-row-title .muted")
+    pager = page.locator(".pager")
+    pager.wait_for(timeout=5000)
+    f.check(w, titles.count() == 30 and "1–30 of 30" in pager.inner_text(), f"a search finds them, all on a page ({pager.inner_text()!r})")
+    f.check(w, titles.first.inner_text() == "Paged 29", "the last active first")
+
+    pager.locator("select").select_option("25")
+    page.wait_for_function("document.querySelectorAll('ul.list .chat-row-title').length === 25", timeout=5000)
+    f.check(w, "1–25 of 30" in pager.inner_text(), f"25 on a page ({pager.inner_text()!r})")
+    pager.locator("button", has_text="Next").click()
+    page.wait_for_function("new URLSearchParams(location.search).get('page') === '2'", timeout=5000)
+    f.check(w, titles.count() == 5 and "26–30 of 30" in pager.inner_text(), "the next page, in the address")
+    s.shot("lists-paged", whole=False)
+
+    page.locator(".list-bar .list-sort").select_option("title")
+    page.wait_for_function("!new URLSearchParams(location.search).get('page')", timeout=5000)
+    f.check(w, titles.first.inner_text() == "Paged 00", "another order, from the first page")
+    page.locator(".list-bar input.search").fill("paged 07")
+    page.wait_for_function("document.querySelectorAll('ul.list .chat-row-title').length === 1", timeout=5000)
+    f.check(w, titles.first.inner_text() == "Paged 07", "every word searched for is found")
+    page.locator(".list-bar input.search").fill("paged nothing")
+    page.locator(".stack", has_text="Nothing matches").first.wait_for(timeout=5000)
+
+    # Saved: back again, it's as it was left.
+    s.goto("/?q=Paged")
+    pager.wait_for(timeout=5000)
+    f.check(w, titles.count() == 25 and titles.first.inner_text() == "Paged 00", "the order and page size are kept")
+    pager.locator("select").select_option("100")
+    page.locator(".list-bar .list-sort").select_option("active")
+    page.wait_for_function("document.querySelectorAll('ul.list .chat-row-title').length === 30", timeout=5000)
+    for chat in made:
+        api.delete(f"/api/chats/{chat}")
+    s.no_errors("lists")
+
+
 def check_st_import(s, ids):
     print(f"- {s.name} import from SillyTavern")
     page, f, w = s.page, s.failures, s.where("SillyTavern import")
@@ -4282,7 +4324,7 @@ CHECKS = [
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info, check_group_chat,
     check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_logs, check_theme_gallery, check_layout_gallery, check_layouts, check_message_settings, check_reasoning,
-    check_summaries, check_st_import,
+    check_summaries, check_st_import, check_lists,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}
