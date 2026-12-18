@@ -495,7 +495,21 @@ pub fn group_chat(text: &str, now: u64) -> Result<Chat, ImportError> {
 
 fn read_chat(text: &str, now: u64, header_needed: bool) -> Result<Chat, ImportError> {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty()).peekable();
-    let first: Value = serde_json::from_str(lines.peek().ok_or_else(|| format("the file is empty"))?)?;
+    // A group chat with no messages yet may be an empty file.
+    let Some(first) = lines.peek() else {
+        return if header_needed {
+            Err(format("the file is empty"))
+        } else {
+            Ok(Chat {
+                user_name: "You".to_owned(),
+                character_name: String::new(),
+                created_at: None,
+                metadata: Map::new(),
+                messages: Vec::new(),
+            })
+        };
+    };
+    let first: Value = serde_json::from_str(first)?;
     let headerless = first.get("mes").is_some();
     let named = first.get("user_name").is_some() || first.get("character_name").is_some();
     if (headerless && header_needed) || (!headerless && !named) {

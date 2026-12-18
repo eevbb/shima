@@ -547,6 +547,10 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
                 continue;
             }
         };
+        if chat.messages.is_empty() {
+            shown.empty_chats.push(title);
+            continue;
+        }
         let who = by_file(&format!("{folder_name}.png"))
             .map(CharacterRef::Planned)
             .or_else(|| by_name(&chat.character_name));
@@ -605,11 +609,6 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
                 shown.already_imported.push(title);
                 continue;
             }
-            if cast.is_empty() {
-                let why = ("Characters missing", format!("group “{}”", group.name));
-                unreadable.push(skipped(&chat_path, why));
-                continue;
-            }
             let chat = match std::fs::read_to_string(chat_file)
                 .map_err(|e| (UNREAD, reason(e)))
                 .and_then(|t| sillytavern::group_chat(&t, 0).map_err(|e| (NOT_A_CHAT, reason(e))))
@@ -620,6 +619,15 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
                     continue;
                 }
             };
+            if chat.messages.is_empty() {
+                shown.empty_chats.push(title);
+                continue;
+            }
+            if cast.is_empty() {
+                let why = ("Characters missing", format!("group “{}”", group.name));
+                unreadable.push(skipped(&chat_path, why));
+                continue;
+            }
             let mut metadata = chat.metadata.clone();
             if metadata.is_empty()
                 && let Some(Value::Object(m)) = group.past_metadata.get(id)

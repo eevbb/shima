@@ -3994,8 +3994,11 @@ def st_folder():
             {"name": "Wren", "is_user": False, "mes": "The tide is out.", "send_date": "2024-01-02T15:00:00.000Z"},
             {"name": "Mo", "is_user": True, "mes": "Then we walk.", "send_date": "2024-01-02T15:01:00.000Z"},
             {"name": "Mo", "is_user": True, "is_system": True, "mes": "(An aside.)", "send_date": "2024-01-02T15:02:00.000Z"}),
-        "chats/Gone/Gone - 1.jsonl": lines({"user_name": "Mo", "character_name": "Nobody"}),
-        "chats/Lost/Lost - 1.jsonl": lines({"user_name": "Mo", "character_name": "Nobody else"}),
+        "chats/Gone/Gone - 1.jsonl": lines({"user_name": "Mo", "character_name": "Nobody"},
+                                           {"name": "Nobody", "is_user": False, "mes": "Hi."}),
+        "chats/Lost/Lost - 1.jsonl": lines({"user_name": "Mo", "character_name": "Nobody else"},
+                                           {"name": "Nobody else", "is_user": False, "mes": "Hi."}),
+        "chats/Wren/Wren - unsaid.jsonl": lines({"user_name": "Mo", "character_name": "Wren"}),
         "groups/1700.json": json.dumps({"id": "1700", "name": "Harbor crew", "members": ["Wren.png", "Fen.png"],
                                         "chats": ["Harbor crew - 1"], "activation_strategy": 1}),
         "group chats/Harbor crew - 1.jsonl": lines(
@@ -4138,6 +4141,7 @@ def check_st_import(s, ids):
             f"new characters, and the one already here ({text!r})")
     f.check(w, "Aki" in plan.text_content(), "which, by name, in a foldout")
     f.check(w, "1 chat and 1 group chat" in text and "1 lorebook" in text, f"its chats and lorebooks ({text!r})")
+    f.check(w, "1 chat skipped because it has no messages" in text, f"chats without messages are skipped, and said so ({text!r})")
     notes = page.locator(".st-import section", has_text="Lost or changed").inner_text()
     f.check(w, all(t in notes for t in ["Author's notes", "Character's notes", "Entry trigger chances", "Groups"]),
             f"it says what won't come over as it was ({notes!r})")

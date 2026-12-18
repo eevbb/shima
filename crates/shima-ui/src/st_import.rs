@@ -379,6 +379,7 @@ fn PlanView(plan: ImportPlan, run: impl Fn() + 'static, cancel: impl Fn() + 'sta
                 <li>
                     <strong>{chats}</strong>
                     {skipped(plan.already_imported.clone(), "chat", "chats", ("it was imported before", "they were imported before"))}
+                    {skipped(plan.empty_chats.clone(), "chat", "chats", ("it has no messages", "they have no messages"))}
                 </li>
                 <li>
                     <strong>{count(plan.personas, "persona", "personas")}</strong>

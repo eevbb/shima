@@ -86,11 +86,20 @@ fn folder(dir: &Path) -> BTreeMap<String, PathBuf> {
                 json!({"name": "Mo", "is_user": true, "is_system": true, "mes": "(Aside.)"}),
             ]),
         ),
-        ("chats/Gone/Gone - x.jsonl", lines(&[json!({"user_name": "Mo", "character_name": "Nobody"})])),
+        (
+            "chats/Gone/Gone - x.jsonl",
+            lines(&[
+                json!({"user_name": "Mo", "character_name": "Nobody"}),
+                json!({"name": "Nobody", "is_user": false, "mes": "Hi."}),
+            ]),
+        ),
+        // Without messages: skipped, and said so.
+        ("chats/Aki/Aki - unsaid.jsonl", lines(&[json!({"user_name": "Mo", "character_name": "Aki"})])),
+        ("group chats/Tavern - 2.jsonl", vec![]),
         (
             "groups/1.json",
             json!({"id": "1", "name": "Tavern", "members": ["Bo.png", "Cy.png", "Zed.png"],
-            "disabled_members": ["Cy.png"], "chats": ["Tavern - 1"], "activation_strategy": 0})
+            "disabled_members": ["Cy.png"], "chats": ["Tavern - 1", "Tavern - 2"], "activation_strategy": 0})
             .to_string()
             .into_bytes(),
         ),
@@ -137,6 +146,7 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     assert_eq!((shown.personas, shown.reused_personas.as_slice()), (1, &["Mo".to_owned()][..]));
     assert_eq!((shown.lorebooks, shown.global_lorebooks.as_slice()), (2, &["Realm".to_owned()][..]));
     assert_eq!((shown.chats, shown.group_chats, shown.already_imported.len()), (2, 1, 0));
+    assert_eq!(shown.empty_chats, ["Aki - unsaid", "Tavern - 2"]);
     let bad: Vec<_> = shown.unreadable.iter().map(|u| u.path.as_str()).collect();
     assert_eq!(bad, ["chats/Gone/Gone - x.jsonl", "group chats/stray.jsonl"], "{:?}", shown.unreadable);
     let gone = &shown.unreadable[0];

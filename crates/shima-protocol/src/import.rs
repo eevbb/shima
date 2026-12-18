@@ -119,6 +119,9 @@ pub struct ImportPlan {
     pub group_chats: usize,
     /// Chats imported before: skipped.
     pub already_imported: Vec<String>,
+    /// Chats without messages: skipped.
+    #[serde(default)]
+    pub empty_chats: Vec<String>,
     pub left_out: Vec<LeftOut>,
     pub unreadable: Vec<Unreadable>,
 }
