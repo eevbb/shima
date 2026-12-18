@@ -1285,6 +1285,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let editing = Memo::new(move |_| ctx.drafts.with(|d| d.contains_key(&id)));
     let swipe = message.current().clone();
     let (active, count, rev) = (message.active, message.swipes.len(), message.rev);
+    let hidden = message.hidden;
     let links = links();
     let is_first =
         move || ctx.view.chat.with(|c| c.as_ref().and_then(|c| c.messages.first()).map(|m| m.id)) == Some(id);
@@ -1399,6 +1400,14 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             ),
             MessageAction::AddAbove => Some(MenuItem::new(label, icon, move || ctx.insert_above(id))),
             MessageAction::Branch => Some(MenuItem::new(label, icon, branch)),
+            MessageAction::Hide => {
+                let set = move || ctx.run(ChatCommand::SetHidden { message_id: id, hidden: !hidden });
+                Some(if hidden {
+                    MenuItem::new("Show in the prompt", Ic::Eye, set)
+                } else {
+                    MenuItem::new(label, icon, set)
+                })
+            }
             // Swipes belong to the last message (the one replies swipe).
             MessageAction::DeleteSwipe => (count > 1 && is_last.get_untracked()).then(|| {
                 MenuItem::new(label, icon, move || {
@@ -1618,6 +1627,11 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                         <span class="muted small nowrap" title=time_title.clone()>{move || ago(created)}</span>
                     })}
                     {gen_info.as_ref().map(|g| reply_icons(g, shows(Detail::Provider), shows(Detail::StopReason)))}
+                    {hidden.then(|| view! {
+                        <span class="msg-hidden muted small nowrap" title="Hidden from the prompt: replies and summaries leave it out">
+                            <Icon icon=Ic::EyeOff />"Hidden"
+                        </span>
+                    })}
                     <span class="actions">
                         {buttons}
                         {move || has_menu().then(|| view! { <Menu items=menu title="More for this message" /> })}
@@ -1629,7 +1643,8 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     };
 
     view! {
-        <article class="msg" class:char=is_character class:user=!is_character class:editing=editing data-msg=id.to_string()
+        <article class="msg" class:char=is_character class:user=!is_character class:editing=editing
+            class:hidden-msg=hidden data-msg=id.to_string()
             node_ref=drag.article
             on:touchstart=move |ev| drag.down(&ev, is_last.get_untracked() && ctx.swipeable().is_some())
             on:touchend=move |ev| drag.up(&ctx, &ev)

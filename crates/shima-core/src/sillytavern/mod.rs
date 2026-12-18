@@ -514,12 +514,17 @@ fn read_chat(text: &str, now: u64, header_needed: bool) -> Result<Chat, ImportEr
         },
         messages: Vec::new(),
     };
-    let mut last = chat.created_at.unwrap_or(now);
+    // Times only go forward; a message without one takes the one before.
+    let mut last = chat.created_at;
     for (i, line) in lines.enumerate() {
         let m: Value = serde_json::from_str(line)
             .map_err(|e| format(format!("message {} isn't valid JSON: {e}", i + 1)))?;
-        let at = m.get("send_date").and_then(parse_time).unwrap_or(last).max(last);
-        last = at;
+        let at = match (m.get("send_date").and_then(parse_time), last) {
+            (Some(t), Some(l)) => t.max(l),
+            (Some(t), None) => t,
+            (None, l) => l.unwrap_or(now),
+        };
+        last = Some(at);
         chat.messages.push(chat_message(&m, at));
     }
     Ok(chat)
@@ -895,6 +900,17 @@ mod tests {
         assert_eq!(c.messages[1].created_at, 1_704_207_900_000);
         assert_eq!(c.messages[2].swipes[0].reasoning, "hm");
         assert!(chat(r#"{"name":"Aki","mes":"x"}"#, 0).is_err());
+
+        // Without the chat's own date, its messages' are still theirs.
+        let now = 1_800_000_000_000;
+        let file = [
+            r#"{"user_name":"Mo","character_name":"Aki","chat_metadata":{}}"#,
+            r#"{"name":"Aki","is_user":false,"send_date":"2024-01-02T15:05:00.000Z","mes":"Hi."}"#,
+            r#"{"name":"Mo","is_user":true,"mes":"Hey."}"#,
+        ]
+        .join("\n");
+        let times: Vec<_> = chat(&file, now).unwrap().messages.iter().map(|m| m.created_at).collect();
+        assert_eq!(times, [1_704_207_900_000, 1_704_207_900_000]);
     }
 
     #[test]

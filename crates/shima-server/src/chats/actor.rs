@@ -660,6 +660,14 @@ impl Actor {
                 self.check_not_generating_into(message_id)?;
                 self.commit(vec![ChatOp::MessageDeleted { message_id }], by).await
             }
+            ChatCommand::SetHidden { message_id, hidden } => {
+                let m = self.chat.message(message_id).ok_or("That message no longer exists.")?;
+                if m.hidden == hidden {
+                    return Ok(());
+                }
+                self.check_not_generating_into(message_id)?;
+                self.commit(vec![ChatOp::HiddenSet { message_id, hidden }], by).await
+            }
             ChatCommand::DeleteFrom { message_id } => {
                 let start = self.chat.index_of(message_id).ok_or("That message no longer exists.")?;
                 let doomed: Vec<MessageId> = self.chat.messages[start..].iter().map(|m| m.id).collect();
@@ -1108,7 +1116,7 @@ impl Actor {
             .map(|(m, text)| {
                 // A reply by several has their names in it already.
                 let name = if matches!(m.author, Author::Cast { .. }) { "" } else { m.author.name() };
-                HistoryEntry { role: role_of(&m.author), name, text }
+                HistoryEntry { role: role_of(&m.author), name, text, hidden: m.hidden }
             })
             .collect();
         let lore: Vec<LoreSource<'_>> =

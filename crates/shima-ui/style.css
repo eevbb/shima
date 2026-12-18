@@ -767,6 +767,10 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
 .summary-parts ul { list-style: none; margin: var(--sp-2) 0 0; padding-left: var(--sp-3); border-left: 2px solid var(--border); }
 .msg header { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--control-sm); }
 .msg .name { font-weight: 600; }
+/* Hidden from the prompt: faded, and marked. */
+.msg.hidden-msg .msg-content, .msg.hidden-msg .msg-side { opacity: 0.55; }
+.msg-hidden { display: inline-flex; align-items: center; gap: 2px; }
+.msg-hidden .ico { width: 14px; height: 14px; }
 .msg.user .name { color: var(--accent); }
 /* Message text, in the theme's message font and colors. */
 .msg .text { font-family: var(--chat-font); font-size: var(--chat-size); }

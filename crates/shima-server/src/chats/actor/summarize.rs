@@ -31,7 +31,7 @@ use shima_protocol::chat::{
 };
 use shima_protocol::connections::ProviderKind;
 use shima_protocol::logs::{LogState, LogWhat};
-use shima_protocol::presets::{AssembledPrompt, SummaryFix};
+use shima_protocol::presets::{AssembledPrompt, PartSource, SummaryFix};
 use shima_protocol::ws::ServerMsg;
 use shima_providers::{ChatMessage, ChatRequest, Completion, ReplyOptions, Sampling, Wire};
 use tokio::sync::oneshot;
@@ -270,13 +270,27 @@ fn instructions(template: &str, ctx: &PromptContext) -> String {
 }
 
 impl Actor {
-    /// The messages' tokens, as the prompt counts them.
+    /// The messages' tokens, as the prompt counts them (none for hidden
+    /// ones, which it doesn't send).
     fn message_costs(&self, ctx: &PromptContext) -> Vec<usize> {
         self.chat
             .messages
             .iter()
-            .map(|m| tokens::count(ctx.tokenizer, m.text()) + tokens::MESSAGE_OVERHEAD)
+            .map(
+                |m| {
+                    if m.hidden {
+                        0
+                    } else {
+                        tokens::count(ctx.tokenizer, m.text()) + tokens::MESSAGE_OVERHEAD
+                    }
+                },
+            )
             .collect()
+    }
+
+    /// Whether a stretch has a message to summarize: one not hidden.
+    fn has_shown(&self, r: &Range<usize>) -> bool {
+        self.chat.messages[r.clone()].iter().any(|m| !m.hidden)
     }
 
     /// The summaries standing on their own, with their tokens.
@@ -290,10 +304,23 @@ impl Actor {
 
     /// What an automatic run would summarize now (see [`lazy_range`]).
     fn lazy(&self, ctx: &PromptContext, prompt: &AssembledPrompt) -> Option<Range<usize>> {
+        if prompt.uncovered_dropped == 0 {
+            return None;
+        }
         let costs = self.message_costs(ctx);
         let n = costs.len();
-        let cut = n - prompt.history_used.min(n);
+        // Where the messages sent start.
+        let cut = prompt
+            .parts
+            .iter()
+            .filter_map(|p| match p.source {
+                PartSource::History { index } => Some(index),
+                _ => None,
+            })
+            .min()
+            .unwrap_or(n);
         lazy_range(&self.chat.summary_gaps(n), &costs, cut, Sizes::of(ctx).content)
+            .filter(|r| self.has_shown(r))
     }
 
     /// Rewrite `id` if it's out of date, or cut short and `sent` (the
@@ -324,7 +351,12 @@ impl Actor {
             let pieces =
                 to_cover(gaps, &costs, prompt.history_room, prompt.breakdown.summaries, Sizes::of(ctx));
             let id = |i: usize| self.chat.messages[i].id;
-            jobs.extend(pieces.into_iter().map(|r| Job::New { from: id(r.start), to: id(r.end - 1) }));
+            jobs.extend(
+                pieces
+                    .into_iter()
+                    .filter(|r| self.has_shown(r))
+                    .map(|r| Job::New { from: id(r.start), to: id(r.end - 1) }),
+            );
         }
         jobs
     }
@@ -461,6 +493,9 @@ impl Actor {
         let mut lines = Vec::new();
         for i in range {
             let m = &self.chat.messages[i];
+            if m.hidden {
+                continue;
+            }
             let text = rules.apply(m.text(), Purpose::Prompt, m.author.is_character(), n - 1 - i, &mut env);
             let text = text.trim();
             if !text.is_empty() {

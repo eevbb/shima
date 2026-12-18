@@ -21,6 +21,8 @@ const SENDING_AT_ONCE: usize = 4;
 #[derive(Debug, Clone, PartialEq)]
 enum Stage {
     Choose,
+    /// Finding SillyTavern's files in what was chosen.
+    Reading,
     /// What was chosen holds several SillyTavern folders: which one, by
     /// its path and how many files it has to import.
     Pick(Vec<(String, usize)>),
@@ -93,6 +95,9 @@ fn place_count(n: usize, place: Place) -> String {
 pub fn ImportPage() -> impl IntoView {
     let stage = RwSignal::new(Stage::Choose);
     let error = RwSignal::new(None::<String>);
+    // Between choosing to choose and the folder coming in: the browser
+    // can take a while to list a big one.
+    let waiting = RwSignal::new(false);
     // The folders found in what was chosen; files can't go in signals.
     let found = StoredValue::new_local(Vec::<Found>::new());
     // Files that couldn't be sent, shown with the plan.
@@ -144,8 +149,8 @@ pub fn ImportPage() -> impl IntoView {
             }))
             .buffer_unordered(SENDING_AT_ONCE);
             while let Some((path, result)) = sending.next().await {
-                if let Err(reason) = result {
-                    failed.push(Unreadable { path, reason });
+                if let Err(e) = result {
+                    failed.push(Unreadable::new(path, "Couldn't be sent", Some(e)));
                 }
                 done += 1;
                 stage.set(Stage::Sending { done, total });
@@ -169,13 +174,7 @@ pub fn ImportPage() -> impl IntoView {
         });
     };
 
-    let chosen = move |ev: leptos::ev::Event| {
-        let Some(input) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else {
-            return;
-        };
-        let Some(list) = input.files() else { return };
-        let files: Vec<web_sys::File> = (0..list.length()).filter_map(|i| list.get(i)).collect();
-        input.set_value("");
+    let read = move |files: &[web_sys::File]| {
         let paths: Vec<String> = files
             .iter()
             .map(|f| {
@@ -191,10 +190,13 @@ pub fn ImportPage() -> impl IntoView {
             .map(|(root, picked)| (root, picked.into_iter().map(|(i, p)| (p, files[i].clone())).collect()))
             .collect();
         match folders.len() {
-            0 => error.set(Some(
-                "There's no SillyTavern data in that folder. Choose data/default-user in SillyTavern's folder."
-                    .into(),
-            )),
+            0 => {
+                error.set(Some(
+                    "There's no SillyTavern data in that folder. Choose data/default-user in SillyTavern's folder."
+                        .into(),
+                ));
+                stage.set(Stage::Choose);
+            }
             n => {
                 let shown = folders.iter().map(|(root, files)| (root.clone(), files.len())).collect();
                 found.set_value(folders);
@@ -207,6 +209,19 @@ pub fn ImportPage() -> impl IntoView {
         }
     };
 
+    let chosen = move |ev: leptos::ev::Event| {
+        let Some(input) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else {
+            return;
+        };
+        let Some(list) = input.files() else { return };
+        let files: Vec<web_sys::File> = (0..list.length()).filter_map(|i| list.get(i)).collect();
+        input.set_value("");
+        waiting.set(false);
+        error.set(None);
+        stage.set(Stage::Reading);
+        // Shown before the files are gone through, which takes a moment.
+        request_animation_frame(move || request_animation_frame(move || read(&files)));
+    };
     let run = move |id: Uuid| {
         error.set(None);
         spawn_local(async move {
@@ -231,7 +246,10 @@ pub fn ImportPage() -> impl IntoView {
             <PageHeader><h1>"Import from SillyTavern"</h1></PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
             {move || match stage.get() {
-                Stage::Choose => view! { <Choose chosen /> }.into_any(),
+                Stage::Choose => view! { <Choose chosen waiting /> }.into_any(),
+                Stage::Reading => view! {
+                    <section class="card stack"><p>"Reading the folder…"</p><progress></progress></section>
+                }.into_any(),
                 Stage::Pick(folders) => view! { <Pick folders send /> }.into_any(),
                 Stage::Sending { done, total } => view! {
                     <section class="card stack">
@@ -256,7 +274,7 @@ pub fn ImportPage() -> impl IntoView {
 }
 
 #[component]
-fn Choose(chosen: impl Fn(leptos::ev::Event) + 'static) -> impl IntoView {
+fn Choose(chosen: impl Fn(leptos::ev::Event) + 'static, waiting: RwSignal<bool>) -> impl IntoView {
     view! {
         <section class="card stack">
             <p>
@@ -271,10 +289,14 @@ fn Choose(chosen: impl Fn(leptos::ev::Event) + 'static) -> impl IntoView {
             <div class="row">
                 <label class="button">
                     "Choose the folder"
-                    <input type="file" prop:webkitdirectory=true multiple=true hidden on:change=chosen />
+                    <input type="file" prop:webkitdirectory=true multiple=true hidden
+                        on:click=move |_| waiting.set(true)
+                        on:cancel=move |_: web_sys::Event| waiting.set(false)
+                        on:change=chosen />
                 </label>
                 <span class="hint">"Choosing a folder needs a desktop browser."</span>
             </div>
+            {move || waiting.get().then(|| view! { <p>"Waiting for the folder…"</p><progress></progress> })}
         </section>
     }
 }
@@ -371,12 +393,30 @@ fn LeftOutItem(l: LeftOut) -> impl IntoView {
     }
 }
 
+/// Files that can't be imported, by why.
 #[component]
 fn Unreadables(list: Vec<Unreadable>) -> impl IntoView {
+    let mut by_reason: Vec<(String, Vec<Unreadable>)> = Vec::new();
+    for u in list {
+        match by_reason.iter_mut().find(|(r, _)| *r == u.reason) {
+            Some((_, files)) => files.push(u),
+            None => by_reason.push((u.reason.clone(), vec![u])),
+        }
+    }
     view! {
         <ul class="plain import-notes">
-            {list.into_iter().map(|u| view! {
-                <li><code>{u.path}</code><p class="muted small">{u.reason}</p></li>
+            {by_reason.into_iter().map(|(reason, files)| view! {
+                <li>
+                    <strong>{reason}</strong>
+                    <details>
+                        <summary class="muted small">{count(files.len(), "file", "files")}</summary>
+                        <ul class="plain small">
+                            {files.into_iter().map(|u| view! {
+                                <li><code>{u.path}</code>{u.detail.map(|d| view! { <span class="muted">" – "{d}</span> })}</li>
+                            }).collect_view()}
+                        </ul>
+                    </details>
+                </li>
             }).collect_view()}
         </ul>
     }

@@ -5,12 +5,13 @@ use shima_protocol::characters::CharacterFields;
 use super::*;
 use crate::chats::tests::setup;
 
-/// A card file named `name`, with these extensions.
-fn card_png(name: &str, extensions: &Value) -> Vec<u8> {
+/// A card file named `name`, with these extensions, and maybe a lorebook.
+fn card_png(name: &str, extensions: &Value, book: Option<Value>) -> Vec<u8> {
     let mut data = CardData { name: name.into(), ..CardData::default() };
     if let Value::Object(e) = extensions {
         data.extensions.clone_from(e);
     }
+    data.character_book = book.map(|b| serde_json::from_value(b).unwrap());
     let card = CharacterCard { data, extra: serde_json::Map::new() };
     card::to_png(&card, &card::png::blank_png(), &[]).unwrap()
 }
@@ -20,7 +21,8 @@ fn lines(values: &[Value]) -> Vec<u8> {
 }
 
 /// A folder as SillyTavern keeps it: Aki is already here; Bo and Cy are
-/// new, and in a group together with Zed, whose card is missing.
+/// new, and in a group together with Zed, whose card is missing. Cy's card
+/// has an old copy of the lorebook it links to.
 fn folder(dir: &Path) -> BTreeMap<String, PathBuf> {
     let files: Vec<(&str, Vec<u8>)> = vec![
         (
@@ -50,15 +52,23 @@ fn folder(dir: &Path) -> BTreeMap<String, PathBuf> {
             .to_string()
             .into_bytes(),
         ),
-        ("characters/Aki.png", card_png("Aki", &json!({}))),
+        ("characters/Aki.png", card_png("Aki", &json!({}), None)),
         (
             "characters/Bo.png",
             card_png(
                 "Bo",
                 &json!({"talkativeness": "0.8", "depth_prompt": {"prompt": "Be Bo.", "depth": 4}}),
+                None,
             ),
         ),
-        ("characters/Cy.png", card_png("Cy", &json!({}))),
+        (
+            "characters/Cy.png",
+            card_png(
+                "Cy",
+                &json!({"world": "Harbor"}),
+                Some(json!({"entries": [{"keys": ["dock"], "content": "Boats."}]})),
+            ),
+        ),
         (
             "chats/Bo/Bo - 2024-01-02@15h00m00s.jsonl",
             lines(&[
@@ -73,6 +83,7 @@ fn folder(dir: &Path) -> BTreeMap<String, PathBuf> {
             lines(&[
                 json!({"user_name": "Mo", "character_name": "Aki"}),
                 json!({"name": "Aki", "is_user": false, "mes": "Tea?"}),
+                json!({"name": "Mo", "is_user": true, "is_system": true, "mes": "(Aside.)"}),
             ]),
         ),
         ("chats/Gone/Gone - x.jsonl", lines(&[json!({"user_name": "Mo", "character_name": "Nobody"})])),
@@ -125,13 +136,15 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     assert_eq!((shown.chats, shown.group_chats, shown.already_imported), (2, 1, 0));
     let bad: Vec<_> = shown.unreadable.iter().map(|u| u.path.as_str()).collect();
     assert_eq!(bad, ["chats/Gone/Gone - x.jsonl", "group chats/stray.jsonl"], "{:?}", shown.unreadable);
+    let gone = &shown.unreadable[0];
+    assert!(!gone.reason.contains("Gone"), "the reason is shared: {}", gone.reason);
+    assert_eq!(gone.detail.as_deref(), Some("characters/Gone.png, “Nobody”"));
     assert_eq!(left_out(&shown, Gap::AuthorsNote), Some(&["Bo - 2024-01-02@15h00m00s".to_owned()][..]));
-    assert_eq!(left_out(&shown, Gap::CharactersNote), Some(&["Bo".to_owned()][..]));
     assert_eq!(left_out(&shown, Gap::MissingLorebooks), Some(&["Bo".to_owned()][..]));
     assert_eq!(left_out(&shown, Gap::MissingMembers), Some(&["Tavern".to_owned()][..]));
     assert_eq!(left_out(&shown, Gap::Groups), Some(&["Tavern".to_owned()][..]));
-    assert_eq!(left_out(&shown, Gap::EntryChance), Some(&["Harbor".to_owned()][..]));
     assert_eq!(left_out(&shown, Gap::PersonaPosition), Some(&["Kit".to_owned()][..]));
+    assert_eq!(shown.left_out.len(), 5, "{:?}", shown.left_out);
 
     let total = plan.steps();
     let session = Session {
@@ -160,6 +173,10 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     let (bo, cy) = (id_of("Bo"), id_of("Cy"));
     assert_eq!(sources.len(), 3, "Aki was used, not imported again");
     assert_eq!(state.characters.linked_lorebooks(bo).await, [books["Harbor"]]);
+    let cy_book = state.characters.lorebook(cy).await.unwrap().unwrap();
+    let texts: Vec<_> = cy_book.entries.iter().map(|e| e.content.as_str()).collect();
+    assert_eq!(texts, ["Ships."], "the linked lorebook takes the place of the card's old copy");
+    assert!(state.characters.linked_lorebooks(cy).await.is_empty());
     assert_eq!(state.characters.defaults(bo).await.persona_id, Some(kit.id), "a persona tied to a character");
 
     let chats = state.chats.list(&user);
@@ -175,6 +192,8 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     assert_eq!((info.connection.as_str(), info.model.as_str()), ("openrouter", "m-1"));
     let tea = state.chats.snapshot(&state, chat("Aki - tea")).await.unwrap();
     assert_eq!(tea.header.lead(), Some(aki));
+    let hidden: Vec<_> = tea.messages.iter().map(|m| m.hidden).collect();
+    assert_eq!(hidden, [false, true], "hidden messages stay hidden");
     let group = state.chats.snapshot(&state, chat("Tavern - 1")).await.unwrap();
     let cast: Vec<_> = group.header.cast.iter().map(|m| (m.character_id, m.muted, m.chance)).collect();
     assert_eq!(cast, [(bo, false, 80), (cy, true, 50)], "talkativeness is the chance, half by default");

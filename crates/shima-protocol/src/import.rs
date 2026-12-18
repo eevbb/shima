@@ -77,7 +77,7 @@ pub enum Place {
 pub struct LeftOut {
     /// "Author's notes".
     pub what: String,
-    /// What happens instead: "shima has none".
+    /// What happens instead: "not supported".
     pub instead: String,
     pub place: Place,
     /// The names of the chats, characters... it's in.
@@ -89,7 +89,17 @@ pub struct LeftOut {
 pub struct Unreadable {
     /// As in the folder: `chats/Aki/Aki - 2024-01-02@15h00m00s.jsonl`.
     pub path: String,
+    /// Why, in words other files can share: "Not valid JSON".
     pub reason: String,
+    /// What about this file: the error, the card it needs...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl Unreadable {
+    pub fn new(path: impl Into<String>, reason: impl Into<String>, detail: Option<String>) -> Self {
+        Self { path: path.into(), reason: reason.into(), detail }
+    }
 }
 
 /// What an import will do.

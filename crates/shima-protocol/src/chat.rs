@@ -200,12 +200,16 @@ pub struct Message {
     /// were based on, so stale edits can be rejected.
     #[serde(default)]
     pub rev: u64,
+    /// Left out of the prompt (and of what lorebooks scan and summaries
+    /// cover), but kept in the chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 impl Message {
     pub fn new(id: MessageId, author: Author, swipe: Swipe) -> Self {
         let created_at = swipe.created_at;
-        Self { id, author, swipes: vec![swipe], active: 0, created_at, rev: 0 }
+        Self { id, author, swipes: vec![swipe], active: 0, created_at, rev: 0, hidden: false }
     }
 
     pub fn current(&self) -> &Swipe {
@@ -562,6 +566,11 @@ pub enum ChatOp {
         message_id: MessageId,
         to: usize,
     },
+    /// A message was hidden from the prompt, or shown in it again.
+    HiddenSet {
+        message_id: MessageId,
+        hidden: bool,
+    },
     /// Change who wrote a message.
     AuthorSet {
         message_id: MessageId,
@@ -795,6 +804,11 @@ impl Chat {
                 m.rev = seq;
                 self.messages.insert(to, m);
             }
+            ChatOp::HiddenSet { message_id, hidden } => {
+                let m = self.message_mut(message_id)?;
+                m.hidden = hidden;
+                m.rev = seq;
+            }
             ChatOp::AuthorSet { message_id, author } => {
                 let m = self.message_mut(message_id)?;
                 m.author = author;
@@ -927,6 +941,11 @@ impl Chat {
                 h.id(m.id);
                 h.str(m.author.name());
                 h.str(m.text());
+                // Only when hidden, so summaries from before there were
+                // hidden messages stay current.
+                if m.hidden {
+                    h.str("hidden");
+                }
             }
         } else {
             for part in &s.parts {
@@ -1175,6 +1194,11 @@ pub enum ChatCommand {
     },
     DeleteMessage {
         message_id: MessageId,
+    },
+    /// Hide a message from the prompt, or show it there again.
+    SetHidden {
+        message_id: MessageId,
+        hidden: bool,
     },
     /// Delete a message and everything after it.
     DeleteFrom {

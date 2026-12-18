@@ -22,6 +22,8 @@ pub struct HistoryEntry<'a> {
     /// Who wrote it, for presets that put names in the prompt.
     pub name: &'a str,
     pub text: &'a str,
+    /// Left out of the prompt, and of what lorebooks scan.
+    pub hidden: bool,
 }
 
 pub struct PromptInput<'a> {
@@ -213,12 +215,18 @@ fn scan_lore(input: &PromptInput<'_>) -> Lore {
     }
     // A separate environment, so scanning doesn't shift `{{random}}` in the prompt.
     let mut scan_env = macro_env(input.card, input.user_name, input.persona, input.seed);
-    let texts: Vec<String> =
-        input.history.iter().map(|h| render(h.text, &mut scan_env, RenderMode::Scan)).collect();
+    let texts: Vec<String> = input
+        .history
+        .iter()
+        .filter(|h| !h.hidden)
+        .map(|h| render(h.text, &mut scan_env, RenderMode::Scan))
+        .collect();
     let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    // The greeting is the first message, unless that's hidden.
+    let greeting = input.greeting.filter(|_| input.history.first().is_some_and(|h| !h.hidden));
     let (activated, warnings) = activate(
         input.lore,
-        &ScanInput { history: &texts, greeting: input.greeting, tokenizer: input.tokenizer },
+        &ScanInput { history: &texts, greeting, tokenizer: input.tokenizer },
         &input.preset.lore,
     );
 
@@ -371,7 +379,8 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
             })
         };
         let summaries = if summary_block { input.summaries } else { &[] };
-        fit_history(input.history.len(), summaries, budget, &mut env, message, summarize)
+        let hidden: Vec<bool> = input.history.iter().map(|h| h.hidden).collect();
+        fit_history(&hidden, summaries, budget, &mut env, message, summarize)
     } else {
         Fitted::default()
     };
@@ -430,7 +439,7 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
         tokens: parts.iter().map(|p| p.tokens).sum(),
         parts,
         history_used,
-        history_total: input.history.len(),
+        history_total: input.history.iter().filter(|h| !h.hidden).count(),
         examples_used,
         examples_total,
         tokenizer,
@@ -487,26 +496,34 @@ struct Fitted {
 /// for word, and those before it only through the summaries that cover
 /// them. As many messages as fit are sent, then the cut moves on until the
 /// summaries of what's left out fit too. The cut never splits a summary's
-/// stretch, and the newest message is always sent.
+/// stretch, and the newest message is always sent. Hidden messages are
+/// never sent, and don't count as left out.
 fn fit_history(
-    n: usize,
+    hidden: &[bool],
     summaries: &[SummaryText<'_>],
     budget: usize,
     env: &mut MapEnv,
     mut message: impl FnMut(usize, &mut MapEnv) -> PromptPart,
     mut summarize: impl FnMut(&str, &mut MapEnv) -> Option<PromptPart>,
 ) -> Fitted {
-    let Some(newest) = n.checked_sub(1) else {
+    let n = hidden.len();
+    let Some(newest) = (0..n).rev().find(|&i| !hidden[i]) else {
         return Fitted::default();
     };
+    // How many of these messages aren't hidden.
+    let shown = |from: usize, to: usize| hidden[from..to].iter().filter(|h| !**h).count();
     let spans: Vec<&SummaryText<'_>> = summaries.iter().filter(|s| s.from < s.to && s.to <= n).collect();
     // Messages as they're sent, rendered newest first as they're needed.
     let mut sent: Vec<Option<PromptPart>> = vec![None; n];
     let mut kept = 0;
     let mut cut = n;
     while cut > 0 {
+        if hidden[cut - 1] {
+            cut -= 1;
+            continue;
+        }
         let part = message(cut - 1, env);
-        if kept + part.tokens > budget && cut < n {
+        if kept + part.tokens > budget && cut <= newest {
             break;
         }
         kept += part.tokens;
@@ -530,7 +547,7 @@ fn fit_history(
             summary: None,
             tokens: kept,
             summaries_sent: Vec::new(),
-            uncovered_dropped: cut,
+            uncovered_dropped: shown(0, cut),
             headroom,
         };
     }
@@ -554,13 +571,13 @@ fn fit_history(
         let summary = (!used.is_empty()).then(|| summarize(&joined, env)).flatten();
         let tokens = kept + summary.as_ref().map_or(0, |p| p.tokens);
         if tokens <= budget || (cut >= newest && used.is_empty()) {
-            let covered: usize = used.iter().map(|s| s.to - s.from).sum();
+            let covered: usize = used.iter().map(|s| shown(s.from, s.to)).sum();
             return Fitted {
                 history: sent.into_iter().flatten().collect(),
                 summary,
                 tokens,
                 summaries_sent: used.iter().map(|s| s.id).collect(),
-                uncovered_dropped: cut - covered,
+                uncovered_dropped: shown(0, cut) - covered,
                 headroom,
             };
         }
@@ -615,7 +632,7 @@ mod tests {
 
     fn h(role: Role, text: &str) -> HistoryEntry<'_> {
         let name = if role == Role::User { "Ann" } else { "Bob" };
-        HistoryEntry { role, name, text }
+        HistoryEntry { role, name, text, hidden: false }
     }
 
     fn input<'a>(
@@ -795,6 +812,34 @@ mod tests {
         let out = assemble(&input(&preset, &card, &history));
         assert_eq!(texts(&out), ["Top", "Deep", "a", "b", "[Note for Aki]", "Also", "c", "End"]);
         assert_eq!(out.parts[1].role, Role::User);
+    }
+
+    #[test]
+    fn hidden_messages_are_left_out_and_not_counted_as_left_out() {
+        fn hide(e: HistoryEntry<'_>) -> HistoryEntry<'_> {
+            HistoryEntry { hidden: true, ..e }
+        }
+        let card = CharacterCard {
+            data: CardData { name: "A".into(), ..Default::default() },
+            extra: serde_json::Map::default(),
+        };
+        let mut preset = Preset::default_named("p");
+        preset.blocks.retain(|b| b.kind == BlockKind::ChatHistory);
+        let history =
+            [h(Role::User, "a"), hide(h(Role::Assistant, "b")), h(Role::User, "c"), hide(h(Role::User, "d"))];
+        let out = assemble(&input(&preset, &card, &history));
+        assert_eq!(texts(&out), ["a", "c"], "the newest shown message is the newest sent");
+        assert_eq!((out.history_used, out.uncovered_dropped), (2, 0));
+
+        // With room for one, only "a" is left out: the hidden one doesn't count.
+        let long = "x".repeat(700);
+        let history = [h(Role::User, &long), hide(h(Role::User, &long)), h(Role::User, &long)];
+        preset.sampling.context_tokens = 400;
+        preset.sampling.max_tokens = 100;
+        let out = assemble(&input(&preset, &card, &history));
+        assert_eq!((out.history_used, out.uncovered_dropped), (1, 1));
+        let all_hidden = [hide(h(Role::User, "a"))];
+        assert_eq!(assemble(&input(&preset, &card, &all_hidden)).history_used, 0);
     }
 
     #[test]

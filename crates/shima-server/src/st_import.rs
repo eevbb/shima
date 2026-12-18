@@ -292,6 +292,9 @@ struct CharacterPlan {
     reuse: Option<CharacterId>,
     /// Lorebooks (by name) to link to it.
     lorebooks: Vec<String>,
+    /// The World Info file to put in its card in place of the card's
+    /// own lorebook.
+    card_lorebook: Option<PathBuf>,
     /// Its persona's picture file.
     persona: Option<String>,
 }
@@ -357,6 +360,17 @@ fn stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(s, _)| s)
 }
 
+/// Why a file can't be imported: a reason other files can share, and what
+/// about this one.
+type Why = (&'static str, String);
+
+const UNREAD: &str = "Couldn't be read";
+const NOT_A_CHAT: &str = "Not a SillyTavern chat";
+
+fn skipped(path: &str, (reason, detail): Why) -> Unreadable {
+    Unreadable::new(path, reason, Some(detail))
+}
+
 fn reason(e: impl std::fmt::Display) -> String {
     let text = e.to_string();
     let mut chars = text.chars();
@@ -370,15 +384,15 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
     let mut gaps = Gaps::default();
     let mut unreadable: Vec<Unreadable> = Vec::new();
     let of_kind = |kind: FileKind| files.iter().filter(move |(p, _)| FileKind::of(p) == Some(kind));
-    let read_json = |file: &Path| -> Result<Value, String> {
-        let bytes = std::fs::read(file).map_err(reason)?;
-        serde_json::from_slice(&bytes).map_err(|e| format!("Not valid JSON: {e}"))
+    let read_json = |file: &Path| -> Result<Value, Why> {
+        let bytes = std::fs::read(file).map_err(|e| (UNREAD, reason(e)))?;
+        serde_json::from_slice(&bytes).map_err(|e| ("Not valid JSON", reason(e)))
     };
 
     let settings = match files.get("settings.json").map(|f| read_json(f)) {
         Some(Ok(v)) => folder::settings(&v),
         Some(Err(why)) => {
-            unreadable.push(Unreadable { path: "settings.json".into(), reason: why });
+            unreadable.push(skipped("settings.json", why));
             folder::Settings::default()
         }
         None => folder::Settings::default(),
@@ -390,12 +404,12 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
         let value = match read_json(file) {
             Ok(v) => v,
             Err(why) => {
-                unreadable.push(Unreadable { path: path.clone(), reason: why });
+                unreadable.push(skipped(path, why));
                 continue;
             }
         };
         if let Err(e) = parse_lorebook_file(&serde_json::to_vec(&value).unwrap_or_default()) {
-            unreadable.push(Unreadable { path: path.clone(), reason: format!("Not a lorebook: {e}") });
+            unreadable.push(skipped(path, ("Not a lorebook", reason(e))));
             continue;
         }
         let reuse = here.lorebooks.iter().find(|(_, n)| same(n, &name)).map(|(id, _)| *id);
@@ -403,7 +417,6 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
             shown.reused_lorebooks.push(name.clone());
         } else {
             shown.lorebooks += 1;
-            gaps.add_all(folder::lorebook_gaps(&value), Place::Lorebook, &name);
         }
         plan.lorebooks.push(BookPlan { path: path.clone(), file: file.clone(), name, reuse });
     }
@@ -445,11 +458,11 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
     for (path, file) in of_kind(FileKind::Card) {
         let file_name = path.rsplit('/').next().unwrap_or(path).to_owned();
         match std::fs::read(file)
-            .map_err(reason)
-            .and_then(|b| card::import(&b).map_err(|e| format!("Not a card: {e}")))
+            .map_err(|e| (UNREAD, reason(e)))
+            .and_then(|b| card::import(&b).map_err(|e| ("Not a character card", reason(e))))
         {
             Ok(imported) => cards.push((path.clone(), file.clone(), file_name, imported.card)),
-            Err(why) => unreadable.push(Unreadable { path: path.clone(), reason: why }),
+            Err(why) => unreadable.push(skipped(path, why)),
         }
     }
     for (path, file, file_name, card) in &cards {
@@ -463,17 +476,16 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
             .or_else(|| (named.len() == 1 && twins == 1).then(|| named[0]))
             .map(|(id, _, _)| *id);
         let mut lorebooks: Vec<String> = Vec::new();
+        let mut card_lorebook = None;
         if reuse.is_none() {
             shown.characters += 1;
-            gaps.add_all(folder::card_gaps(card), Place::Character, &name);
             let own = folder::card_lorebook(card).filter(|w| {
-                // SillyTavern writes the linked lorebook into the card when
-                // it saves one: the card's own lorebook is usually the same.
+                // SillyTavern uses the linked lorebook, and writes it into
+                // the card when it exports one: the card's own is a copy,
+                // maybe an old one. The linked one takes its place.
                 let Some(book) = &card.data.character_book else { return true };
                 let linked = plan.lorebooks.iter().find(|b| same(&b.name, w));
-                if linked.is_some_and(|b| !same_entries(&b.file, book)) {
-                    gaps.add(Gap::OwnLorebookUsed, Place::Character, &name);
-                }
+                card_lorebook = linked.filter(|b| !same_entries(&b.file, book)).map(|b| b.file.clone());
                 false
             });
             let extra = settings.character_lorebooks.iter().filter(|(s, _)| s.as_str() == stem(file_name));
@@ -495,6 +507,7 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
             name,
             reuse,
             lorebooks,
+            card_lorebook,
             persona: persona.map(|p| p.avatar.clone()),
         });
     }
@@ -520,12 +533,12 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
             continue;
         }
         let chat = match std::fs::read_to_string(file)
-            .map_err(reason)
-            .and_then(|t| sillytavern::chat(&t, 0).map_err(reason))
+            .map_err(|e| (UNREAD, reason(e)))
+            .and_then(|t| sillytavern::chat(&t, 0).map_err(|e| (NOT_A_CHAT, reason(e))))
         {
             Ok(c) => c,
             Err(why) => {
-                unreadable.push(Unreadable { path: path.clone(), reason: why });
+                unreadable.push(skipped(path, why));
                 continue;
             }
         };
@@ -533,11 +546,11 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
             .map(CharacterRef::Planned)
             .or_else(|| by_name(&chat.character_name));
         let Some(who) = who else {
-            let why = format!(
-                "Its character's card (characters/{folder_name}.png) isn't in the folder, and there's no character named “{}” here.",
-                chat.character_name
+            let why = (
+                "Its character's card isn't in the folder, and no character here has its name",
+                format!("characters/{folder_name}.png, “{}”", chat.character_name),
             );
-            unreadable.push(Unreadable { path: path.clone(), reason: why });
+            unreadable.push(skipped(path, why));
             continue;
         };
         let title = stem(file_name).to_owned();
@@ -557,13 +570,14 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
     // Group chats: each group lists its chats, in `group chats/`.
     let mut in_groups = HashSet::new();
     for (path, file) in of_kind(FileKind::Group) {
-        let group = match read_json(file).and_then(|v| folder::group(&v).map_err(reason)) {
-            Ok(g) => g,
-            Err(why) => {
-                unreadable.push(Unreadable { path: path.clone(), reason: why });
-                continue;
-            }
-        };
+        let group =
+            match read_json(file).and_then(|v| folder::group(&v).map_err(|e| ("Not a group", reason(e)))) {
+                Ok(g) => g,
+                Err(why) => {
+                    unreadable.push(skipped(path, why));
+                    continue;
+                }
+            };
         let mut cast = Vec::new();
         let mut cast_cards = Vec::new();
         for member in &group.members {
@@ -589,17 +603,17 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
                 continue;
             }
             if cast.is_empty() {
-                let why = format!("None of the cards of its group, “{}”, are in the folder.", group.name);
-                unreadable.push(Unreadable { path: chat_path, reason: why });
+                let why = ("None of its group's cards are in the folder", format!("“{}”", group.name));
+                unreadable.push(skipped(&chat_path, why));
                 continue;
             }
             let chat = match std::fs::read_to_string(chat_file)
-                .map_err(reason)
-                .and_then(|t| sillytavern::group_chat(&t, 0).map_err(reason))
+                .map_err(|e| (UNREAD, reason(e)))
+                .and_then(|t| sillytavern::group_chat(&t, 0).map_err(|e| (NOT_A_CHAT, reason(e))))
             {
                 Ok(c) => c,
                 Err(why) => {
-                    unreadable.push(Unreadable { path: chat_path, reason: why });
+                    unreadable.push(skipped(&chat_path, why));
                     continue;
                 }
             };
@@ -637,10 +651,7 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
     }
     for (path, _) in of_kind(FileKind::GroupChat).filter(|(p, _)| !in_groups.contains(*p)) {
         if !here.imported.contains(&import_key(path)) {
-            unreadable.push(Unreadable {
-                path: path.clone(),
-                reason: "It isn't in any group in the folder.".into(),
-            });
+            unreadable.push(Unreadable::new(path, "It isn't in any group in the folder", None));
         }
     }
 
@@ -679,7 +690,7 @@ async fn execute(state: &AppState, user: &UserInfo, session: &Session, plan: &Pl
         }
     };
     let fail =
-        |path: &str, e: &dyn std::fmt::Display| Some(Unreadable { path: path.into(), reason: reason(e) });
+        |path: &str, e: &dyn std::fmt::Display| Some(skipped(path, ("Couldn't be imported", reason(e))));
 
     // Lorebooks, by the name SillyTavern refers to them by.
     let mut books: HashMap<String, Uuid> =
@@ -774,6 +785,10 @@ async fn execute(state: &AppState, user: &UserInfo, session: &Session, plan: &Pl
         let result = async {
             let bytes = tokio::fs::read(&c.file).await?;
             let id = state.characters.import(&bytes, Some(c.file_name.clone())).await?;
+            if let Some(file) = &c.card_lorebook {
+                let book = parse_lorebook_file(&tokio::fs::read(file).await?)?;
+                state.characters.set_lorebook(id, Some(book)).await?;
+            }
             let books = book_ids(&c.lorebooks);
             if !books.is_empty() {
                 state.characters.set_linked_lorebooks(id, books).await?;

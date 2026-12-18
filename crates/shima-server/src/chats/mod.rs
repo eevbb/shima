@@ -401,6 +401,7 @@ pub fn imported_ops(
             message.swipes = m.swipes;
             message.active = m.active;
             message.created_at = m.created_at;
+            message.hidden = m.hidden;
             ChatOp::MessageAdded { message }
         })
         .collect()

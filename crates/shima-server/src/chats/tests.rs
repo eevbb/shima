@@ -881,6 +881,39 @@ async fn fixing_covers_whats_left_out_combines_and_rewrites_whats_out_of_date() 
 }
 
 #[tokio::test]
+async fn a_hidden_message_is_left_out_of_prompts_and_summaries() {
+    let mock = MockServer::start().await;
+    mock_summaries(&mock, summary_reply("They talked.")).await;
+    let mut t = LongChat::new(&mock, 200).await;
+    let chat = t.snapshot().await;
+    let (first, last) = (chat.messages[0].id, chat.messages[11].id);
+    let hide = |message_id, hidden| ChatCommand::SetHidden { message_id, hidden };
+    t.run(hide(last, true)).await;
+    t.run(hide(first, true)).await;
+    t.run(hide(first, true)).await;
+    let prompt = t.preview().await;
+    let sent = |p: &shima_protocol::presets::AssembledPrompt, text: &str| {
+        p.parts.iter().any(|part| part.content.contains(text))
+    };
+    assert!(!sent(&prompt, "Message 11:") && sent(&prompt, "Message 10:"), "{:?}", prompt.parts);
+    assert_eq!(prompt.history_total, 10, "hidden messages aren't counted");
+
+    // Summaries skip it, and showing it again puts the one over it out of
+    // date.
+    t.run(ChatCommand::FixSummaries).await;
+    assert_eq!(t.summary_ended().await, None);
+    let (summaries, _) = requests(&mock).await;
+    assert!(!summaries.is_empty() && summaries.iter().all(|s| !s[1].contains("Message 0:")), "{summaries:?}");
+    let chat = t.snapshot().await;
+    let over = chat.header.summaries.iter().find(|s| chat.summary_range(s).is_some_and(|r| r.start == 0));
+    let over = over.expect("a summary over the hidden message").id;
+    t.run(hide(first, false)).await;
+    let chat = t.snapshot().await;
+    assert_ne!(chat.summary_state(chat.summary(over).unwrap()), shima_protocol::chat::SummaryState::Current);
+    std::fs::remove_dir_all(&t.dir).unwrap();
+}
+
+#[tokio::test]
 async fn a_cut_off_summary_is_marked_and_fixing_rewrites_it() {
     let mock = MockServer::start().await;
     let cut = ResponseTemplate::new(200)

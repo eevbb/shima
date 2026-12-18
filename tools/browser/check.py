@@ -3962,8 +3962,8 @@ def card_png(name, extensions=None):
 
 def st_folder():
     """SillyTavern's own folder, as on disk: Aki's card (Aki is already
-    here), two new characters in a group, a lorebook, and a chat whose
-    card is missing."""
+    here), two new characters in a group, a lorebook, a chat with a hidden
+    message, and two chats whose card is missing."""
     root = Path(tempfile.mkdtemp(prefix="shima-st-folder-")) / "SillyTavern"
     user = root / "data" / "default-user"
     lines = lambda *items: "\n".join(json.dumps(i) for i in items)
@@ -3977,8 +3977,10 @@ def st_folder():
         "chats/Wren/Wren - 2024-01-02@15h00m00s.jsonl": lines(
             {"user_name": "Mo", "character_name": "Wren", "chat_metadata": {"note_prompt": "Keep it short."}},
             {"name": "Wren", "is_user": False, "mes": "The tide is out.", "send_date": "2024-01-02T15:00:00.000Z"},
-            {"name": "Mo", "is_user": True, "mes": "Then we walk.", "send_date": "2024-01-02T15:01:00.000Z"}),
+            {"name": "Mo", "is_user": True, "mes": "Then we walk.", "send_date": "2024-01-02T15:01:00.000Z"},
+            {"name": "Mo", "is_user": True, "is_system": True, "mes": "(An aside.)", "send_date": "2024-01-02T15:02:00.000Z"}),
         "chats/Gone/Gone - 1.jsonl": lines({"user_name": "Mo", "character_name": "Nobody"}),
+        "chats/Lost/Lost - 1.jsonl": lines({"user_name": "Mo", "character_name": "Nobody else"}),
         "groups/1700.json": json.dumps({"id": "1700", "name": "Harbor crew", "members": ["Wren.png", "Fen.png"],
                                         "chats": ["Harbor crew - 1"], "activation_strategy": 1}),
         "group chats/Harbor crew - 1.jsonl": lines(
@@ -4015,9 +4017,14 @@ def check_st_import(s, ids):
     f.check(w, "2 characters" in text and "Aki" in text, f"new characters, and the one already here, by name ({text!r})")
     f.check(w, "1 chat and 1 group chat" in text and "1 lorebook" in text, f"its chats and lorebooks ({text!r})")
     notes = page.locator(".st-import section", has_text="What won't come over").inner_text()
-    f.check(w, all(t in notes for t in ["Author's notes", "Character's notes", "Entry trigger chances", "Groups"]),
+    f.check(w, all(t in notes for t in ["Author's notes", "Groups"]) and "Hidden" not in notes,
             f"it says what won't come over as it was ({notes!r})")
-    bad = page.locator(".st-import section", has_text="What can't be imported").inner_text()
+    f.check(w, "Character's notes" not in notes and "Entry" not in notes, f"not what's beyond the card spec ({notes!r})")
+    bad_section = page.locator(".st-import section", has_text="What can't be imported")
+    reasons = bad_section.locator(".import-notes > li")
+    f.check(w, reasons.count() == 1 and "2 files" in reasons.first.inner_text(),
+            f"files that can't be imported for the same reason are together ({bad_section.inner_text()!r})")
+    bad = bad_section.text_content()
     f.check(w, "chats/Gone/Gone - 1.jsonl" in bad and "Nobody" in bad, f"and what can't be imported, and why ({bad!r})")
     f.check(w, "thumbnails" not in bad and "node_modules" not in bad, "files it doesn't read aren't mentioned")
     s.shot("st-import-plan")
@@ -4028,14 +4035,37 @@ def check_st_import(s, ids):
     s.shot("st-import-done", whole=False)
     chats = {c["title"]: c for c in api.get("/api/chats").json()}
     solo, group = chats.get("Wren - 2024-01-02@15h00m00s"), chats.get("Harbor crew - 1")
-    f.check(w, solo and solo["message_count"] == 2 and [c["name"] for c in solo["cast"]] == ["Wren"],
+    f.check(w, solo and solo["message_count"] == 3 and [c["name"] for c in solo["cast"]] == ["Wren"],
             f"the chat comes with its character ({solo})")
     f.check(w, group and [c["name"] for c in group["cast"]] == ["Wren", "Fen"], f"the group chat with its group ({group})")
     names = [c["name"] for c in api.get("/api/characters").json()]
     f.check(w, names.count("Aki") == 1 and "Wren" in names, f"Aki was used, not imported again ({names})")
 
+    # The hidden message stays hidden; the menu shows it in the prompt again,
+    # and hides it.
+    if solo:
+        s.goto(f"/chat/{solo['id']}")
+        hidden = page.locator("article.msg.hidden-msg")
+        hidden.wait_for(timeout=5000)
+        f.check(w, hidden.count() == 1 and "(An aside.)" in hidden.inner_text() and "Hidden" in hidden.inner_text(),
+                "a hidden message is marked")
+        s.shot("st-import-hidden", whole=False)
+        aside = page.locator("article.msg", has_text="(An aside.)")
+        for item, after in (("Show in the prompt", 0), ("Hide from the prompt", 1)):
+            aside.hover()
+            aside.locator("button[title='More for this message']").click()
+            page.locator(".action-menu button[role=menuitem]", has_text=item).click()
+            try:
+                page.wait_for_function(f"document.querySelectorAll('article.msg.hidden-msg').length == {after}", timeout=5000)
+                ok = True
+            except Exception:
+                ok = False
+            f.check(w, ok, f"{item!r} from the menu works")
+        s.goto("/import")
+
     # Again: what was imported is skipped.
-    page.locator(".st-import button", has_text="Import another folder").click()
+    if page.locator(".st-import button", has_text="Import another folder").count():
+        page.locator(".st-import button", has_text="Import another folder").click()
     page.locator(".st-import input[type=file]").set_input_files(str(folder))
     plan.wait_for(timeout=20000)
     text = plan.inner_text()
