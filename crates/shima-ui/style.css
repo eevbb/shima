@@ -1198,7 +1198,7 @@ ul.plain { list-style: none; padding: 0; margin-top: 6px; display: flex; flex-di
   .msg-content.slide-from-right { animation: from-right 0.2s ease-out; }
   .msg-content.slide-from-left { animation: from-left 0.2s ease-out; }
   /* One right after another: quicker, so none is waited for. */
-  .msg-content.quick { animation-duration: 0.08s; }
+  .msg-content.quick { animation-duration: 0.14s; }
   /* A new reply rises into place. */
   .msg.streaming { animation: rise-in 0.25s ease-out; }
 

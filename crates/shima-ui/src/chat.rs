@@ -128,6 +128,10 @@ struct Ctx {
     /// How deep in summaries each message is (those in any), when messages
     /// show that.
     summary_levels: Memo<HashMap<Uuid, usize>>,
+    /// Your persona's name here ("You" without one), for the regex scripts.
+    /// A memo: messages shown through them aren't shown again whenever the
+    /// chat changes (a slide still under way would stop), only when it does.
+    user_name: Memo<String>,
 }
 
 /// How many messages a chat shows at first, and how many more each time
@@ -159,8 +163,7 @@ impl Ctx {
                 return text.to_owned();
             }
             let depth = if rules.uses_depth() { depth() } else { 0 };
-            let user = self.persona().map(|p| p.name).filter(|n| !n.trim().is_empty());
-            let mut env = sample_env(&self.character_name(), user.as_deref().unwrap_or("You"));
+            let mut env = self.user_name.with(|user| sample_env(&self.character_name(), user));
             rules.apply(text, Purpose::Display, character, depth, &mut env)
         })
     }
@@ -561,6 +564,13 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         reasoning_open: StoredValue::new(HashSet::new()),
         prompt: next_prompt(view),
         first_shown: RwSignal::new(None),
+        user_name: Memo::new(move |_| {
+            let chosen = view.chat.with(|c| c.as_ref().and_then(|c| c.header.persona_id));
+            settings
+                .with(|s| s.as_ref().and_then(|s| s.persona(chosen)).map(|p| p.name.clone()))
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| "You".to_owned())
+        }),
         summary_levels: Memo::new(move |_| {
             if !settings.with(|s| s.as_ref().is_some_and(|s| s.messages.shows(Detail::SummaryLevel))) {
                 return HashMap::new();
