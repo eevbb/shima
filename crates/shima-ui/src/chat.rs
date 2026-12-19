@@ -132,6 +132,11 @@ struct Ctx {
     /// A memo: messages shown through them aren't shown again whenever the
     /// chat changes (a slide still under way would stop), only when it does.
     user_name: Memo<String>,
+    /// Messages being edited, with the revision, author and hidden state
+    /// they're shown with: saving changes the revision, and the row isn't
+    /// built again (with a new editor, the list jumping as it grows) until
+    /// the editor closes. A new author or hiding does build it again.
+    frozen: StoredValue<HashMap<Uuid, (u64, Author, bool)>>,
 }
 
 /// How many messages a chat shows at first, and how many more each time
@@ -291,6 +296,18 @@ impl Ctx {
             {
                 m.active = swipe;
             }
+            self.drafts.with(|drafts| {
+                self.frozen.update_value(|frozen| {
+                    frozen.retain(|id, _| drafts.contains_key(id));
+                    for m in messages.iter_mut().filter(|m| drafts.contains_key(&m.id)) {
+                        let held = frozen.entry(m.id).or_insert_with(|| (m.rev, m.author.clone(), m.hidden));
+                        if held.1 != m.author || held.2 != m.hidden {
+                            *held = (m.rev, m.author.clone(), m.hidden);
+                        }
+                        m.rev = held.0;
+                    }
+                });
+            });
             messages
         })
     }
@@ -564,6 +581,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         reasoning_open: StoredValue::new(HashSet::new()),
         prompt: next_prompt(view),
         first_shown: RwSignal::new(None),
+        frozen: StoredValue::new(HashMap::new()),
         user_name: Memo::new(move |_| {
             let chosen = view.chat.with(|c| c.as_ref().and_then(|c| c.header.persona_id));
             settings
