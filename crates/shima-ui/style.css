@@ -647,6 +647,9 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
   background: center / contain no-repeat; opacity: var(--character-picture);
 }
 @media (max-width: 800px) { .chat-backdrop { background-size: cover; background-position: top center; } }
+/* Over the picture, the chat's scrollbar gets a track: the background, which
+   the thumb's color stands out from (themes.rs `scrollbar`). */
+.picture-behind .chat-area:has(> .chat-backdrop) .messages { scrollbar-color: var(--scrollbar) var(--bg); }
 .side-panel { display: none; }
 .side-panel.open {
   display: flex; flex: 0 0 var(--panel-w, 480px); max-width: calc(100% - 320px); min-width: 0; position: relative;

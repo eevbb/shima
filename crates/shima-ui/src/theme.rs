@@ -49,10 +49,18 @@ impl Look for Theme {
     fn css(&self) -> String {
         Theme::css(self)
     }
-    /// Blurring costs something: only done when some fill blurs.
-    const CLASSES: &'static [&'static str] = &["blurred"];
+    /// Blurring costs something: only done when some fill blurs. With the
+    /// character's picture behind the chat, its scrollbar has a track.
+    const CLASSES: &'static [&'static str] = &["blurred", "picture-behind"];
     fn classes(&self) -> Vec<&'static str> {
-        if FILLS.iter().any(|v| self.colors.blurs(v)) { vec!["blurred"] } else { Vec::new() }
+        let mut classes = Vec::new();
+        if FILLS.iter().any(|v| self.colors.blurs(v)) {
+            classes.push("blurred");
+        }
+        if self.style.character_picture > 0 {
+            classes.push("picture-behind");
+        }
+        classes
     }
     /// The browser's own controls (scrollbars, date pickers) to match.
     fn applied(&self) {
