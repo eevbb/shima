@@ -2182,6 +2182,10 @@ fn Composer(ctx: Ctx) -> impl IntoView {
     }
 }
 
+/// How many pixels the spacer's hold may be more than the view needs
+/// before it's trimmed (see `ChatScroll::fit`).
+const HOLD_SLACK: i32 = 3;
+
 /// A reply being written: its id, kind and target, and whether its text
 /// has started arriving.
 type Started = (Uuid, GenerationKind, Option<Uuid>, bool);
@@ -2542,7 +2546,14 @@ impl ChatScroll {
     fn fit(self) {
         if let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked()) {
             let needed = el.scroll_top() + el.client_height() - (el.scroll_height() - spacer.offset_height());
-            self.hold.update_value(|h| *h = (*h).min(needed.max(0)));
+            // Only once you've scrolled up past it: positions are read in
+            // whole pixels, so trimming it to the pixel could leave it a
+            // pixel short, pull the list up one, and so on (a slow slide).
+            self.hold.update_value(|h| {
+                if *h > needed + HOLD_SLACK {
+                    *h = needed.max(0);
+                }
+            });
         }
         self.size_spacer();
     }
