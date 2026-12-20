@@ -19,7 +19,7 @@ use crate::chats::{Avatar, CastAvatars, by_activity, character_avatar, chat_list
 use crate::dialog::{Yes, confirm};
 use crate::list::{ListBar, Listing, Pager, Sort, matches, no_match};
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker, LorebookRow};
-use crate::markdown::to_html;
+use crate::markdown::{MESSAGES, to_html};
 use crate::panel::{Here, links, with_param};
 use crate::recent::recent;
 use crate::regexes::RegexPicker;
@@ -1256,7 +1256,7 @@ fn GreetingList(
                             {if empty {
                                 view! { <p class="muted">"(empty)"</p> }.into_any()
                             } else {
-                                view! { <div class="text" inner_html=to_html(&text)></div> }.into_any()
+                                view! { <div class="text" inner_html=to_html(&text, MESSAGES)></div> }.into_any()
                             }}
                         </div>
                     </li>

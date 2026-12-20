@@ -12,6 +12,7 @@ mod chat_info;
 mod chats;
 mod color_picker;
 mod connections;
+mod css_scope;
 mod dialog;
 mod fold;
 mod highlight;

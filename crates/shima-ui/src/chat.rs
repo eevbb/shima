@@ -34,7 +34,7 @@ use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
 use crate::looks::Looks;
 use crate::lorebooks::{Locked, LockedBook, LoreSwitch, LorebookPicker};
-use crate::markdown::to_html;
+use crate::markdown::{MESSAGES, to_html};
 use crate::message_settings::action_look;
 use crate::panel::{Here, SidePanel, close_chat_href, links};
 use crate::recent::recent;
@@ -730,7 +730,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
             view! {
                 <details class="creator-notes" open>
                     <summary>"Creator's notes"</summary>
-                    <div class="text" inner_html=to_html(&n)></div>
+                    <div class="text" inner_html=to_html(&n, ".creator-notes .text")></div>
                 </details>
             }
         })
@@ -831,7 +831,13 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 </div>
             </header>
             {move || view.closed.get().map(|reason| view! { <p class="error center">{reason}</p> })}
-            <div class="messages" node_ref=scroll.scroller on:scroll=move |_| {
+            <div class="messages" node_ref=scroll.scroller
+                on:wheel=move |_| scroll.yours_for(600.0)
+                on:pointerdown=move |ev| if ev.pointer_type() != "touch" { scroll.pressed.set_value(true) }
+                on:touchstart=move |_| scroll.touch(true)
+                on:touchend=move |_| scroll.touch(false)
+                on:touchcancel=move |_| scroll.touch(false)
+                on:scroll=move |_| {
                 scroll.on_scroll();
                 // Near the earliest shown: show those before.
                 if scroll.top() < 600 && untrack(|| ctx.earlier()) > 0 {
@@ -1289,7 +1295,7 @@ pub fn PromptPanel() -> impl IntoView {
 }
 
 fn markdown(text: &str) -> impl IntoView + use<> {
-    view! { <div class="text" inner_html=to_html(text)></div> }
+    view! { <div class="text" inner_html=to_html(text, MESSAGES)></div> }
 }
 
 /// A reply's reasoning, folded away until it's opened. Whether it's open
@@ -1827,6 +1833,7 @@ fn Editor(id: Uuid, swipe: usize, rev: u64, ctx: Ctx) -> impl IntoView {
         if let Some(header) =
             el.closest("article").ok().flatten().and_then(|a| a.query_selector("header").ok().flatten())
         {
+            ctx.scroll.yours_for(300.0);
             let options = web_sys::ScrollIntoViewOptions::new();
             options.set_block(web_sys::ScrollLogicalPosition::Nearest);
             header.scroll_into_view_with_scroll_into_view_options(&options);
@@ -2228,7 +2235,25 @@ struct ChatScroll {
     /// The first message in view and where its top was in the list: if
     /// something above it changes size, it's kept where it was in the view.
     seen: StoredValue<Option<(String, i32)>>,
+    /// While a reply is written, and for a moment after it's saved: the
+    /// list getting shorter under the view then is held, even at the bottom.
+    writing: StoredValue<bool>,
+    /// Until when (ms) the list may be moving by your doing: a wheel or a
+    /// key just now, a finger's fling still going, or the one smooth scroll
+    /// to a new reply. Any other move up that this didn't make is the list
+    /// getting shorter under the view, and is put back.
+    yours_until: StoredValue<f64>,
+    /// Whether a finger or button is down on the list (dragging it, or its
+    /// scrollbar).
+    pressed: StoredValue<bool>,
+    /// Whether the list scrolled while a finger was down on it (a drag, not
+    /// a tap, nor a sideways swipe of a message).
+    dragged: StoredValue<bool>,
 }
+
+/// How long after a reply is done the list stays held as while it's
+/// written: it's saved (and its row built again) a moment after.
+const WRITING_GRACE_MS: u32 = 600;
 
 impl ChatScroll {
     fn new(view: ChatView) -> Self {
@@ -2242,7 +2267,46 @@ impl ChatScroll {
             last_top: StoredValue::new(0),
             hold: StoredValue::new(0),
             seen: StoredValue::new(None),
+            writing: StoredValue::new(false),
+            yours_until: StoredValue::new(0.0),
+            pressed: StoredValue::new(false),
+            dragged: StoredValue::new(false),
         };
+        // Keys scroll whatever's under them; the list's own events are
+        // listened to on it (see `ChatScreen`).
+        let keys = window_event_listener(leptos::ev::keydown, move |ev| {
+            let scrolls = matches!(
+                ev.key().as_str(),
+                "ArrowUp" | "ArrowDown" | "PageUp" | "PageDown" | "Home" | "End" | " " | "Tab"
+            );
+            if scrolls && !ev.ctrl_key() && !ev.meta_key() {
+                this.yours_for(600.0);
+            }
+        });
+        // A button let go of anywhere (a scrollbar dragged off the list).
+        let up = window_event_listener(leptos::ev::pointerup, move |ev| {
+            if ev.pointer_type() != "touch" && this.pressed.get_value() {
+                this.pressed.set_value(false);
+            }
+        });
+        on_cleanup(move || {
+            keys.remove();
+            up.remove();
+        });
+
+        let grace = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
+        Effect::new(move |_| {
+            if view.generation.with(Option::is_some) {
+                grace.set_value(None);
+                this.writing.set_value(true);
+            } else if this.writing.get_value() {
+                grace.set_value(Some(gloo_timers::callback::Timeout::new(WRITING_GRACE_MS, move || {
+                    if this.alive() {
+                        this.writing.set_value(false);
+                    }
+                })));
+            }
+        });
 
         // Opening the chat, and messages being added or removed.
         let shape = Memo::new(move |_| {
@@ -2325,7 +2389,7 @@ impl ChatScroll {
                     return;
                 }
                 // A reply getting shorter as it streams.
-                if view.generation.with_untracked(Option::is_some) {
+                if this.holds() {
                     this.undo_shrink();
                 }
                 this.fit();
@@ -2365,16 +2429,56 @@ impl ChatScroll {
         });
     }
 
+    /// The list may move by your doing for the next `ms`.
+    fn yours_for(self, ms: f64) {
+        let until = js_sys::Date::now() + ms;
+        self.yours_until.try_update_value(|u| *u = u.max(until));
+    }
+
+    /// A finger down on the list, or let go: after a drag (not a tap), its
+    /// fling goes on a while.
+    fn touch(self, down: bool) {
+        self.pressed.set_value(down);
+        if down {
+            self.dragged.set_value(false);
+        } else if self.dragged.get_value() {
+            self.yours_for(2500.0);
+        }
+    }
+
+    /// Whether the list is moving by your doing now.
+    fn by_you(self) -> bool {
+        self.pressed.get_value() || js_sys::Date::now() < self.yours_until.get_value()
+    }
+
     fn on_scroll(self) {
+        if self.pressed.get_value() {
+            self.dragged.set_value(true);
+        }
+        // Moved up, and not by you, nor by this: the list got shorter under
+        // the view, and the browser moved the view up before anything here
+        // could make room. While a reply is written, what was taken out may
+        // be back by now; else it's at its new end.
+        if let Some(el) = self.scroller.get_untracked() {
+            let (top, last) = (el.scroll_top(), self.last_top.get_value());
+            let at_end = top + el.client_height() >= el.scroll_height() - 1;
+            let shrunk = self.writing.get_value() || at_end;
+            if top < last && shrunk && self.pinned.get_value() != Some(top) && !self.by_you() && self.holds()
+            {
+                self.put_back(last);
+                return;
+            }
+        }
         if self.hold.get_value() > 0 {
             self.fit();
         }
         self.note_seen();
         if let Some(el) = self.scroller.get_untracked() {
+            // Wherever it got to, even where this put it last.
+            self.last_top.set_value(el.scroll_top());
             if self.pinned.get_value() == Some(el.scroll_top()) {
                 return;
             }
-            self.last_top.set_value(el.scroll_top());
             self.pinned.set_value(None);
             self.at_bottom.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
         }
@@ -2422,6 +2526,8 @@ impl ChatScroll {
         .max(0);
         self.anchor.set_value(Some(top));
         self.fit();
+        // Its scroll events are as good as yours.
+        self.yours_for(1500.0);
         let options = web_sys::ScrollToOptions::new();
         options.set_top(f64::from(top));
         options.set_behavior(web_sys::ScrollBehavior::Smooth);
@@ -2432,11 +2538,17 @@ impl ChatScroll {
     /// of the view, without scrolling.
     fn anchor_to(self, selector: &str) {
         let Some(target) = self.find(selector) else { return };
+        // The swipe it had is gone: the list stays where it was.
+        self.undo_shrink();
         self.anchor.set_value(Some((target.offset_top() - 8).max(0)));
         self.fit();
-        // The swipe it had is gone: if the list ends above where it was
-        // scrolled to now, that's where it stays.
-        self.last_top.set_value(self.top());
+    }
+
+    /// Whether the list getting shorter under the view is held: while a
+    /// reply is written (and just after), or when the list isn't following
+    /// its bottom (there, the bottom is where it stays).
+    fn holds(self) -> bool {
+        self.writing.get_value() || !(self.at_bottom.get_value() && self.anchor.get_value().is_none())
     }
 
     /// The list's scroll position now.
@@ -2454,13 +2566,19 @@ impl ChatScroll {
     /// Back to `top` if the list got shorter and pulled the view above it
     /// (it's at its end now): the spacer holds the room that takes.
     fn hold_at(self, top: i32) {
+        let Some(el) = self.scroller.get_untracked() else { return };
+        let at_end = el.scroll_top() + el.client_height() >= el.scroll_height() - 1;
+        if el.scroll_top() < top && at_end {
+            self.put_back(top);
+        }
+    }
+
+    /// Scroll back to `top`, the spacer holding any room below the messages
+    /// that takes.
+    fn put_back(self, top: i32) {
         let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked()) else {
             return;
         };
-        let at_end = el.scroll_top() + el.client_height() >= el.scroll_height() - 1;
-        if el.scroll_top() >= top || !at_end {
-            return;
-        }
         let below = top + el.client_height() - (el.scroll_height() - spacer.offset_height());
         self.hold.set_value(below.max(0));
         self.size_spacer();

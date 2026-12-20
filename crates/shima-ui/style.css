@@ -587,6 +587,11 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 
 /* Message text (markdown). Only here do elements get margins, between blocks. */
 .text { line-height: 1.55; overflow-wrap: anywhere; }
+/* A message's own HTML stays inside it: what it positions (even fixed) is
+   placed and clipped within its text (markdown.rs). */
+.msg .text, .creator-notes .text { contain: paint; }
+.text :is(img, video) { max-width: 100%; height: auto; }
+.text audio { max-width: 100%; }
 .text > * + * { margin-top: 0.6em; }
 /* Blocks inside quotes, list items and details are spaced the same way. */
 .text :is(p, ul, ol, blockquote, .codeblock, table, h1, h2, h3, h4, h5, h6, hr, details, pre)

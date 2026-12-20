@@ -444,7 +444,8 @@ def check_markdown(s, ids):
     f.check(w, msg.evaluate("m => getComputedStyle(m.querySelector('li:has(> input[type=checkbox])')).listStyleType") == "none",
             "task items have no bullet")
     f.check(w, not s.page.evaluate("window.__pwned === true"), "scripts and event handlers don't run")
-    f.check(w, msg.locator("script, img[onerror], [onclick], [style]").count() == 0, "unsafe tags and attributes removed")
+    f.check(w, msg.locator(".text :is(script, img, [onclick])").count() == 0, "unsafe tags and attributes removed")
+    f.check(w, msg.locator("span[style]", has_text="styled span").count() == 1, "inline styles kept")
     notes = s.page.locator(".creator-notes")
     f.check(w, notes.count() == 1 and notes.locator("h1").count() == 1, "creator's notes shown as markdown")
     # Copy button on code blocks.
@@ -453,6 +454,46 @@ def check_markdown(s, ids):
     btn.click()
     f.check(w, "Copied" in btn.inner_text(), "copy button reacts")
     s.no_errors("markdown")
+
+
+HTML_MESSAGE = """<style>
+.glow { color: rgb(1, 2, 3); }
+body, .chat-head { display: none; }
+.pin { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; }
+</style>
+<p class="glow">Glowing.</p>
+<div class="pin">pinned</div>
+<thinking>Thoughts shown, tags not.</thinking>
+<a href="https://example.com">a link</a>
+"""
+
+
+def check_message_html(s, ids):
+    """HTML in a message: its <style> reaches message text and nothing else,
+    with its classes; what it positions stays inside it."""
+    print(f"- {s.name} message html")
+    page, f, w = s.page, s.failures, s.where("message html")
+    chat = s.context.request.post("/api/chats", data={"characters": [ids["aki"]]}).json()["id"]
+    s.goto(f"/chat/{chat}")
+    page.locator(".composer textarea").fill(HTML_MESSAGE)
+    send_menu(page, "Post")
+    msg = page.locator("article.msg").last
+    msg.locator(".custom-glow").wait_for()
+    f.check(w, msg.locator(".custom-glow").evaluate("e => getComputedStyle(e).color") == "rgb(1, 2, 3)",
+            "a message's <style> styles its classes")
+    f.check(w, page.locator(".chat-head").is_visible() and page.evaluate("getComputedStyle(document.body).display") != "none",
+            "...and nothing outside message text")
+    pin, text = msg.locator(".custom-pin").bounding_box(), msg.locator(".text").bounding_box()
+    f.check(w, pin and text and abs(pin["x"] - text["x"]) <= 1 and pin["y"] >= text["y"] - 1,
+            f"what it positions, even fixed, is placed inside it ({pin}, {text})")
+    outside = msg.locator(".text").evaluate("""t => { const r = t.getBoundingClientRect();
+        const e = document.elementFromPoint(r.left + 5, Math.max(r.top - 20, 1));
+        return !!(e && e.closest('.custom-pin')); }""")
+    f.check(w, not outside, "...and clipped to it")
+    shown = msg.locator(".text").inner_text()
+    f.check(w, "Thoughts shown, tags not." in shown and "<thinking>" not in shown, f"made-up tags are left out, what's in them shown ({shown!r})")
+    f.check(w, msg.locator("a[href='https://example.com'][target=_blank]").count() == 1, "links open in a new tab")
+    s.no_errors("message html")
 
 
 def check_chat_scroll(s, ids):
@@ -476,11 +517,15 @@ def check_chat_scroll(s, ids):
     page.locator(".composer button[type=submit]").click()
     page.wait_for_selector(".msg.streaming", timeout=5000)
     page.wait_for_timeout(900)  # the one smooth scroll to the reply
-    offset = page.evaluate("""() => {
-        const s = document.querySelector('.messages').getBoundingClientRect();
-        const m = document.querySelector('.msg.streaming').getBoundingClientRect();
-        return m.top - s.top; }""")
-    f.check(w, -4 <= offset <= 80, f"the new reply is shown at the top of the list ({offset:.0f}px)")
+    yours, reply, room = page.evaluate("""() => {
+        const s = document.querySelector('.messages');
+        const top = e => e.getBoundingClientRect().top - s.getBoundingClientRect().top;
+        return [top([...document.querySelectorAll('article.msg.user')].pop()),
+                top(document.querySelector('.msg.streaming')), s.clientHeight]; }""")
+    # Your message above it at the top, unless that leaves the reply less
+    # than 60% of the view: then only your message's end shows.
+    f.check(w, -4 <= yours <= 16 or (yours < -4 and abs(reply - room * 0.4) <= 12),
+            f"the new reply is shown under your message, at the top of the list (yours at {yours:.0f}px, the reply at {reply:.0f}px of {room}px)")
     tops = []
     for _ in range(12):
         tops.append(scroller.evaluate("e => e.scrollTop"))
@@ -501,6 +546,122 @@ def check_chat_scroll(s, ids):
             "the reply is committed in place")
     s.shot("chat-done", whole=False)
     s.no_errors("chat streaming")
+
+
+# Where an element is on screen (its top, from the top of the message list),
+# and the list's scroll position, after each frame is painted: what's seen,
+# not what's put right before the next paint. `sel` finds the element anew
+# each time (it may be built again).
+RECORD_JS = """sel => {
+  window.__rec = []; window.__recOn = true;
+  const s = document.querySelector('.messages');
+  const sample = () => {
+    const el = document.querySelector(sel);
+    window.__rec.push({t: Math.round(performance.now()), top: s.scrollTop,
+      y: el ? el.getBoundingClientRect().top - s.getBoundingClientRect().top : null,
+      h: s.scrollHeight, streaming: !!document.querySelector('.msg.streaming')});
+  };
+  const ch = new MessageChannel();
+  ch.port1.onmessage = sample;
+  const frame = () => { ch.port2.postMessage(0); if (window.__recOn) requestAnimationFrame(frame); };
+  requestAnimationFrame(frame);
+}"""
+
+
+def recorded(page):
+    page.evaluate("window.__recOn = false")
+    return page.evaluate("window.__rec")
+
+
+def jumps(rec, key="y", since=0, tolerance=1.5):
+    """The frames (after `since` ms) where `key` moved from the frame before
+    (or a note that it was never seen)."""
+    rec = [r for r in rec if r["t"] >= since and r[key] is not None]
+    if len(rec) < 10:
+        return [("only seen in", len(rec), "frames")]
+    return [(b["t"], round(a[key]), round(b[key])) for a, b in zip(rec, rec[1:]) if abs(b[key] - a[key]) > tolerance]
+
+
+def check_stream_steady(s, ids):
+    """A reply a display regex shortens as it streams (a block it hides,
+    once closed), and new swipes of it: nothing on screen moves that you
+    didn't move."""
+    print(f"- {s.name} steady streaming")
+    page, f, w = s.page, s.failures, s.where("steady streaming")
+    api = s.context.request
+    vee = api.post("/api/characters", data={"name": "Vee", "first_mes": "Hello."}).json()["summary"]["id"]
+    rid = api.post("/api/regexes/import", data={"scriptName": "Hide blocks", "findRegex": "/\\[hide\\][\\s\\S]*?\\[\\/hide\\]/g",
+                                                "replaceString": "", "placement": [2], "markdownOnly": True}).json()[0]["id"]
+    api.put(f"/api/characters/{vee}/regexes", data=[{"id": rid}])
+    chat = api.post("/api/chats", data={"characters": [vee]}).json()["id"]
+    s.goto(f"/chat/{chat}")
+    scroller = page.locator(".messages")
+    # Some messages before, so there's room to scroll.
+    for i in range(6):
+        page.locator(".composer textarea").fill(f"Message {i}. " + "Words go on. " * 30)
+        send_menu(page, "Post")
+        page.wait_for_function("n => document.querySelectorAll('article.msg').length >= n", arg=i + 2)
+    page.wait_for_timeout(300)
+
+    # The reply where it was put, untouched: what's above it stays still as
+    # the reply grows, shrinks, grows again, and is saved.
+    count = page.locator("article.msg").count()
+    page.locator(".composer textarea").fill("Please do the regex test.")
+    page.locator(".composer button[type=submit]").click()
+    page.wait_for_function("n => document.querySelectorAll('article.msg:not(.streaming)').length === n", arg=count + 1)
+    yours = page.locator("article.msg.user").last.get_attribute("data-msg")
+    page.evaluate(RECORD_JS, f"[data-msg='{yours}']")
+    page.wait_for_selector(".msg.streaming", timeout=5000)
+    page.wait_for_timeout(1000)  # the one smooth scroll to the reply
+    settled = page.evaluate("performance.now()")
+    page.wait_for_function("!document.querySelector('.msg.streaming')", timeout=30_000)
+    page.wait_for_timeout(600)
+    rec = recorded(page)
+    moved = jumps(rec, since=settled)
+    f.check(w, not moved, f"left alone, the list doesn't move while the reply grows, shrinks and is saved ({moved[:6]})")
+
+    # Scrolled down to its end while it streams: the block going away
+    # doesn't pull the list up.
+    count = page.locator("article.msg").count()
+    page.locator(".composer textarea").fill("Another regex test, please.")
+    page.locator(".composer button[type=submit]").click()
+    page.wait_for_function("n => document.querySelectorAll('article.msg:not(.streaming)').length === n", arg=count + 1)
+    page.wait_for_selector(".msg.streaming", timeout=5000)
+    page.wait_for_function("() => document.querySelector('.msg.streaming')?.innerText.includes('Hidden line 20')", timeout=10_000)
+    page.wait_for_timeout(300)
+    scroller.evaluate("e => e.scrollTo(0, e.scrollHeight - e.clientHeight)")
+    page.wait_for_timeout(100)
+    page.evaluate(RECORD_JS, ".messages")
+    page.wait_for_function("!document.querySelector('.msg.streaming')", timeout=30_000)
+    page.wait_for_timeout(600)
+    rec = recorded(page)
+    moved = jumps(rec, key="top")
+    f.check(w, not moved, f"scrolled down while it streams, the list stays where it was put ({moved[:6]})")
+
+    # A new swipe: the message stays where it is, from asking to saved.
+    scroller.evaluate("e => e.scrollTo(0, e.scrollHeight - e.clientHeight)")
+    page.wait_for_timeout(300)
+    last = page.locator("article.msg").last
+    mid = last.get_attribute("data-msg")
+    last.evaluate("m => { const s = m.closest('.messages'); s.scrollTop = m.offsetTop - 40 }")
+    page.wait_for_timeout(300)
+    page.evaluate(RECORD_JS, f"[data-msg='{mid}']")
+    page.evaluate("document.activeElement.blur()")
+    page.evaluate("""mid => { window.__slid = false; const seen = () => {
+        const el = document.querySelector(`[data-msg='${mid}'] .msg-content`);
+        if (el?.getAnimations().some(a => a.animationName === 'from-right' && a.playState === 'running')) window.__slid = true;
+        else if (!window.__slid) requestAnimationFrame(seen); }; requestAnimationFrame(seen); }""", mid)
+    page.keyboard.press("Control+ArrowRight")
+    page.wait_for_selector(".composer button.danger", timeout=8000)
+    page.wait_for_timeout(600)
+    slid = page.evaluate("window.__slid")
+    page.wait_for_selector(".composer button[type=submit]", timeout=30_000)
+    page.wait_for_timeout(600)
+    rec = recorded(page)
+    moved = jumps(rec)
+    f.check(w, not moved, f"a new swipe doesn't move its message, from asking to saved ({moved[:6]})")
+    f.check(w, slid, "the new swipe slides in, empty while it's on its way")
+    s.no_errors("steady streaming")
 
 
 def check_message_editor(s, ids):
@@ -4256,7 +4417,11 @@ def check_summaries(s, ids):
     items = page.locator(".summary-item")
     details(True)
     page.wait_for_function(f"({FIX}).disabled && !document.querySelector('.summary-status')", timeout=15000)
-    f.check(w, items.count() >= 1 and "chose the mountain pass" in items.first.inner_text(), "fixing writes summaries, shown in Details")
+    f.check(w, items.count() >= 1 and "chose the mountain pass" in items.first.text_content(), "fixing writes summaries, shown in Details")
+    f.check(w, items.evaluate_all("l => l.every(d => !d.open)"), "summaries are folded")
+    title = items.first.locator("summary").first.inner_text()
+    f.check(w, re.search(r"[\d,]+ → ≈?[\d,]+ tokens", title) is not None, f"a summary's title says what it stands in for, in tokens ({title!r})")
+    items.first.locator("summary").first.click()
     f.check(w, page.locator(".summaries .warn-text").count() == 0 and warn.count() == 0, "then nothing needs fixing")
     covered = page.locator(".summaries p", has_text="messages summarized").inner_text()
     f.check(w, re.match(r"\d+ of 16 messages summarized", covered) is not None, f"it says how much is summarized ({covered!r})")
@@ -4331,10 +4496,15 @@ def check_summaries(s, ids):
     page.wait_for_function(f"!({FIX}).disabled", timeout=5000)
     fix.click()
     answer(page)
-    condensed = page.locator(".summary-item", has=page.locator("details.summary-parts"))
+    condensed = page.locator(".summary-item", has=page.locator(".summary-parts"))
     condensed.wait_for(timeout=15000)
     page.wait_for_function(f"({FIX}).disabled && !document.querySelector('.summary-status')", timeout=10000)
-    parts = int(re.search(r"\d+", condensed.locator("details.summary-parts summary").inner_text()).group())
+    condensed.locator("summary").first.click()
+    parts = int(re.search(r"\d+", condensed.locator(".summary-parts > span").inner_text()).group())
+    inner = condensed.locator(".summary-parts details")
+    f.check(w, inner.count() == parts and inner.evaluate_all("l => l.every(d => !d.open)")
+            and re.search(r"tokens", inner.first.locator("summary").inner_text()) is not None,
+            f"each summary it's made from is folded, its size in its title ({inner.count()} of {parts})")
     before = items.count()
     f.check(w, parts >= 2, f"the oldest summaries are summarized into one ({parts})")
     s.shot("summaries-condensed", whole=False)
@@ -4388,7 +4558,7 @@ def check_summaries(s, ids):
     s.no_errors("summaries")
 
 CHECKS = [
-    check_markdown, check_chat_scroll, check_message_editor, check_chat_actions, check_preset_editor,
+    check_markdown, check_message_html, check_chat_scroll, check_stream_steady, check_message_editor, check_chat_actions, check_preset_editor,
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,

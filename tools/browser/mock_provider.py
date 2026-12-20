@@ -1,7 +1,8 @@
 """A fake OpenAI-compatible provider for tests.
 
 Streams a fixed markdown reply word by word; asked to "think it over", it
-reasons first. A connection test it answers in one piece, and a request
+reasons first; asked for a "regex test", it streams a block for a display
+regex to hide. A connection test it answers in one piece, and a request
 for a summary with SUMMARY. Usage:
     python mock_provider.py PORT [DELAY_SECONDS]
 """
@@ -85,7 +86,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                     self.wfile.flush()
                     time.sleep(DELAY)
-            for word in REPLY.split(" "):
+            words = REPLY.split(" ")
+            if b"regex test" in LAST[0]:
+                # A block a display regex hides once it's closed: the reply
+                # grows, then shrinks all at once, then grows again.
+                words = (["Before", "the", "block."] + ["[hide]"]
+                         + [f"Hidden line {i}.\n\n" for i in range(40)] + ["[/hide]"]
+                         + ["After", "the", "block."] * 40)
+            for word in words:
                 chunk = {"choices": [{"delta": {"content": word + " "}}]}
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                 self.wfile.flush()

@@ -1,7 +1,13 @@
-//! Message text to HTML. Links and images may only use web URLs, and raw
-//! HTML is limited to an allowlist of formatting tags (`<mark>`, `<sub>`,
-//! `<details>`...) without attributes other than `title`: anything else is
-//! shown as text. So a message can't run script or restyle the page.
+//! Message text to HTML. Links and images may only use web URLs. Raw HTML
+//! is about what SillyTavern allows: formatting, layout, links, pictures,
+//! video and sound, with their plain attributes; `class` (prefixed, as
+//! there: `custom-x`, so it can't take the app's own classes) and `style`
+//! (without script or unsafe `url()`). `<style>` blocks only reach message
+//! text (see [`css_scope`](crate::css_scope)). Tags it doesn't know
+//! (`<thinking>`) are left out and what's in them shown, as there; tags that
+//! could run or load something (`<script>`, `<iframe>`, forms) are shown as
+//! text. So a message can't run script or restyle the rest of the page
+//! (and the stylesheet keeps what it positions inside it).
 //!
 //! On top of markdown: text "in quotes" is wrapped in `<span class="quote">`
 //! (dialogue in roleplay), and fenced code blocks are highlighted and get a
@@ -81,19 +87,27 @@ impl Quotes {
     }
 }
 
-/// Formatting tags a message may use. Only `title` (and `open` on
-/// `<details>`) survive as attributes.
+/// Tags a message may use, with the attributes in [`attr`].
 const ALLOWED_TAGS: &[&str] = &[
+    "a",
     "abbr",
+    "address",
+    "article",
+    "aside",
+    "audio",
     "b",
     "bdi",
     "bdo",
     "big",
     "blockquote",
     "br",
+    "caption",
     "center",
     "cite",
     "code",
+    "col",
+    "colgroup",
+    "data",
     "dd",
     "del",
     "details",
@@ -102,28 +116,42 @@ const ALLOWED_TAGS: &[&str] = &[
     "dl",
     "dt",
     "em",
+    "figcaption",
+    "figure",
+    "font",
+    "footer",
     "h1",
     "h2",
     "h3",
     "h4",
     "h5",
     "h6",
+    "header",
+    "hgroup",
     "hr",
     "i",
+    "img",
     "ins",
     "kbd",
     "li",
+    "main",
     "mark",
+    "meter",
+    "nav",
     "ol",
     "p",
+    "picture",
     "pre",
+    "progress",
     "q",
     "rp",
     "rt",
     "ruby",
     "s",
     "samp",
+    "section",
     "small",
+    "source",
     "span",
     "strike",
     "strong",
@@ -136,14 +164,120 @@ const ALLOWED_TAGS: &[&str] = &[
     "tfoot",
     "th",
     "thead",
+    "time",
     "tr",
+    "track",
     "tt",
     "u",
     "ul",
     "var",
+    "video",
     "wbr",
 ];
-const VOID_TAGS: &[&str] = &["br", "hr", "wbr"];
+const VOID_TAGS: &[&str] = &["br", "col", "hr", "img", "source", "track", "wbr"];
+
+/// Tags that could run or load something, or take input: shown as text.
+/// Others not allowed are ones a message made up (`<thinking>`): left out,
+/// what's in them shown.
+const SHOWN_AS_TEXT: &[&str] = &[
+    "applet",
+    "area",
+    "base",
+    "basefont",
+    "body",
+    "button",
+    "canvas",
+    "datalist",
+    "dialog",
+    "embed",
+    "fieldset",
+    "form",
+    "frame",
+    "frameset",
+    "head",
+    "html",
+    "iframe",
+    "input",
+    "keygen",
+    "label",
+    "legend",
+    "link",
+    "map",
+    "math",
+    "meta",
+    "noembed",
+    "noframes",
+    "noscript",
+    "object",
+    "optgroup",
+    "option",
+    "output",
+    "param",
+    "plaintext",
+    "portal",
+    "script",
+    "select",
+    "slot",
+    "style",
+    "svg",
+    "template",
+    "textarea",
+    "title",
+    "xmp",
+];
+
+/// Whether `url` is a web address (absolute: a relative one would reach
+/// this app), or for pictures, one inline.
+fn web_url(url: &str, picture: bool) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || (picture && lower.starts_with("data:image/"))
+}
+
+/// An attribute of a tag, as it's kept (escaped, ` name="value"`), or
+/// `None` if it isn't.
+#[allow(clippy::match_same_arms)] // Grouped by what they're for.
+fn attr(tag: &str, name: &str, value: &str) -> Option<String> {
+    let kept = |v: &str| Some(format!(" {name}=\"{}\"", escape(v)));
+    match (tag, name) {
+        (_, "title" | "lang" | "dir" | "align" | "valign" | "width" | "height") => kept(value),
+        (_, "class") => {
+            let classes: Vec<String> = value
+                .split_whitespace()
+                .filter(|c| c.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_')))
+                .map(|c| {
+                    if c.starts_with(crate::css_scope::CLASS_PREFIX) {
+                        c.to_owned()
+                    } else {
+                        format!("{}{c}", crate::css_scope::CLASS_PREFIX)
+                    }
+                })
+                .collect();
+            (!classes.is_empty()).then(|| format!(" class=\"{}\"", escape(&classes.join(" "))))
+        }
+        (_, "style") if crate::css_scope::safe_value(value) => kept(value),
+        ("details", "open") => Some(" open".into()),
+        ("a", "href") if web_url(value, false) || value.starts_with('#') => kept(value),
+        ("img" | "video" | "audio" | "source" | "track", "src")
+            if web_url(value, tag == "img" || tag == "source") =>
+        {
+            kept(value)
+        }
+        ("video", "poster") if web_url(value, true) => kept(value),
+        ("video" | "audio", "loop" | "muted") => Some(format!(" {name}")),
+        ("img", "alt") | ("source", "type" | "media") | ("track", "kind" | "label" | "srclang") => {
+            kept(value)
+        }
+        ("font", "color" | "face" | "size") => kept(value),
+        ("td" | "th", "colspan" | "rowspan") | ("col" | "colgroup", "span") => kept(value),
+        ("table", "border" | "cellpadding" | "cellspacing") | (_, "bgcolor") => kept(value),
+        ("ol", "start" | "type" | "reversed") | ("li", "value") => kept(value),
+        ("meter" | "progress", "value" | "min" | "max" | "low" | "high" | "optimum") => kept(value),
+        ("time", "datetime") | ("data", "value") => kept(value),
+        _ => None,
+    }
+}
 
 /// A tag found in raw HTML.
 #[derive(Debug, PartialEq)]
@@ -253,10 +387,12 @@ impl RawHtml {
         }
     }
 
-    /// The HTML to emit for an allowed tag (empty for a stray closing tag);
-    /// `None` if the tag isn't allowed.
+    /// The HTML to emit for an allowed tag (empty for a stray closing tag,
+    /// or a made-up one, left out); `None` if the tag is shown as text.
     fn allow(&mut self, tag: &RawTag) -> Option<String> {
-        let name = *ALLOWED_TAGS.iter().find(|t| **t == tag.name)?;
+        let Some(name) = ALLOWED_TAGS.iter().copied().find(|t| *t == tag.name) else {
+            return (!SHOWN_AS_TEXT.contains(&tag.name.as_str())).then(String::new);
+        };
         if tag.closing {
             let Some(pos) = self.open.iter().rposition(|t| t == name) else { return Some(String::new()) };
             return Some(self.open.drain(pos..).rev().fold(String::new(), |mut out, t| {
@@ -265,14 +401,19 @@ impl RawHtml {
             }));
         }
         let mut html = format!("<{name}");
-        for (attr, value) in &tag.attrs {
-            match attr.as_str() {
-                "title" => {
-                    let _ = write!(html, " title=\"{}\"", escape(value));
-                }
-                "open" if name == "details" => html.push_str(" open"),
-                _ => {}
+        for (name_, value) in &tag.attrs {
+            if let Some(kept) = attr(name, name_, value) {
+                html.push_str(&kept);
             }
+        }
+        match name {
+            // Nothing to show without a picture.
+            "img" if !html.contains(" src=") => return Some(String::new()),
+            "img" => html.push_str(" loading=\"lazy\""),
+            // Never playing on its own, and always with its controls.
+            "video" | "audio" => html.push_str(" controls preload=\"metadata\""),
+            "a" => html.push_str(" target=\"_blank\" rel=\"noopener noreferrer\""),
+            _ => {}
         }
         if VOID_TAGS.contains(&name) {
             html.push_str(" />");
@@ -336,7 +477,15 @@ fn code_block(lang: &str, code: &str) -> String {
     )
 }
 
-pub fn to_html(text: &str) -> String {
+/// Where a message's `<style>` blocks reach: every message's text, as in
+/// SillyTavern.
+pub const MESSAGES: &str = ".msg .text";
+
+/// A message's text as HTML; its `<style>` blocks reach what `scope`
+/// selects (see [`MESSAGES`]).
+pub fn to_html(text: &str, scope: &str) -> String {
+    let (text, styles) = take_styles(text);
+    let text = text.as_str();
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut events: Vec<Event<'static>> = Vec::new();
     let mut quotes = Quotes::default();
@@ -395,8 +544,40 @@ pub fn to_html(text: &str) -> String {
     }
     raw.finish(&mut events);
     let mut out = String::with_capacity(text.len() * 3 / 2);
+    for css in styles {
+        let css = crate::css_scope::scope_css(&css, scope);
+        if !css.is_empty() {
+            let _ = write!(out, "<style>{css}</style>");
+        }
+    }
     html::push_html(&mut out, events.into_iter());
     out
+}
+
+/// The text without its `<style>...</style>` blocks, and what was in them.
+/// (Taken out before markdown, as SillyTavern does, so markdown doesn't
+/// see the CSS.)
+fn take_styles(text: &str) -> (String, Vec<String>) {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut styles = Vec::new();
+    let mut at = 0;
+    while let Some(open) = lower[at..].find("<style").map(|i| at + i) {
+        // `<style>` or `<style ...>`, not `<styles>`.
+        let after = lower.as_bytes().get(open + 6);
+        let Some(gt) = lower[open..].find('>').map(|i| open + i) else { break };
+        if !matches!(after, Some(b'>' | b' ' | b'\t' | b'\n')) {
+            out.push_str(&text[at..=gt]);
+            at = gt + 1;
+            continue;
+        }
+        let Some(close) = lower[gt..].find("</style").map(|i| gt + i) else { break };
+        out.push_str(&text[at..open]);
+        styles.push(text[gt + 1..close].to_owned());
+        at = lower[close..].find('>').map_or(text.len(), |i| close + i + 1);
+    }
+    out.push_str(&text[at..]);
+    (out, styles)
 }
 
 /// One click handler for every code block's Copy button (they're in
@@ -431,13 +612,14 @@ mod tests {
 
     #[test]
     fn escapes_html_and_unsafe_links() {
-        let html = to_html("a <script>alert(1)</script> *hi*\n[x](javascript:alert(1)) [y](https://a.b)");
+        let html =
+            to_html("a <script>alert(1)</script> *hi*\n[x](javascript:alert(1)) [y](https://a.b)", MESSAGES);
         assert!(!html.contains("<script>"), "{html}");
         assert!(html.contains("&lt;script&gt;"));
         assert!(html.contains("<em>hi</em><br />"));
         assert!(html.contains(r##"<a href="#">x</a>"##));
         assert!(html.contains(r#"<a href="https://a.b">y</a>"#));
-        assert!(!to_html("[x]( JavaScript:alert(1))").contains("avascript"));
+        assert!(!to_html("[x]( JavaScript:alert(1))", MESSAGES).contains("avascript"));
     }
 
     #[test]
@@ -445,51 +627,99 @@ mod tests {
         assert_eq!(shortcodes("hot :fire: :thumbsup:"), "hot 🔥 👍");
         assert_eq!(shortcodes("at 10:30:00, :nope_not_one:"), "at 10:30:00, :nope_not_one:");
         assert_eq!(shortcodes("::fire:"), ":🔥");
-        assert!(to_html("`:fire:`").contains(":fire:"));
+        assert!(to_html("`:fire:`", MESSAGES).contains(":fire:"));
     }
 
     #[test]
-    fn formatting_tags_pass_without_attributes() {
+    fn tags_pass_with_their_plain_attributes() {
         let html = to_html(
-            "H<sub>2</sub>O <mark style=\"x\" onclick=\"y\">hi</mark> <abbr title='a \"b\"'>c</abbr>",
+            "H<sub>2</sub>O <mark style=\"color: red\" onclick=\"y\">hi</mark> <abbr title='a \"b\"'>c</abbr>",
+            MESSAGES,
         );
-        assert!(html.contains("H<sub>2</sub>O <mark>hi</mark>"), "{html}");
+        assert!(html.contains("H<sub>2</sub>O <mark style=\"color: red\">hi</mark>"), "{html}");
         assert!(html.contains("<abbr title=\"a &quot;b&quot;\">c</abbr>"), "{html}");
-        // Not allowed: shown as text.
-        let html = to_html("<img src=x onerror=alert(1)> <iframe>x</iframe>");
+        // Classes can't be the app's own.
+        let html = to_html("<div class=\"box modal custom-ok\">x</div>", MESSAGES);
+        assert!(html.contains("<div class=\"custom-box custom-modal custom-ok\">"), "{html}");
+        // Styles without script or unsafe links.
+        assert!(!to_html("<p style=\"background: url(javascript:x)\">x</p>", MESSAGES).contains("style"));
+        let html =
+            to_html("<font color=\"red\" face=\"serif\">x</font> <td colspan=2 onmouseover=x>", MESSAGES);
+        assert!(html.contains("<font color=\"red\" face=\"serif\">x</font>"), "{html}");
+    }
+
+    #[test]
+    fn links_pictures_and_media_only_from_the_web() {
+        let html = to_html("<a href=\"https://a.b\">x</a> <a href=\"javascript:alert(1)\">y</a>", MESSAGES);
         assert!(
-            html.contains("&lt;img") && html.contains("&lt;iframe&gt;") && !html.contains("<img"),
+            html.contains("<a href=\"https://a.b\" target=\"_blank\" rel=\"noopener noreferrer\">x</a>"),
+            "{html}"
+        );
+        assert!(html.contains("<a target=\"_blank\" rel=\"noopener noreferrer\">y</a>"), "{html}");
+        let html = to_html("<img src=\"https://a.b/c.png\" alt=\"c\" onerror=\"x\">", MESSAGES);
+        assert!(html.contains("<img src=\"https://a.b/c.png\" alt=\"c\" loading=\"lazy\" />"), "{html}");
+        // A picture from this app (or nowhere) isn't one.
+        assert!(!to_html("<img src=\"/api/x\"> <img src=x onerror=alert(1)>", MESSAGES).contains("<img"));
+        let html = to_html("<video src=\"https://a.b/v.mp4\" autoplay loop></video>", MESSAGES);
+        assert!(
+            html.contains("<video src=\"https://a.b/v.mp4\" loop controls preload=\"metadata\"></video>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn made_up_tags_are_left_out_and_unsafe_ones_shown() {
+        assert_eq!(to_html("<thinking>hmm</thinking> ok", MESSAGES), "<p>hmm ok</p>\n");
+        let html = to_html("<iframe src=\"https://a.b\">x</iframe> <script>alert(1)</script>", MESSAGES);
+        assert!(
+            html.contains("&lt;iframe") && html.contains("&lt;script&gt;") && !html.contains("<iframe"),
             "{html}"
         );
         // Unclosed tags are closed; stray closing tags dropped; comments removed.
-        let html = to_html("<details><summary>s</summary>\n\nbody");
+        let html = to_html("<details><summary>s</summary>\n\nbody", MESSAGES);
         assert!(html.trim_end().ends_with("</details>"), "{html}");
-        assert_eq!(to_html("a</mark>b<!-- hidden -->c"), "<p>abc</p>\n");
-        assert!(to_html("a<br>b").contains("a<br />b"));
-        assert!(to_html("1 < 2 and <3").contains("1 &lt; 2 and &lt;3"));
+        assert_eq!(to_html("a</mark>b<!-- hidden -->c", MESSAGES), "<p>abc</p>\n");
+        assert!(to_html("a<br>b", MESSAGES).contains("a<br />b"));
+        assert!(to_html("1 < 2 and <3", MESSAGES).contains("1 &lt; 2 and &lt;3"));
+    }
+
+    #[test]
+    fn style_blocks_reach_only_message_text() {
+        let html = to_html(
+            "<style>\n.big { font-size: 2em }\np { color: red }\n</style>\n\n<p class=\"big\">Hi</p>",
+            MESSAGES,
+        );
+        assert!(
+            html.starts_with("<style>.msg .text .custom-big{font-size: 2em}.msg .text p{color: red}</style>"),
+            "{html}"
+        );
+        assert!(html.contains("<p class=\"custom-big\">Hi</p>"), "{html}");
+        assert!(!html.contains("font-size: 2em }"), "markdown doesn't see the CSS: {html}");
+        // Not a style tag.
+        assert!(to_html("<styles>x", MESSAGES).contains('x'));
     }
 
     #[test]
     fn quotes_are_wrapped_without_breaking_tags() {
-        let html = to_html("She said \"hi *there*, you\" and left.");
+        let html = to_html("She said \"hi *there*, you\" and left.", MESSAGES);
         assert_eq!(
             html,
             "<p>She said <span class=\"quote\">&quot;hi </span><em><span class=\"quote\">there</span></em>\
              <span class=\"quote\">, you&quot;</span> and left.</p>\n"
         );
         // An unclosed quote ends with its paragraph.
-        let html = to_html("\"open\n\nnext");
+        let html = to_html("\"open\n\nnext", MESSAGES);
         assert!(html.ends_with("<p>next</p>\n"), "{html}");
-        assert!(to_html("“curly” text").contains("<span class=\"quote\">“curly”</span>"));
+        assert!(to_html("“curly” text", MESSAGES).contains("<span class=\"quote\">“curly”</span>"));
     }
 
     #[test]
     fn code_blocks_are_highlighted_with_a_copy_button() {
-        let html = to_html("```rust\nfn x() {}\n```");
+        let html = to_html("```rust\nfn x() {}\n```", MESSAGES);
         assert!(html.contains("class=\"lang\">rust</span>"), "{html}");
         assert!(html.contains("copy-code"));
         assert!(html.contains("<span class=\"hl-kw\">fn</span>"));
         // Quotes in code aren't dialogue.
-        assert!(!to_html("```\n\"a\"\n```").contains("class=\"quote\""));
+        assert!(!to_html("```\n\"a\"\n```", MESSAGES).contains("class=\"quote\""));
     }
 }
