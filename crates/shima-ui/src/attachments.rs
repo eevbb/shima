@@ -137,7 +137,11 @@ pub fn Attachments(
                         <div class="attach-picture">
                             <button type="button" class="attach-open" title=f.name.clone()
                                 on:click=move |_| viewing.set(Some(i))>
-                                <img src=url alt=f.name.clone() loading="lazy" />
+                                // Its size, when known, keeps its room (at its
+                                // shape, shrunk to fit) before it loads.
+                                <img src=url alt=f.name.clone() loading="lazy"
+                                    width=f.dimensions.map(|(w, _)| w.to_string())
+                                    height=f.dimensions.map(|(_, h)| h.to_string()) />
                             </button>
                             {remove_button(&f)}
                         </div>

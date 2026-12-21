@@ -8,6 +8,7 @@
 pub mod actor;
 mod cast;
 pub mod choice;
+mod dimensions;
 pub mod files;
 pub mod log;
 mod name_strip;

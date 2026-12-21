@@ -81,8 +81,7 @@ pub fn path_of(dir: &Path, id: &str) -> Option<PathBuf> {
 /// Keep `bytes` in the chat's files folder `dir`, as a file named `name`.
 pub async fn store(dir: &Path, bytes: Vec<u8>, name: &str) -> anyhow::Result<Attachment> {
     let id = hex::encode(Sha256::digest(&bytes));
-    let (kind, _) = sniff(&bytes);
-    let attachment = Attachment { id: id.clone(), name: clean_name(name), size: bytes.len() as u64, kind };
+    let attachment = attachment(id.clone(), name, &bytes);
     let path = dir.join(&id);
     if tokio::fs::metadata(&path).await.is_ok() {
         // Already kept: mark it as new, so a sweep doesn't take it before
@@ -96,23 +95,18 @@ pub async fn store(dir: &Path, bytes: Vec<u8>, name: &str) -> anyhow::Result<Att
     Ok(attachment)
 }
 
+/// What the file `bytes` is, named `name`.
+fn attachment(id: String, name: &str, bytes: &[u8]) -> Attachment {
+    let (kind, _) = sniff(bytes);
+    let dimensions = if kind == AttachmentKind::Picture { super::dimensions::of(bytes) } else { None };
+    Attachment { id, name: clean_name(name), size: bytes.len() as u64, kind, dimensions }
+}
+
 /// The attachment for the kept file `id`, named `name`: what it is comes
 /// from the file, not from whoever names it.
 pub async fn describe(dir: &Path, id: &str, name: &str) -> Option<Attachment> {
-    use tokio::io::AsyncReadExt;
-    let path = path_of(dir, id)?;
-    let mut file = tokio::fs::File::open(&path).await.ok()?;
-    let size = file.metadata().await.ok()?.len();
-    let mut head = vec![0; 64];
-    let mut got = 0;
-    while got < head.len() {
-        match file.read(&mut head[got..]).await.ok()? {
-            0 => break,
-            n => got += n,
-        }
-    }
-    head.truncate(got);
-    Some(Attachment { id: id.to_owned(), name: clean_name(name), size, kind: sniff(&head).0 })
+    let bytes = tokio::fs::read(path_of(dir, id)?).await.ok()?;
+    Some(attachment(id.to_owned(), name, &bytes))
 }
 
 /// The files `chat`'s swipes have.

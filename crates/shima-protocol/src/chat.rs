@@ -241,6 +241,10 @@ pub struct Attachment {
     pub name: String,
     pub size: u64,
     pub kind: AttachmentKind,
+    /// A picture's width and height as shown, when its file says: room
+    /// is kept for it before it loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimensions: Option<(u32, u32)>,
 }
 
 /// How an attachment is shown: decided from its bytes, never its name.
@@ -1657,6 +1661,7 @@ mod tests {
             name: format!("{n}.png"),
             size: 3,
             kind,
+            dimensions: None,
         };
         c.apply(ev(1, ChatOp::MessageAdded { message: msg(10, "a") })).unwrap();
         c.apply(ev(2, ChatOp::SwipeAdded { message_id: m, swipe: Swipe::new("b", 0) })).unwrap();

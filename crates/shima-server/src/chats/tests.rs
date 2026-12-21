@@ -382,6 +382,7 @@ async fn files_are_attached_checked_branched_and_deleted_with_the_chat() {
     let png = crate::chats::files::store(&files, shima_core::card::png::blank_png(), "C:\\pics\\cat.png")
         .await
         .unwrap();
+    assert_eq!(png.dimensions, Some((1, 1)));
     // The kind is the server's to say, whatever the client claims.
     let claimed = Attachment { kind: AttachmentKind::File, name: "cat.png".into(), ..png.clone() };
     let attach = |swipe, attachments| ChatCommand::Attach { message_id, swipe, attachments };
