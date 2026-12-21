@@ -1,6 +1,7 @@
 use serde_json::json;
 use shima_core::card::{CardData, CharacterCard};
 use shima_protocol::characters::CharacterFields;
+use shima_protocol::chat::AttachmentKind;
 
 use super::*;
 use crate::chats::tests::setup;
@@ -74,7 +75,13 @@ fn folder(dir: &Path) -> BTreeMap<String, PathBuf> {
             lines(&[
                 json!({"user_name": "Kit", "character_name": "Bo",
                    "chat_metadata": {"note_prompt": "Short replies.", "persona": "kit.png", "world_info": "Harbor"}}),
-                json!({"name": "Kit", "is_user": true, "mes": "Hello.", "force_avatar": "User Avatars/kit.png"}),
+                json!({"name": "Kit", "is_user": true, "mes": "Hello.", "force_avatar": "User Avatars/kit.png",
+                "extra": {
+                    "media": [{"url": "user/images/Bo/1734_-12.png", "type": "image", "title": "cat.png",
+                        "source": "upload"}],
+                    "files": [{"url": "/user/files/1734_98.txt", "name": "notes.pdf", "size": 5},
+                        {"url": "user/files/gone.txt", "name": "gone.txt", "size": 1}],
+                }}),
                 json!({"name": "Bo", "is_user": false, "mes": "Ahoy.", "extra": {"api": "openrouter", "model": "m-1"}}),
             ]),
         ),
@@ -109,13 +116,17 @@ fn folder(dir: &Path) -> BTreeMap<String, PathBuf> {
                 json!({"name": "Kit", "is_user": true, "mes": "Evening.", "force_avatar": "User Avatars/kit.png",
                     "send_date": "2024-03-01T20:00:00.000Z"}),
                 json!({"name": "Bo", "is_user": false, "mes": "Evening!", "original_avatar": "Bo.png",
-                    "send_date": "2024-03-01T20:01:00.000Z"}),
+                    "send_date": "2024-03-01T20:01:00.000Z",
+                    "extra": {"image": "data:image/gif;base64,R0lGODlhAQABAAAAACw="}}),
                 json!({"name": "Cy", "is_user": false, "mes": "Hm.", "original_avatar": "Cy.png",
                     "send_date": "2024-03-01T20:02:00.000Z"}),
             ]),
         ),
         ("group chats/stray.jsonl", lines(&[json!({"name": "Bo", "mes": "Lost."})])),
         ("thumbnails/ignored.png", vec![]),
+        ("images/Bo/1734_-12.png", card::png::blank_png()),
+        ("images/Bo/gallery.png", card::png::blank_png()),
+        ("files/1734_98.txt", b"Notes".to_vec()),
     ];
     std::fs::create_dir_all(dir).unwrap();
     let mut staged = BTreeMap::new();
@@ -140,6 +151,9 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     let aki =
         state.characters.create(CharacterFields { name: "Aki".into(), ..Default::default() }).await.unwrap();
     let files = folder(&dir.join("staged"));
+    // Only the files the chats have are sent.
+    let wanted = wanted_paths(&files, &HashSet::new());
+    assert_eq!(wanted, ["files/1734_98.txt", "files/gone.txt", "images/Bo/1734_-12.png"]);
     let (plan, shown) = analyze(&files, &Existing::of(&state, &user).await);
 
     assert_eq!((shown.characters, shown.reused_characters.as_slice()), (2, &["Aki".to_owned()][..]));
@@ -159,7 +173,11 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     assert_eq!(left_out(&shown, Gap::PersonaPosition), Some(&["Kit".to_owned()][..]));
     assert_eq!(left_out(&shown, Gap::CharactersNote), Some(&["Bo".to_owned()][..]));
     assert_eq!(left_out(&shown, Gap::EntryChance), Some(&["Harbor".to_owned()][..]));
-    assert_eq!(shown.left_out.len(), 7, "{:?}", shown.left_out);
+    assert_eq!(
+        left_out(&shown, Gap::MissingAttachments),
+        Some(&["Bo - 2024-01-02@15h00m00s".to_owned()][..])
+    );
+    assert_eq!(shown.left_out.len(), 8, "{:?}", shown.left_out);
 
     let total = plan.steps();
     let session = Session {
@@ -203,6 +221,17 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
         (Some(kit.id), vec![books["Harbor"]])
     );
     assert!(matches!(solo.messages[0].author, Author::User { persona_id: Some(p), .. } if p == kit.id));
+    let attached: Vec<_> =
+        solo.messages[0].attachments.iter().map(|a| (a.name.as_str(), a.kind, a.size)).collect();
+    assert_eq!(
+        attached,
+        [
+            ("cat.png", AttachmentKind::Picture, card::png::blank_png().len() as u64),
+            ("notes.pdf", AttachmentKind::File, 5)
+        ]
+    );
+    let kept = state.chats.files_dir(solo.id());
+    assert_eq!(std::fs::read(kept.join(&solo.messages[0].attachments[1].id)).unwrap(), b"Notes");
     let info = solo.messages[1].current().gen_info.clone().unwrap();
     assert_eq!((info.connection.as_str(), info.model.as_str()), ("openrouter", "m-1"));
     let tea = state.chats.snapshot(&state, chat("Aki - tea")).await.unwrap();
@@ -213,6 +242,11 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     let cast: Vec<_> = group.header.cast.iter().map(|m| (m.character_id, m.muted, m.chance)).collect();
     assert_eq!(cast, [(bo, false, 80), (cy, true, 50)], "talkativeness is the chance, half by default");
     assert!(matches!(group.messages[2].author, Author::Character { character_id: Some(c), .. } if c == cy));
+    let inline = &group.messages[1].attachments;
+    assert_eq!(
+        (inline.len(), inline[0].name.as_str(), inline[0].kind),
+        (1, "picture.gif", AttachmentKind::Picture)
+    );
 
     // Times are the chats' own, not the import's: the group chat (with no
     // date of its own) began with its first message, and its characters

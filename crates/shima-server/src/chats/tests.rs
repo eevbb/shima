@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use shima_protocol::UserInfo;
 use shima_protocol::characters::CharacterFields;
-use shima_protocol::chat::{Author, CastMember, ChatCommand, ChatOp, GenerationOutcome, ReplyMode};
+use shima_protocol::chat::{
+    Attachment, AttachmentKind, Author, CastMember, ChatCommand, ChatOp, GenerationOutcome, ReplyMode,
+};
 use shima_protocol::connections::{AuthHeader, ConnectionInput, ProviderKind};
 use shima_protocol::settings::{Persona, UserSettings};
 use shima_protocol::ws::{ChatSync, ServerMsg};
@@ -353,6 +355,51 @@ async fn posting_as_the_character() {
     let authors: Vec<_> = messages.iter().map(|m| (m.text().to_owned(), m.author.is_character())).collect();
     assert_eq!(authors, [("Line 1".into(), true), ("Line 2".into(), false)]);
     assert_eq!(messages[0].author.name(), "Aki");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn files_are_attached_checked_branched_and_deleted_with_the_chat() {
+    let mock = MockServer::start().await;
+    let (state, user, dir) = setup(&mock.uri()).await;
+    let fields = CharacterFields { name: "Aki".into(), ..Default::default() };
+    let character = state.characters.create(fields).await.unwrap();
+    let chat = state.chats.create(&state, &user, vec![character], None).await.unwrap();
+    let mut c = Client::new();
+    let outbox = c.tx.clone();
+    let mut run = async |request_id: u64, command: ChatCommand| {
+        let msg = ActorMsg::Command { user: user.clone(), request_id, command, outbox: outbox.clone() };
+        state.chats.send(&state, chat.id, msg).ok().unwrap();
+        c.until(|m| match m {
+            ServerMsg::CommandResult { request_id: r, error } if r == request_id => Some(error),
+            _ => None,
+        })
+        .await
+    };
+    assert_eq!(run(1, ChatCommand::Post { text: "Look.".into(), as_character: None }).await, None);
+    let message_id = state.chats.snapshot(&state, chat.id).await.unwrap().messages[0].id;
+    let files = state.chats.files_dir(chat.id);
+    let png = crate::chats::files::store(&files, shima_core::card::png::blank_png(), "C:\\pics\\cat.png")
+        .await
+        .unwrap();
+    // The kind is the server's to say, whatever the client claims.
+    let claimed = Attachment { kind: AttachmentKind::File, name: "cat.png".into(), ..png.clone() };
+    assert_eq!(run(2, ChatCommand::Attach { message_id, attachments: vec![claimed] }).await, None);
+    let never = Attachment { id: "0".repeat(64), ..png.clone() };
+    let error = run(3, ChatCommand::Attach { message_id, attachments: vec![never] }).await;
+    assert!(error.is_some_and(|e| e.contains("wasn't uploaded")));
+    let snapshot = state.chats.snapshot(&state, chat.id).await.unwrap();
+    assert_eq!(snapshot.messages[0].attachments, std::slice::from_ref(&png));
+
+    let branch = state.chats.branch(&state, &user, chat.id, message_id).await.unwrap();
+    assert!(state.chats.files_dir(branch.id).join(&png.id).exists(), "a branch has its own copy");
+    let detach = ChatCommand::Detach { message_id, attachment_id: png.id.clone() };
+    assert_eq!(run(4, detach).await, None);
+    assert!(state.chats.snapshot(&state, chat.id).await.unwrap().messages[0].attachments.is_empty());
+    let branched = state.chats.snapshot(&state, branch.id).await.unwrap();
+    assert_eq!(branched.messages[0].attachments, [png]);
+    state.chats.delete(&user, chat.id).await.unwrap();
+    assert!(!files.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

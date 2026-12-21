@@ -27,6 +27,7 @@ use wasm_bindgen::closure::Closure;
 
 use crate::OpenChatCharacter;
 use crate::api;
+use crate::attachments::Attachments;
 use crate::cast::{CastEditor, Member, stacked};
 use crate::chat_info::{MessageStats, live_tokens, reply_icons};
 use crate::chats::{Avatar, character_avatar};
@@ -1412,6 +1413,9 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let swipe = message.current().clone();
     let (active, count, rev) = (message.active, message.swipes.len(), message.rev);
     let hidden = message.hidden;
+    let files = message.attachments.clone();
+    // Files being uploaded to attach to it.
+    let uploading = RwSignal::new(0_usize);
     let links = links();
     let is_first =
         move || ctx.view.chat.with(|c| c.as_ref().and_then(|c| c.messages.first()).map(|m| m.id)) == Some(id);
@@ -1526,6 +1530,28 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             ),
             MessageAction::AddAbove => Some(MenuItem::new(label, icon, move || ctx.insert_above(id))),
             MessageAction::Branch => Some(MenuItem::new(label, icon, branch)),
+            MessageAction::AddFiles => Some(MenuItem::new(label, icon, move || {
+                crate::attachments::pick_files(move |picked| {
+                    let (chat, error) = (ctx.view.id, ctx.error);
+                    error.set(None);
+                    uploading.try_set(picked.len());
+                    spawn_local(async move {
+                        let attachments = crate::attachments::upload(chat, picked, error).await;
+                        uploading.try_set(0);
+                        if !attachments.is_empty() {
+                            ctx.socket.command(
+                                chat,
+                                ChatCommand::Attach { message_id: id, attachments },
+                                move |r| {
+                                    if let Err(e) = r {
+                                        error.set(Some(e));
+                                    }
+                                },
+                            );
+                        }
+                    });
+                });
+            })),
             MessageAction::Hide => {
                 let set = move || ctx.run(ChatCommand::SetHidden { message_id: id, hidden: !hidden });
                 Some(if hidden {
@@ -1801,6 +1827,19 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             <div class="body">
                 <header>{header}</header>
                 {body}
+                {(!files.is_empty()).then(|| {
+                    let remove =
+                        move |attachment_id| ctx.run(ChatCommand::Detach { message_id: id, attachment_id });
+                    view! { <Attachments chat=ctx.view.id files=files.clone() remove /> }
+                })}
+                {move || (uploading.get() > 0).then(|| view! {
+                    <p class="attach-uploading muted small">
+                        {match uploading.get() {
+                            1 => "Uploading a file…".to_owned(),
+                            n => format!("Uploading {n} files…"),
+                        }}
+                    </p>
+                })}
                 <div class="msg-foot">
                     {move || (!ctx.details_beside.get()).then(stats)}
                     {swipes}

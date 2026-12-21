@@ -8,6 +8,7 @@
 pub mod actor;
 mod cast;
 pub mod choice;
+pub mod files;
 pub mod log;
 mod name_strip;
 mod stop_at;
@@ -73,6 +74,11 @@ impl ChatHub {
 
     fn chat_dir(&self, id: ChatId) -> PathBuf {
         self.dir.join(id.to_string())
+    }
+
+    /// Where the files attached to the chat's messages are kept.
+    pub fn files_dir(&self, id: ChatId) -> PathBuf {
+        self.chat_dir(id).join("files")
     }
 
     pub fn log_path(&self, id: ChatId) -> PathBuf {
@@ -315,7 +321,7 @@ impl ChatHub {
             ChatError::Invalid("that character doesn't exist (it may have been deleted)".into())
         })?;
         let settings = state.settings.get(user.id).await;
-        let ops = imported_ops(st.messages, |m| match m.speaker {
+        let ops = imported_ops(st.messages, Vec::new(), |m| match m.speaker {
             Speaker::User => Author::User {
                 user_id: user.id,
                 persona_id: settings.personas.iter().find(|p| p.name.trim() == m.name.trim()).map(|p| p.id),
@@ -356,6 +362,8 @@ impl ChatHub {
         }
         let end = chat.index_of(message_id).ok_or_else(|| ChatError::Invalid("no such message".into()))?;
         let ops = chat.messages[..=end].iter().map(|m| ChatOp::MessageAdded { message: m.clone() }).collect();
+        let kept_files: std::collections::HashSet<String> =
+            chat.messages[..=end].iter().flat_map(|m| m.attachments.iter().map(|a| a.id.clone())).collect();
         let header = ChatHeader {
             id: Uuid::new_v4(),
             title: format!("{} (branch)", chat.header.title),
@@ -365,6 +373,7 @@ impl ChatHub {
             ..chat.header
         };
         let names = self.summary(id).map(|s| s.cast.into_iter().map(|c| (c.character_id, c.name)).collect());
+        files::copy(&self.files_dir(id), &self.files_dir(header.id), &kept_files).await?;
         Ok(self.insert(header, ops, &names.unwrap_or_default()).await?)
     }
 
@@ -389,11 +398,14 @@ impl ChatHub {
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// A SillyTavern chat's messages, each added by `author`.
+/// A SillyTavern chat's messages, each added by `author`, with the files
+/// kept for each (in order; none for those past the end).
 pub fn imported_ops(
     messages: Vec<shima_core::sillytavern::ChatMessage>,
+    attachments: Vec<Vec<shima_protocol::chat::Attachment>>,
     author: impl Fn(&shima_core::sillytavern::ChatMessage) -> Author,
 ) -> Vec<ChatOp> {
+    let mut attachments = attachments.into_iter();
     messages
         .into_iter()
         .map(|m| {
@@ -402,6 +414,7 @@ pub fn imported_ops(
             message.active = m.active;
             message.created_at = m.created_at;
             message.hidden = m.hidden;
+            message.attachments = attachments.next().unwrap_or_default();
             ChatOp::MessageAdded { message }
         })
         .collect()

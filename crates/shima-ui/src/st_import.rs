@@ -72,7 +72,10 @@ fn user_folders(paths: &[String]) -> Vec<(String, Vec<(usize, String)>)> {
         .into_iter()
         .filter(|(_, files)| files.iter().any(|(_, p)| main(p)) || settings(files))
         .collect();
-    list.sort_by_key(|(_, files)| std::cmp::Reverse(files.len()));
+    // Most files read first; those that may be attached don't count.
+    list.sort_by_key(|(_, files)| {
+        std::cmp::Reverse(files.iter().filter(|(_, p)| FileKind::of(p) != Some(FileKind::Attachment)).count())
+    });
     list
 }
 
@@ -130,7 +133,11 @@ pub fn ImportPage() -> impl IntoView {
     let send = move |index: usize| {
         let Some((_, files)) = found.with_value(|f| f.get(index).cloned()) else { return };
         error.set(None);
-        let total = files.len();
+        // Files that may be attached to messages go once the chats say
+        // which are: `images/` can hold whole galleries.
+        let (attachable, files): (Vec<_>, Vec<_>) =
+            files.into_iter().partition(|(path, _)| FileKind::of(path) == Some(FileKind::Attachment));
+        let mut total = files.len();
         stage.set(Stage::Sending { done: 0, total });
         spawn_local(async move {
             let id = match api::start_st_import().await {
@@ -143,17 +150,33 @@ pub fn ImportPage() -> impl IntoView {
             };
             let mut failed = Vec::new();
             let mut done = 0;
-            let mut sending = futures::stream::iter(files.into_iter().map(|(path, file)| async move {
-                let result = api::send_st_import_file(id, &path, &file).await;
-                (path, result)
-            }))
-            .buffer_unordered(SENDING_AT_ONCE);
-            while let Some((path, result)) = sending.next().await {
-                if let Err(e) = result {
-                    failed.push(Unreadable::new(path, "Couldn't be sent", Some(e)));
+            let mut send_all = async |files: Vec<(String, web_sys::File)>, total: usize| {
+                let mut sending = futures::stream::iter(files.into_iter().map(|(path, file)| async move {
+                    let result = api::send_st_import_file(id, &path, &file).await;
+                    (path, result)
+                }))
+                .buffer_unordered(SENDING_AT_ONCE);
+                while let Some((path, result)) = sending.next().await {
+                    if let Err(e) = result {
+                        failed.push(Unreadable::new(path, "Couldn't be sent", Some(e)));
+                    }
+                    done += 1;
+                    stage.set(Stage::Sending { done, total });
                 }
-                done += 1;
-                stage.set(Stage::Sending { done, total });
+            };
+            send_all(files, total).await;
+            if !attachable.is_empty() {
+                match api::st_import_wanted(id).await {
+                    Ok(wanted) => {
+                        let wanted: std::collections::HashSet<String> = wanted.into_iter().collect();
+                        let attached: Vec<_> =
+                            attachable.into_iter().filter(|(path, _)| wanted.contains(path)).collect();
+                        total += attached.len();
+                        send_all(attached, total).await;
+                    }
+                    // The plan says which files are missing.
+                    Err(e) => error.set(Some(format!("Attached files won't come over: {e}"))),
+                }
             }
             failed.sort_by(|a, b| a.path.cmp(&b.path));
             unsent.set_value(failed);
@@ -198,7 +221,14 @@ pub fn ImportPage() -> impl IntoView {
                 stage.set(Stage::Choose);
             }
             n => {
-                let shown = folders.iter().map(|(root, files)| (root.clone(), files.len())).collect();
+                let shown = folders
+                    .iter()
+                    .map(|(root, files)| {
+                        let read =
+                            files.iter().filter(|(p, _)| FileKind::of(p) != Some(FileKind::Attachment));
+                        (root.clone(), read.count())
+                    })
+                    .collect();
                 found.set_value(folders);
                 if n == 1 {
                     send(0);

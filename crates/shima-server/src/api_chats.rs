@@ -3,11 +3,12 @@
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use shima_core::rewrite::Purpose;
-use shima_protocol::chat::{BranchChat, ChatSummary, NewChat, NextReply};
+use shima_protocol::chat::{Attachment, AttachmentKind, BranchChat, ChatSummary, NewChat, NextReply};
 use shima_protocol::presets::{AssembledPrompt, MessageTokens, PromptPreview};
 use shima_protocol::regexes::{ChatRegexes, RegexFrom, UsedRegex};
 use shima_protocol::ws::Resource;
@@ -15,8 +16,8 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
-use crate::chats::ChatError;
 use crate::chats::actor::ActorMsg;
+use crate::chats::{ChatError, files};
 use crate::error::{ApiErr, ApiResult};
 use crate::presets::PresetStore;
 use crate::state::AppState;
@@ -31,6 +32,109 @@ pub fn routes() -> Router<AppState> {
         .route("/{id}/next-reply", get(next_reply))
         .route("/{id}/regexes", get(regexes))
         .route("/{id}/tokens", get(tokens))
+        .route("/{id}/files", post(upload_file).layer(DefaultBodyLimit::max(files::MAX_BYTES)))
+        .route("/{id}/files/{file}", get(file))
+}
+
+#[derive(serde::Deserialize)]
+struct FileQuery {
+    #[serde(default)]
+    name: String,
+}
+
+/// Keep a file to attach to one of the chat's messages (with
+/// `ChatCommand::Attach`). The body is the file.
+async fn upload_file(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<FileQuery>,
+    body: Bytes,
+) -> ApiResult<Json<Attachment>> {
+    state.chats.summary(id).filter(|c| c.owner == user.id).ok_or(ChatError::NotFound)?;
+    Ok(Json(files::store(&state.chats.files_dir(id), body.to_vec(), &query.name).await?))
+}
+
+/// An attached file: pictures, video and sound to show, anything else to
+/// download as `?name=`. Ranges are served, for seeking in video.
+async fn file(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    Path((id, file)): Path<(Uuid, String)>,
+    Query(query): Query<FileQuery>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    state.chats.summary(id).filter(|c| c.owner == user.id).ok_or(ChatError::NotFound)?;
+    let missing = || ApiErr::new(StatusCode::NOT_FOUND, "no such file");
+    let path = files::path_of(&state.chats.files_dir(id), &file).ok_or_else(missing)?;
+    let mut f = tokio::fs::File::open(&path).await.map_err(|_| missing())?;
+    let size = f.metadata().await.map_err(anyhow::Error::from)?.len();
+    let mut head = vec![0; 64.min(usize::try_from(size).unwrap_or(64))];
+    f.read_exact(&mut head).await.map_err(anyhow::Error::from)?;
+    let (kind, mime) = files::sniff(&head);
+    let mut out = HeaderMap::new();
+    out.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    out.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=31536000, immutable"));
+    out.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if kind == AttachmentKind::File {
+        let name = if query.name.is_empty() { "file".to_owned() } else { files::clean_name(&query.name) };
+        out.insert(header::CONTENT_DISPOSITION, disposition(&name));
+    }
+    let range = headers.get(header::RANGE).and_then(|r| r.to_str().ok()).and_then(|r| byte_range(r, size));
+    let (status, start, len) = match range {
+        Some((start, end)) => {
+            let value = format!("bytes {start}-{end}/{size}");
+            out.insert(header::CONTENT_RANGE, HeaderValue::from_str(&value).map_err(anyhow::Error::from)?);
+            (StatusCode::PARTIAL_CONTENT, start, end - start + 1)
+        }
+        None => (StatusCode::OK, 0, size),
+    };
+    f.seek(std::io::SeekFrom::Start(start)).await.map_err(anyhow::Error::from)?;
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or_default());
+    f.take(len).read_to_end(&mut bytes).await.map_err(anyhow::Error::from)?;
+    Ok((status, out, bytes).into_response())
+}
+
+/// The first and last byte of a `Range: bytes=a-b` header (one range;
+/// `a-` and `-n` too) within a file of `size` bytes.
+fn byte_range(header: &str, size: u64) -> Option<(u64, u64)> {
+    let spec = header.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') || size == 0 {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (a, b) = (a.trim(), b.trim());
+    let (start, end) = if a.is_empty() {
+        let n: u64 = b.parse().ok()?;
+        (size.saturating_sub(n), size - 1)
+    } else {
+        let start: u64 = a.parse().ok()?;
+        let end = if b.is_empty() { size - 1 } else { b.parse::<u64>().ok()?.min(size - 1) };
+        (start, end)
+    };
+    (start <= end && start < size).then_some((start, end))
+}
+
+/// `attachment` with the file's name, for any characters in it.
+fn disposition(name: &str) -> HeaderValue {
+    let ascii: String = name
+        .chars()
+        .map(|c| if c.is_ascii() && !c.is_ascii_control() && c != '"' && c != '\\' { c } else { '_' })
+        .collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    HeaderValue::from_str(&format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}"))
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"))
 }
 
 /// The size of each message, as shown, with the user's tokenizer.
@@ -197,4 +301,21 @@ async fn remove(
     state.chats.delete(&user, id).await?;
     state.notify(Resource::Chats);
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::byte_range;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(byte_range("bytes=0-99", 1000), Some((0, 99)));
+        assert_eq!(byte_range("bytes=500-", 1000), Some((500, 999)));
+        assert_eq!(byte_range("bytes=-100", 1000), Some((900, 999)));
+        assert_eq!(byte_range("bytes=900-5000", 1000), Some((900, 999)));
+        assert_eq!(byte_range("bytes=1000-", 1000), None);
+        assert_eq!(byte_range("bytes=0-1,5-9", 1000), None);
+        assert_eq!(byte_range("items=0-1", 1000), None);
+        assert_eq!(byte_range("bytes=0-0", 0), None);
+    }
 }

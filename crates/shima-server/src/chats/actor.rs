@@ -311,7 +311,13 @@ struct Actor {
 pub async fn run(state: AppState, id: ChatId, mut rx: mpsc::UnboundedReceiver<ActorMsg>) {
     let path = state.chats.log_path(id);
     let read_path = path.clone();
-    let loaded = tokio::task::spawn_blocking(move || log::read(&read_path)).await;
+    let files_dir = state.chats.files_dir(id);
+    let loaded = tokio::task::spawn_blocking(move || {
+        let loaded = log::read(&read_path)?;
+        super::files::sweep(&files_dir, &super::files::in_use(&loaded.0));
+        anyhow::Ok(loaded)
+    })
+    .await;
     let (chat, recent) = match loaded {
         Ok(Ok(loaded)) => loaded,
         Ok(Err(e)) => return fail(&state, id, rx, &format!("couldn't open chat {id}: {e:#}")),
@@ -663,6 +669,25 @@ impl Actor {
             ChatCommand::DeleteMessage { message_id } => {
                 self.check_not_generating_into(message_id)?;
                 self.commit(vec![ChatOp::MessageDeleted { message_id }], by).await
+            }
+            ChatCommand::Attach { message_id, attachments } => {
+                self.message(message_id)?;
+                let dir = self.state.chats.files_dir(self.id());
+                let mut checked = Vec::new();
+                for a in attachments {
+                    let found = super::files::describe(&dir, &a.id, &a.name).await;
+                    checked.push(found.ok_or("A file to attach wasn't uploaded; try adding it again.")?);
+                }
+                if checked.is_empty() {
+                    return Ok(());
+                }
+                self.commit(vec![ChatOp::AttachmentsAdded { message_id, attachments: checked }], by).await
+            }
+            ChatCommand::Detach { message_id, attachment_id } => {
+                if !self.message(message_id)?.attachments.iter().any(|a| a.id == attachment_id) {
+                    return Ok(());
+                }
+                self.commit(vec![ChatOp::AttachmentRemoved { message_id, attachment_id }], by).await
             }
             ChatCommand::SetHidden { message_id, hidden } => {
                 let m = self.chat.message(message_id).ok_or("That message no longer exists.")?;

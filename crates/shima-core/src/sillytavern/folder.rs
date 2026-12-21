@@ -7,7 +7,7 @@
 
 use serde_json::{Map, Value};
 
-use super::{ImportError, bool_of, format, int_of, str_of, strings_of};
+use super::{AttachedFrom, ImportError, bool_of, format, int_of, str_of, strings_of};
 use crate::card::CharacterCard;
 
 /// What `settings.json` says about personas and lorebooks.
@@ -185,7 +185,11 @@ pub enum Gap {
     AuthorsNote,
     ChatScenario,
     ChatVariables,
-    Attachments,
+    /// Files whose message points to a file that wasn't in the folder
+    /// (found when importing, not here: see [`chat_gaps`]).
+    MissingAttachments,
+    LinkedAttachments,
+    PictureCaptions,
     ExtensionSummaries,
     // Characters.
     CharactersNote,
@@ -221,7 +225,9 @@ impl Gap {
             Gap::AuthorsNote => "Author's notes",
             Gap::ChatScenario => "Scenarios set for a chat",
             Gap::ChatVariables => "Chat variables",
-            Gap::Attachments => "Pictures and files attached to messages",
+            Gap::MissingAttachments => "Attached files that aren't in the folder",
+            Gap::LinkedAttachments => "Attached files linked from other sites",
+            Gap::PictureCaptions => "Picture captions added to the prompt",
             Gap::ExtensionSummaries => "Summaries from the Summarize extension",
             Gap::CharactersNote => "Character's notes",
             Gap::CardRegexes => "Regex scripts in cards",
@@ -258,7 +264,7 @@ impl Gap {
             | Gap::TimedEffects
             | Gap::RecursionOptions => "not supported",
             Gap::ChatScenario => "the character's scenario is used",
-            Gap::Attachments => "only the text comes over",
+            Gap::PictureCaptions => "attachments are never sent to the model",
             Gap::ExtensionSummaries => "summaries are written anew",
             Gap::CardRegexes => "they stay in the card, unused",
             Gap::PersonaPosition => "the description goes where the preset's Persona block is",
@@ -267,7 +273,10 @@ impl Gap {
             Gap::Groups => "each group chat becomes a chat with the group's characters",
             Gap::PooledOrder => "the characters reply by talkativeness instead",
             Gap::JoinedCards => "each character replies with its own card",
-            Gap::MissingMembers | Gap::MissingLorebooks => "they're left out",
+            Gap::MissingMembers
+            | Gap::MissingLorebooks
+            | Gap::MissingAttachments
+            | Gap::LinkedAttachments => "they're left out",
             Gap::EntryChance => "entries always trigger",
             Gap::InclusionGroups => "every matching entry is used",
             Gap::VectorMatching => "only keys trigger entries",
@@ -291,7 +300,11 @@ pub fn chat_gaps(chat: &super::Chat) -> Vec<Gap> {
         (Gap::AuthorsNote, has_text("note_prompt")),
         (Gap::ChatScenario, has_text("scenario")),
         (Gap::ChatVariables, has_items("variables")),
-        (Gap::Attachments, any(|m| m.attachment)),
+        (
+            Gap::LinkedAttachments,
+            any(|m| m.attachments.iter().any(|a| matches!(a.from, AttachedFrom::Link(_)))),
+        ),
+        (Gap::PictureCaptions, any(|m| m.captioned)),
         (Gap::ExtensionSummaries, any(|m| m.memory)),
     ]
     .into_iter()
@@ -418,10 +431,12 @@ mod tests {
             r#"{"user_name":"Mo","character_name":"Aki","chat_metadata":{"note_prompt":"Be brief.","variables":{}}}"#,
             r#"{"name":"Aki","is_user":false,"is_system":true,"mes":"Hidden."}"#,
             r#"{"name":"Mo","is_user":true,"mes":"Look.","extra":{"image":"user/images/x.png"}}"#,
+            r#"{"name":"Mo","is_user":true,"mes":"And.","extra":{"media":[{"url":"https://a.b/c.png","append_title":true}]}}"#,
         ]
         .join("\n");
         let chat = super::super::chat(&file, 0).unwrap();
-        assert_eq!(chat_gaps(&chat), [Gap::AuthorsNote, Gap::Attachments]);
+        assert_eq!(chat_gaps(&chat), [Gap::AuthorsNote, Gap::LinkedAttachments, Gap::PictureCaptions]);
+        assert_eq!(chat.messages[1].attachments.len(), 1);
         let book = json!({"entries": {
             "0": {"key": ["a"], "useProbability": true, "probability": 50, "position": 2},
             "1": {"key": ["b"], "useProbability": true, "probability": 100, "selectiveLogic": 3, "keysecondary": [],

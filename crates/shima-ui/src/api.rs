@@ -11,7 +11,7 @@ use shima_protocol::auth::{ApiError, AuthStatus, Credentials};
 use shima_protocol::characters::{
     CharacterDefaults, CharacterDetail, CharacterFields, CharacterRenamed, CharacterSummary, RenameCharacter,
 };
-use shima_protocol::chat::{BranchChat, ChatSummary, NewChat, NextReply};
+use shima_protocol::chat::{Attachment, BranchChat, ChatSummary, NewChat, NextReply};
 use shima_protocol::connections::{
     ConnectionInfo, ConnectionInput, KeyInfo, KeyInput, ModelInfo, ProbeModels, TestResult,
 };
@@ -151,6 +151,27 @@ async fn put_blob<T: DeserializeOwned>(url: &str, blob: &web_sys::Blob) -> Resul
     decode(req.send().await.map_err(network_error)?).await
 }
 
+/// Upload a file to attach to one of a chat's messages.
+pub async fn upload_chat_file(chat: Uuid, file: &web_sys::File) -> Result<Attachment, String> {
+    let url = format!("/api/chats/{chat}/files?name={}", encode_query(&file.name()));
+    post_blob(&url, file, "application/octet-stream").await
+}
+
+/// Where an attached file is: shown, or downloaded under its name.
+pub fn chat_file_url(chat: Uuid, file: &Attachment) -> String {
+    format!("/api/chats/{chat}/files/{}?name={}", file.id, encode_query(&file.name))
+}
+
+/// A file's text, if it is text.
+pub async fn get_text(url: &str) -> Result<String, String> {
+    let resp = Request::get(url).send().await.map_err(network_error)?;
+    if !resp.ok() {
+        return Err(format!("server error (HTTP {})", resp.status()));
+    }
+    let bytes = resp.binary().await.map_err(network_error)?;
+    String::from_utf8(bytes).map_err(|_| "This file isn't text.".to_owned())
+}
+
 fn encode_query(value: &str) -> String {
     js_sys::encode_uri_component(value).into()
 }
@@ -167,6 +188,11 @@ pub async fn send_st_import_file(id: Uuid, path: &str, file: &web_sys::File) -> 
         .body(web_sys::Blob::from(file.clone()))
         .map_err(|e| e.to_string())?;
     expect_ok(req.send().await.map_err(network_error)?).await
+}
+
+/// The folder's files that its chats' messages have attached: those to send.
+pub async fn st_import_wanted(id: Uuid) -> Result<Vec<String>, String> {
+    get_json(&format!("/api/import/sillytavern/{id}/wanted")).await
 }
 
 pub async fn plan_st_import(id: Uuid) -> Result<ImportPlan, String> {

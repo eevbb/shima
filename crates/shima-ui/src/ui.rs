@@ -81,6 +81,10 @@ pub enum Ic {
     Summary,
     /// Go back to how it was: an arrow turning back.
     Undo,
+    /// Attach files.
+    Paperclip,
+    /// A file to download.
+    File,
 }
 
 impl Ic {
@@ -138,6 +142,10 @@ impl Ic {
             }
             Ic::Summary => "M4 6h16M4 12h11M4 18h6",
             Ic::Undo => "M9 14l-5-5 5-5M4 9h10.5a5.5 5.5 0 010 11H11",
+            Ic::Paperclip => {
+                "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+            }
+            Ic::File => "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6",
             Ic::Ruler => {
                 "M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0zM14.5 12.5l2-2M11.5 9.5l2-2M8.5 6.5l2-2M17.5 15.5l2-2"
             }

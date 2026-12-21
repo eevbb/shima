@@ -16,6 +16,7 @@ pub fn action_look(action: MessageAction) -> (&'static str, Ic) {
         MessageAction::AddAbove => ("Add a message above", Ic::InsertAbove),
         MessageAction::Branch => ("Branch from here", Ic::Branch),
         MessageAction::Hide => ("Hide from the prompt", Ic::EyeOff),
+        MessageAction::AddFiles => ("Add files", Ic::Paperclip),
         MessageAction::DeleteSwipe => ("Delete this swipe", Ic::DeleteSwipe),
         MessageAction::DeleteMessage => ("Delete message", Ic::Trash),
     }

@@ -140,17 +140,20 @@ pub enum MessageAction {
     Branch,
     /// Hide it from the prompt, or show it there again.
     Hide,
+    /// Attach files to it.
+    AddFiles,
     DeleteSwipe,
     DeleteMessage,
 }
 
 impl MessageAction {
-    pub const ALL: [MessageAction; 7] = [
+    pub const ALL: [MessageAction; 8] = [
         MessageAction::Edit,
         MessageAction::Swipes,
         MessageAction::AddAbove,
         MessageAction::Branch,
         MessageAction::Hide,
+        MessageAction::AddFiles,
         MessageAction::DeleteSwipe,
         MessageAction::DeleteMessage,
     ];
@@ -175,7 +178,7 @@ mod tests {
         }
         .normalized();
         assert_eq!(m.buttons, [Branch, Edit]);
-        assert_eq!(m.menu, [Swipes, AddAbove, Hide, DeleteMessage, DeleteSwipe]);
+        assert_eq!(m.menu, [Swipes, AddAbove, Hide, AddFiles, DeleteMessage, DeleteSwipe]);
     }
 
     #[test]

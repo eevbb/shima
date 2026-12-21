@@ -17,8 +17,11 @@ use shima_protocol::regexes::{Affects, RegexFlags, RegexKind, RegexMode, RegexSc
 use crate::lorebook::{Lorebook, LorebookEntry};
 use crate::rewrite::{split_slashed, to_slashed};
 
+mod attached;
 pub mod folder;
 mod picture;
+
+pub use attached::{Attached, AttachedFrom};
 
 pub use picture::is_default_picture;
 
@@ -473,8 +476,10 @@ pub struct ChatMessage {
     pub avatar: Option<String>,
     /// Hidden from the prompt.
     pub hidden: bool,
-    /// Had a picture or file attached.
-    pub attachment: bool,
+    /// The files it had attached, its swipes' included.
+    pub attachments: Vec<Attached>,
+    /// A picture of it had a caption SillyTavern put in the prompt.
+    pub captioned: bool,
     /// Had a summary from SillyTavern's Summarize extension.
     pub memory: bool,
 }
@@ -608,8 +613,16 @@ fn chat_message(m: &Value, at: u64) -> ChatMessage {
         Speaker::Character => str_of(m, "original_avatar").and_then(file_of),
         Speaker::System => None,
     };
-    let attached =
-        |k: &str| extra.get(k).is_some_and(|v| !v.is_null() && v != "" && v != &Value::Array(vec![]));
+    // Each swipe can have its own; here they're the message's.
+    let mut attachments = Vec::new();
+    let mut captioned = attached::read(extra, &mut attachments);
+    for (j, info) in infos.into_iter().flatten().enumerate() {
+        if j != shown
+            && let Some(extra) = info.get("extra")
+        {
+            captioned |= attached::read(extra, &mut attachments);
+        }
+    }
     ChatMessage {
         speaker,
         name: str_of(m, "name").unwrap_or_default().to_owned(),
@@ -618,7 +631,8 @@ fn chat_message(m: &Value, at: u64) -> ChatMessage {
         created_at: at,
         avatar,
         hidden: system && !notice,
-        attachment: ["image", "inline_image", "file", "files", "media"].into_iter().any(attached),
+        attachments,
+        captioned,
         memory: str_of(extra, "memory").is_some_and(|s| !s.trim().is_empty()),
     }
 }

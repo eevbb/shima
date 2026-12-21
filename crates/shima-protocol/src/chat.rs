@@ -204,12 +204,25 @@ pub struct Message {
     /// cover), but kept in the chat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Files shown with the message, whichever swipe is shown. Never sent
+    /// to the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 impl Message {
     pub fn new(id: MessageId, author: Author, swipe: Swipe) -> Self {
         let created_at = swipe.created_at;
-        Self { id, author, swipes: vec![swipe], active: 0, created_at, rev: 0, hidden: false }
+        Self {
+            id,
+            author,
+            swipes: vec![swipe],
+            active: 0,
+            created_at,
+            rev: 0,
+            hidden: false,
+            attachments: Vec::new(),
+        }
     }
 
     pub fn current(&self) -> &Swipe {
@@ -219,6 +232,34 @@ impl Message {
     pub fn text(&self) -> &str {
         &self.current().text
     }
+}
+
+/// A file shown with a message: a picture, video or sound shown as such,
+/// anything else as a file to download. Kept with the chat, by its
+/// content's SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// The SHA-256 of the file's bytes, in lowercase hex.
+    pub id: String,
+    /// Its name when it was added: `cat.png`.
+    pub name: String,
+    pub size: u64,
+    pub kind: AttachmentKind,
+}
+
+/// How an attachment is shown: decided from its bytes, never its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    Picture,
+    Video,
+    Audio,
+    File,
+}
+
+/// Whether `id` can be an attachment's id: 64 lowercase hex digits.
+pub fn is_attachment_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// What a stretch of messages said, sent in their place once they no
@@ -571,6 +612,16 @@ pub enum ChatOp {
         message_id: MessageId,
         hidden: bool,
     },
+    /// Files were added to a message, after those it has.
+    AttachmentsAdded {
+        message_id: MessageId,
+        attachments: Vec<Attachment>,
+    },
+    /// A file was taken off a message.
+    AttachmentRemoved {
+        message_id: MessageId,
+        attachment_id: String,
+    },
     /// Change who wrote a message.
     AuthorSet {
         message_id: MessageId,
@@ -668,6 +719,8 @@ pub enum ApplyError {
     NoSuchMessage,
     #[error("no such swipe")]
     NoSuchSwipe,
+    #[error("the message has no such file")]
+    NoSuchAttachment,
     #[error("a message must keep at least one swipe")]
     LastSwipe,
     #[error("a message must have at least one swipe")]
@@ -807,6 +860,25 @@ impl Chat {
             ChatOp::HiddenSet { message_id, hidden } => {
                 let m = self.message_mut(message_id)?;
                 m.hidden = hidden;
+                m.rev = seq;
+            }
+            ChatOp::AttachmentsAdded { message_id, attachments } => {
+                let m = self.message_mut(message_id)?;
+                for a in attachments {
+                    if !m.attachments.iter().any(|b| b.id == a.id) {
+                        m.attachments.push(a);
+                    }
+                }
+                m.rev = seq;
+            }
+            ChatOp::AttachmentRemoved { message_id, attachment_id } => {
+                let m = self.message_mut(message_id)?;
+                let i = m
+                    .attachments
+                    .iter()
+                    .position(|a| a.id == attachment_id)
+                    .ok_or(ApplyError::NoSuchAttachment)?;
+                m.attachments.remove(i);
                 m.rev = seq;
             }
             ChatOp::AuthorSet { message_id, author } => {
@@ -1223,6 +1295,16 @@ pub enum ChatCommand {
     DeleteMessage {
         message_id: MessageId,
     },
+    /// Add files (uploaded with `POST /api/chats/{id}/files`) to a message.
+    Attach {
+        message_id: MessageId,
+        attachments: Vec<Attachment>,
+    },
+    /// Take a file off a message.
+    Detach {
+        message_id: MessageId,
+        attachment_id: String,
+    },
     /// Hide a message from the prompt, or show it there again.
     SetHidden {
         message_id: MessageId,
@@ -1562,6 +1644,39 @@ mod tests {
         // Tidying old messages doesn't make the chat recent.
         assert_eq!(c.updated_at, before);
         assert_eq!(c.seq, 5);
+    }
+
+    #[test]
+    fn attachments_are_added_once_and_removed() {
+        let mut c = chat();
+        let m = Uuid::from_u128(10);
+        let file = |n: char, kind| Attachment {
+            id: n.to_string().repeat(64),
+            name: format!("{n}.png"),
+            size: 3,
+            kind,
+        };
+        c.apply(ev(1, ChatOp::MessageAdded { message: msg(10, "a") })).unwrap();
+        let (a, b) = (file('a', AttachmentKind::Picture), file('b', AttachmentKind::File));
+        c.apply(ev(2, ChatOp::AttachmentsAdded { message_id: m, attachments: vec![a.clone()] })).unwrap();
+        c.apply(ev(3, ChatOp::AttachmentsAdded { message_id: m, attachments: vec![a.clone(), b.clone()] }))
+            .unwrap();
+        assert_eq!(c.messages[0].attachments, [a.clone(), b.clone()]);
+        assert_eq!(c.messages[0].rev, 3);
+        c.apply(ev(4, ChatOp::AttachmentRemoved { message_id: m, attachment_id: a.id.clone() })).unwrap();
+        assert_eq!(c.messages[0].attachments, [b]);
+        assert_eq!(
+            c.apply(ev(5, ChatOp::AttachmentRemoved { message_id: m, attachment_id: a.id })),
+            Err(ApplyError::NoSuchAttachment)
+        );
+        // Messages saved before attachments read as having none.
+        let old = r#"{"id":"00000000-0000-0000-0000-00000000000a","author":{"kind":"system"},"swipes":[{"text":"x","created_at":0}],"active":0,"created_at":0}"#;
+        let old: Message = serde_json::from_str(old).unwrap();
+        assert!(old.attachments.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("attachments"));
+        assert!(is_attachment_id(&"0f".repeat(32)));
+        assert!(!is_attachment_id(&"0F".repeat(32)));
+        assert!(!is_attachment_id("../a"));
     }
 
     #[test]

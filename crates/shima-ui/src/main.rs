@@ -3,6 +3,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 mod api;
+mod attachments;
 mod autosave;
 mod block_order;
 mod cast;

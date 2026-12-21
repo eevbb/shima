@@ -21,8 +21,8 @@ use serde_json::Value;
 use shima_core::card::{self, CharacterCard};
 use shima_core::lorebook::parse_lorebook_file;
 use shima_core::sillytavern::folder::{self, Activation, Gap};
-use shima_core::sillytavern::{self, Speaker};
-use shima_protocol::chat::{Author, CastMember, CharacterId, ChatHeader};
+use shima_core::sillytavern::{self, AttachedFrom, Speaker};
+use shima_protocol::chat::{Attachment, Author, CastMember, CharacterId, ChatHeader};
 use shima_protocol::import::{
     FileKind, ImportPlan, ImportProgress, ImportStarted, LeftOut, Place, Unreadable,
 };
@@ -47,6 +47,7 @@ pub fn routes() -> Router<AppState> {
         .route("/", post(start))
         .route("/{id}", get(progress).delete(cancel))
         .route("/{id}/files", put(add_file).layer(DefaultBodyLimit::max(MAX_FILE_BYTES)))
+        .route("/{id}/wanted", get(wanted))
         .route("/{id}/plan", post(plan))
         .route("/{id}/run", post(run))
 }
@@ -154,6 +155,48 @@ async fn add_file(
     staged.files.insert(q.path, file);
     staged.plan = None;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The files in `images/` and `files/` that the chats' messages have
+/// attached, by their path in the folder: those to send.
+async fn wanted(
+    AuthUser(user): AuthUser,
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<Uuid>,
+) -> ApiResult<Json<Vec<String>>> {
+    let session = state.imports.get(&user, id)?;
+    let files = session.staged().files.clone();
+    let imported = Existing::of(&state, &user).await.imported;
+    let wanted = tokio::task::spawn_blocking(move || wanted_paths(&files, &imported))
+        .await
+        .map_err(|e| anyhow::anyhow!("reading the chats failed: {e}"))?;
+    Ok(Json(wanted))
+}
+
+/// The folder paths of the files attached in the chats among `files` not
+/// imported before.
+fn wanted_paths(files: &BTreeMap<String, PathBuf>, imported: &HashSet<String>) -> Vec<String> {
+    let mut wanted = std::collections::BTreeSet::new();
+    for (path, file) in files {
+        let group = match FileKind::of(path) {
+            Some(FileKind::Chat) => false,
+            Some(FileKind::GroupChat) => true,
+            _ => continue,
+        };
+        if imported.contains(&import_key(path)) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(file) else { continue };
+        let chat = if group { sillytavern::group_chat(&text, 0) } else { sillytavern::chat(&text, 0) };
+        for m in chat.iter().flat_map(|c| &c.messages) {
+            for a in &m.attachments {
+                if let AttachedFrom::Folder(p) = &a.from {
+                    wanted.insert(p.clone());
+                }
+            }
+        }
+    }
+    wanted.into_iter().collect()
 }
 
 async fn plan(
@@ -320,6 +363,9 @@ struct ChatPlan {
     cards: Vec<String>,
     /// For older group chats: the chat's settings, kept in its group.
     metadata: serde_json::Map<String, Value>,
+    /// The files its messages have attached: path in the folder → the
+    /// file it's kept in.
+    attachments: BTreeMap<String, PathBuf>,
 }
 
 /// What won't come over, gathered by kind.
@@ -371,6 +417,28 @@ const NOT_A_CHAT: &str = "Not a SillyTavern chat";
 
 fn skipped(path: &str, (reason, detail): Why) -> Unreadable {
     Unreadable::new(path, reason, Some(detail))
+}
+
+/// The files a chat's messages have attached that were sent with the
+/// folder (path in the folder → the file it's kept in), and whether some
+/// weren't.
+fn chat_attachments(
+    chat: &sillytavern::Chat,
+    files: &BTreeMap<String, PathBuf>,
+) -> (BTreeMap<String, PathBuf>, bool) {
+    let mut found = BTreeMap::new();
+    let mut missing = false;
+    for a in chat.messages.iter().flat_map(|m| &m.attachments) {
+        if let AttachedFrom::Folder(p) = &a.from {
+            match files.get(p) {
+                Some(file) => {
+                    found.insert(p.clone(), file.clone());
+                }
+                None => missing = true,
+            }
+        }
+    }
+    (found, missing)
 }
 
 fn reason(e: impl std::fmt::Display) -> String {
@@ -561,6 +629,10 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
             continue;
         };
         gaps.add_all(folder::chat_gaps(&chat), Place::Chat, &title);
+        let (attachments, missing) = chat_attachments(&chat, files);
+        if missing {
+            gaps.add(Gap::MissingAttachments, Place::Chat, &title);
+        }
         shown.chats += 1;
         plan.chats.push(ChatPlan {
             path: path.clone(),
@@ -570,6 +642,7 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
             cast: vec![(who, false, 100)],
             cards: vec![format!("{folder_name}.png")],
             metadata: serde_json::Map::new(),
+            attachments,
         });
     }
 
@@ -628,6 +701,10 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
                 unreadable.push(skipped(&chat_path, why));
                 continue;
             }
+            let (attachments, missing) = chat_attachments(&chat, files);
+            if missing {
+                gaps.add(Gap::MissingAttachments, Place::Chat, &title);
+            }
             let mut metadata = chat.metadata.clone();
             if metadata.is_empty()
                 && let Some(Value::Object(m)) = group.past_metadata.get(id)
@@ -655,6 +732,7 @@ fn analyze(files: &BTreeMap<String, PathBuf>, here: &Existing) -> (Plan, ImportP
                 cast: cast.clone(),
                 cards: cast_cards.clone(),
                 metadata,
+                attachments,
             });
         }
     }
@@ -910,7 +988,16 @@ async fn add_chat(
     // A chat began with its first message; its own date (group chats have
     // none) only counts when it has no messages.
     let created = chat.messages.first().map(|m| m.created_at).or(chat.created_at).unwrap_or(now);
-    let ops = imported_ops(chat.messages, |m| match m.speaker {
+    let chat_id = Uuid::new_v4();
+    let files_dir = state.chats.files_dir(chat_id);
+    let attached = match keep_attachments(&chat.messages, &c.attachments, &files_dir).await {
+        Ok(attached) => attached,
+        Err(e) => {
+            let _ = tokio::fs::remove_dir_all(&files_dir).await;
+            return Err(e);
+        }
+    };
+    let ops = imported_ops(chat.messages, attached, |m| match m.speaker {
         Speaker::User => Author::User {
             user_id: user.id,
             name: m.name.clone(),
@@ -919,14 +1006,46 @@ async fn add_chat(
         Speaker::Character => Author::Character { character_id: character_of(m), name: m.name.clone() },
         Speaker::System => Author::System,
     });
-    let mut header = ChatHeader::new(Uuid::new_v4(), user.id, cast, c.title.clone(), created);
+    let mut header = ChatHeader::new(chat_id, user.id, cast, c.title.clone(), created);
     header.imported_from = Some(import_key(&c.path));
     let meta =
         |k: &str| chat.metadata.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     header.persona_id = meta("persona").and_then(|a| personas.get(a)).copied();
     header.lorebooks = meta("world_info").map(|w| book_ids(&[w.to_owned()])).unwrap_or_default();
-    state.chats.add(header, ops, &names).await?;
+    if let Err(e) = state.chats.add(header, ops, &names).await {
+        let _ = tokio::fs::remove_dir_all(files_dir.parent().unwrap_or(&files_dir)).await;
+        return Err(e);
+    }
     Ok(())
+}
+
+/// Keep the files each message has attached in the chat's files folder
+/// `dir`: those in the folder sent, and those in `data:` URLs.
+async fn keep_attachments(
+    messages: &[sillytavern::ChatMessage],
+    files: &BTreeMap<String, PathBuf>,
+    dir: &Path,
+) -> anyhow::Result<Vec<Vec<Attachment>>> {
+    let mut out = Vec::with_capacity(messages.len());
+    for m in messages {
+        let mut kept: Vec<Attachment> = Vec::new();
+        for a in &m.attachments {
+            let bytes = match &a.from {
+                AttachedFrom::Folder(p) => match files.get(p) {
+                    Some(file) => tokio::fs::read(file).await?,
+                    None => continue,
+                },
+                AttachedFrom::Data(bytes) => bytes.clone(),
+                AttachedFrom::Link(_) => continue,
+            };
+            let attachment = crate::chats::files::store(dir, bytes, &a.name).await?;
+            if !kept.iter().any(|k| k.id == attachment.id) {
+                kept.push(attachment);
+            }
+        }
+        out.push(kept);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
