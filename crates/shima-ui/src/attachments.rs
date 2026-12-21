@@ -96,7 +96,8 @@ pub fn Attachments(
     files: Vec<Attachment>,
     remove: impl Fn(String) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
-    let viewing = RwSignal::new(None::<(String, String)>);
+    // The picture open over the page, by its place among the swipe's.
+    let viewing = RwSignal::new(None::<usize>);
     // A text file being read: its name, and its text once it's here.
     let reading = RwSignal::new(None::<(String, Option<Result<String, String>>)>);
     let ask_remove = move |file: &Attachment| {
@@ -124,16 +125,18 @@ pub fn Attachments(
         of(AttachmentKind::File),
     );
 
+    let gallery: Vec<(String, String)> =
+        pictures.iter().map(|f| (api::chat_file_url(chat, f), f.name.clone())).collect();
+    let gallery = StoredValue::new(gallery);
     let pictures = (!pictures.is_empty()).then(|| {
         view! {
             <div class="attach-pictures">
-                {pictures.into_iter().map(|f| {
+                {pictures.into_iter().enumerate().map(|(i, f)| {
                     let url = api::chat_file_url(chat, &f);
-                    let (open, name) = (url.clone(), f.name.clone());
                     view! {
                         <div class="attach-picture">
                             <button type="button" class="attach-open" title=f.name.clone()
-                                on:click=move |_| viewing.set(Some((open.clone(), name.clone())))>
+                                on:click=move |_| viewing.set(Some(i))>
                                 <img src=url alt=f.name.clone() loading="lazy" />
                             </button>
                             {remove_button(&f)}
@@ -204,28 +207,7 @@ pub fn Attachments(
         }
     });
 
-    let viewer = move || {
-        viewing.get().map(|(url, name)| {
-            let close = move || viewing.set(None);
-            let handle = window_event_listener(leptos::ev::keydown, move |ev| {
-                if ev.key() == "Escape" {
-                    close();
-                }
-            });
-            on_cleanup(move || handle.remove());
-            view! {
-                <leptos::portal::Portal>
-                    <div class="picture-viewer" role="dialog" aria-modal="true" aria-label=name.clone()
-                        on:click=move |_| close()>
-                        <img src=url.clone() alt=name.clone() />
-                        <button type="button" class="icon" title="Close" on:click=move |_| close()>
-                            <Icon icon=Ic::Close />
-                        </button>
-                    </div>
-                </leptos::portal::Portal>
-            }
-        })
-    };
+    let viewer = move || viewing.get().is_some().then(|| view! { <Viewer gallery viewing /> });
     let reader = move || {
         reading.get().map(|(name, text)| {
             view! {
@@ -248,5 +230,102 @@ pub fn Attachments(
         </div>
         {viewer}
         {reader}
+    }
+}
+
+/// The swipe's pictures over the whole page, one at a time: Left and Right
+/// (the buttons, the arrow keys, or a swipe of a finger) go through them.
+/// Like a dialog, it takes the keys: the chat's swipe keys wait (see
+/// `keys_taken` in chat.rs). A click outside the buttons, or Escape, closes
+/// it.
+#[component]
+fn Viewer(gallery: StoredValue<Vec<(String, String)>>, viewing: RwSignal<Option<usize>>) -> impl IntoView {
+    let count = gallery.with_value(Vec::len);
+    let close = move || viewing.set(None);
+    let step = move |forward: bool| {
+        viewing.update(|v| {
+            if let Some(i) = v {
+                *i = if forward { (*i + 1).min(count - 1) } else { i.saturating_sub(1) };
+            }
+        });
+    };
+    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
+        let plain = !(ev.ctrl_key() || ev.shift_key() || ev.alt_key() || ev.meta_key());
+        match ev.key().as_str() {
+            "Escape" => close(),
+            "ArrowLeft" if plain => step(false),
+            "ArrowRight" if plain => step(true),
+            _ => return,
+        }
+        ev.prevent_default();
+    });
+    on_cleanup(move || keys.remove());
+
+    // A finger's swipe: where it went down, and whether it swiped (so the
+    // click its lifting makes doesn't close the viewer).
+    let start = StoredValue::new(None::<(i32, i32)>);
+    let swiped = StoredValue::new(false);
+    let zoomed = || web_sys::window().and_then(|w| w.visual_viewport()).is_some_and(|v| v.scale() > 1.01);
+    let touch_start = move |ev: leptos::ev::TouchEvent| {
+        swiped.set_value(false);
+        let one = ev.touches().length() == 1 && !zoomed();
+        start.set_value(ev.touches().get(0).filter(|_| one).map(|t| (t.client_x(), t.client_y())));
+    };
+    let touch_end = move |ev: leptos::ev::TouchEvent| {
+        let Some((x, y)) = start.get_value() else { return };
+        start.set_value(None);
+        let Some(t) = ev.changed_touches().get(0) else { return };
+        let (dx, dy) = (t.client_x() - x, t.client_y() - y);
+        if dx.abs() > 40 && dx.abs() > 2 * dy.abs() {
+            swiped.set_value(true);
+            step(dx < 0);
+        }
+    };
+    let click = move |_| {
+        if !swiped.get_value() {
+            close();
+        }
+        swiped.set_value(false);
+    };
+    let shown = move || {
+        let i = viewing.get().unwrap_or_default();
+        gallery.with_value(|g| g.get(i).cloned()).unwrap_or_default()
+    };
+    let at = move || viewing.get().unwrap_or_default();
+    let back = move |ev: leptos::ev::MouseEvent| {
+        ev.stop_propagation();
+        step(false);
+    };
+    let forward = move |ev: leptos::ev::MouseEvent| {
+        ev.stop_propagation();
+        step(true);
+    };
+    let close_button = move |ev: leptos::ev::MouseEvent| {
+        ev.stop_propagation();
+        close();
+    };
+    view! {
+        <leptos::portal::Portal>
+            <div class="picture-viewer" role="dialog" aria-modal="true" aria-label=move || shown().1
+                on:click=click on:touchstart=touch_start on:touchend=touch_end>
+                <img src=move || shown().0 alt=move || shown().1 />
+                {(count > 1).then(|| view! {
+                    <button type="button" class="icon viewer-step viewer-back" title="Previous picture (Left)"
+                        disabled=move || at() == 0
+                        on:click=back>
+                        <Icon icon=Ic::Back />
+                    </button>
+                    <button type="button" class="icon viewer-step viewer-next" title="Next picture (Right)"
+                        disabled={move || at() + 1 >= count}
+                        on:click=forward>
+                        <Icon icon=Ic::Forward />
+                    </button>
+                    <span class="viewer-count">{move || format!("{} / {count}", at() + 1)}</span>
+                })}
+                <button type="button" class="icon viewer-close" title="Close (Esc)" on:click=close_button>
+                    <Icon icon=Ic::Close />
+                </button>
+            </div>
+        </leptos::portal::Portal>
     }
 }

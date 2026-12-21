@@ -913,14 +913,14 @@ fn swipe_keys(ctx: &Ctx) {
 }
 
 /// Whether the arrow keys belong to something else: a text box (or other
-/// field) has the focus, or a dialog is open.
+/// field) has the focus, or a dialog (or a picture opened large) is open.
 fn keys_taken() -> bool {
     let document = document();
     let field = document.active_element().is_some_and(|el| {
         matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT")
             || el.dyn_ref::<web_sys::HtmlElement>().is_some_and(web_sys::HtmlElement::is_content_editable)
     });
-    field || document.query_selector(".modal-backdrop, .search-pop").ok().flatten().is_some()
+    field || document.query_selector(".modal-backdrop, .search-pop, .picture-viewer").ok().flatten().is_some()
 }
 
 /// A finger dragging the last message sideways: its text follows the
