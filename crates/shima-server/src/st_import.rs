@@ -189,7 +189,7 @@ fn wanted_paths(files: &BTreeMap<String, PathBuf>, imported: &HashSet<String>) -
         let Ok(text) = std::fs::read_to_string(file) else { continue };
         let chat = if group { sillytavern::group_chat(&text, 0) } else { sillytavern::chat(&text, 0) };
         for m in chat.iter().flat_map(|c| &c.messages) {
-            for a in &m.attachments {
+            for a in m.attachments.iter().flatten() {
                 if let AttachedFrom::Folder(p) = &a.from {
                     wanted.insert(p.clone());
                 }
@@ -428,7 +428,7 @@ fn chat_attachments(
 ) -> (BTreeMap<String, PathBuf>, bool) {
     let mut found = BTreeMap::new();
     let mut missing = false;
-    for a in chat.messages.iter().flat_map(|m| &m.attachments) {
+    for a in chat.messages.iter().flat_map(|m| m.attachments.iter().flatten()) {
         if let AttachedFrom::Folder(p) = &a.from {
             match files.get(p) {
                 Some(file) => {
@@ -1019,31 +1019,35 @@ async fn add_chat(
     Ok(())
 }
 
-/// Keep the files each message has attached in the chat's files folder
-/// `dir`: those in the folder sent, and those in `data:` URLs.
+/// Keep the files each message's swipes have attached in the chat's files
+/// folder `dir`: those in the folder sent, and those in `data:` URLs.
 async fn keep_attachments(
     messages: &[sillytavern::ChatMessage],
     files: &BTreeMap<String, PathBuf>,
     dir: &Path,
-) -> anyhow::Result<Vec<Vec<Attachment>>> {
+) -> anyhow::Result<Vec<Vec<Vec<Attachment>>>> {
     let mut out = Vec::with_capacity(messages.len());
     for m in messages {
-        let mut kept: Vec<Attachment> = Vec::new();
-        for a in &m.attachments {
-            let bytes = match &a.from {
-                AttachedFrom::Folder(p) => match files.get(p) {
-                    Some(file) => tokio::fs::read(file).await?,
-                    None => continue,
-                },
-                AttachedFrom::Data(bytes) => bytes.clone(),
-                AttachedFrom::Link(_) => continue,
-            };
-            let attachment = crate::chats::files::store(dir, bytes, &a.name).await?;
-            if !kept.iter().any(|k| k.id == attachment.id) {
-                kept.push(attachment);
+        let mut swipes = Vec::with_capacity(m.attachments.len());
+        for attached in &m.attachments {
+            let mut kept: Vec<Attachment> = Vec::new();
+            for a in attached {
+                let bytes = match &a.from {
+                    AttachedFrom::Folder(p) => match files.get(p) {
+                        Some(file) => tokio::fs::read(file).await?,
+                        None => continue,
+                    },
+                    AttachedFrom::Data(bytes) => bytes.clone(),
+                    AttachedFrom::Link(_) => continue,
+                };
+                let attachment = crate::chats::files::store(dir, bytes, &a.name).await?;
+                if !kept.iter().any(|k| k.id == attachment.id) {
+                    kept.push(attachment);
+                }
             }
+            swipes.push(kept);
         }
-        out.push(kept);
+        out.push(swipes);
     }
     Ok(out)
 }

@@ -553,6 +553,26 @@ impl Actor {
         self.chat.message(id).ok_or_else(|| "That message no longer exists.".to_owned())
     }
 
+    /// The files attached to these messages: to one swipe of them, or to
+    /// any.
+    fn files_of(&self, ids: &[MessageId], swipe: Option<usize>) -> Vec<String> {
+        let messages = self.chat.messages.iter().filter(|m| ids.contains(&m.id));
+        let swipes = messages.flat_map(|m| {
+            m.swipes.iter().enumerate().filter(move |(i, _)| swipe.is_none_or(|s| s == *i)).map(|(_, s)| s)
+        });
+        swipes.flat_map(|s| s.attachments.iter().map(|a| a.id.clone())).collect()
+    }
+
+    /// Delete the files of `ids` that nothing in the chat has any more.
+    async fn delete_unused(&self, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        let in_use = super::files::in_use(&self.chat);
+        let dir = self.state.chats.files_dir(self.id());
+        super::files::delete(&dir, ids.into_iter().filter(|id| !in_use.contains(id))).await;
+    }
+
     /// Refuse to change the message a generation is writing to.
     fn check_not_generating_into(&self, id: MessageId) -> Result<(), String> {
         match &self.running {
@@ -664,14 +684,22 @@ impl Actor {
             }
             ChatCommand::DeleteSwipe { message_id, swipe } => {
                 self.check_not_generating_into(message_id)?;
-                self.commit(vec![ChatOp::SwipeDeleted { message_id, swipe }], by).await
+                let files = self.files_of(&[message_id], Some(swipe));
+                self.commit(vec![ChatOp::SwipeDeleted { message_id, swipe }], by).await?;
+                self.delete_unused(files).await;
+                Ok(())
             }
             ChatCommand::DeleteMessage { message_id } => {
                 self.check_not_generating_into(message_id)?;
-                self.commit(vec![ChatOp::MessageDeleted { message_id }], by).await
+                let files = self.files_of(&[message_id], None);
+                self.commit(vec![ChatOp::MessageDeleted { message_id }], by).await?;
+                self.delete_unused(files).await;
+                Ok(())
             }
-            ChatCommand::Attach { message_id, attachments } => {
-                self.message(message_id)?;
+            ChatCommand::Attach { message_id, swipe, attachments } => {
+                if self.message(message_id)?.swipes.get(swipe).is_none() {
+                    return Err("That swipe no longer exists.".into());
+                }
                 let dir = self.state.chats.files_dir(self.id());
                 let mut checked = Vec::new();
                 for a in attachments {
@@ -681,13 +709,19 @@ impl Actor {
                 if checked.is_empty() {
                     return Ok(());
                 }
-                self.commit(vec![ChatOp::AttachmentsAdded { message_id, attachments: checked }], by).await
+                self.commit(vec![ChatOp::AttachmentsAdded { message_id, swipe, attachments: checked }], by)
+                    .await
             }
-            ChatCommand::Detach { message_id, attachment_id } => {
-                if !self.message(message_id)?.attachments.iter().any(|a| a.id == attachment_id) {
+            ChatCommand::Detach { message_id, swipe, attachment_id } => {
+                let has = self.message(message_id)?.swipes.get(swipe);
+                if !has.is_some_and(|s| s.attachments.iter().any(|a| a.id == attachment_id)) {
                     return Ok(());
                 }
-                self.commit(vec![ChatOp::AttachmentRemoved { message_id, attachment_id }], by).await
+                let op =
+                    ChatOp::AttachmentRemoved { message_id, swipe, attachment_id: attachment_id.clone() };
+                self.commit(vec![op], by).await?;
+                self.delete_unused(vec![attachment_id]).await;
+                Ok(())
             }
             ChatCommand::SetHidden { message_id, hidden } => {
                 let m = self.chat.message(message_id).ok_or("That message no longer exists.")?;
@@ -703,9 +737,12 @@ impl Actor {
                 for id in &doomed {
                     self.check_not_generating_into(*id)?;
                 }
+                let files = self.files_of(&doomed, None);
                 let ops =
                     doomed.into_iter().map(|message_id| ChatOp::MessageDeleted { message_id }).collect();
-                self.commit(ops, by).await
+                self.commit(ops, by).await?;
+                self.delete_unused(files).await;
+                Ok(())
             }
             ChatCommand::SetLorebooks { ids } => {
                 let mut kept = Vec::new();
@@ -1398,6 +1435,7 @@ impl Actor {
                     reasoning: g.reasoning.trim().to_owned(),
                     created_at: now,
                     gen_info: Some(gen_info.clone()),
+                    attachments: Vec::new(),
                 };
                 let op = match (g.kind, g.target) {
                     (GenerationKind::Swipe, Some(message_id)) => {

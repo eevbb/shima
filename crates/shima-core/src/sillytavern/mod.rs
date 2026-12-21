@@ -476,8 +476,8 @@ pub struct ChatMessage {
     pub avatar: Option<String>,
     /// Hidden from the prompt.
     pub hidden: bool,
-    /// The files it had attached, its swipes' included.
-    pub attachments: Vec<Attached>,
+    /// The files each swipe had attached, in the swipes' order.
+    pub attachments: Vec<Vec<Attached>>,
     /// A picture of it had a caption SillyTavern put in the prompt.
     pub captioned: bool,
     /// Had a summary from SillyTavern's Summarize extension.
@@ -583,6 +583,8 @@ fn chat_message(m: &Value, at: u64) -> ChatMessage {
         reasoning: str_of(extra, "reasoning").unwrap_or_default().to_owned(),
         created_at: at,
         gen_info: gen_info(info.unwrap_or(m), extra),
+        // Kept by the import: see `attachments` below.
+        attachments: Vec::new(),
     };
     let mut swipes: Vec<Swipe> = match m.get("swipes").and_then(Value::as_array) {
         Some(found) if !found.is_empty() => found
@@ -613,16 +615,23 @@ fn chat_message(m: &Value, at: u64) -> ChatMessage {
         Speaker::Character => str_of(m, "original_avatar").and_then(file_of),
         Speaker::System => None,
     };
-    // Each swipe can have its own; here they're the message's.
-    let mut attachments = Vec::new();
-    let mut captioned = attached::read(extra, &mut attachments);
-    for (j, info) in infos.into_iter().flatten().enumerate() {
-        if j != shown
-            && let Some(extra) = info.get("extra")
-        {
-            captioned |= attached::read(extra, &mut attachments);
-        }
-    }
+    // Each swipe has its own: the shown one's are the message's, kept up
+    // to date; the others' in `swipe_info`.
+    let mut captioned = false;
+    let attachments = (0..swipes.len())
+        .map(|j| {
+            let extra = if j == active {
+                Some(extra)
+            } else {
+                infos.and_then(|i| i.get(j)).and_then(|i| i.get("extra"))
+            };
+            let mut files = Vec::new();
+            if let Some(extra) = extra {
+                captioned |= attached::read(extra, &mut files);
+            }
+            files
+        })
+        .collect();
     ChatMessage {
         speaker,
         name: str_of(m, "name").unwrap_or_default().to_owned(),
@@ -1043,6 +1052,22 @@ mod tests {
             (Some(ProviderKind::Anthropic), 4000, Some(1500))
         );
         assert_eq!(one.gen_info.clone().unwrap().provider, Some(ProviderKind::Custom));
+    }
+
+    #[test]
+    fn each_swipe_has_its_own_attachments() {
+        let file = [
+            r#"{"user_name":"Mo","character_name":"Aki"}"#,
+            r#"{"name":"Aki","is_user":false,"mes":"Two.","swipe_id":1,"swipes":["One.","Two.","Three."],"extra":{"media":[{"url":"user/images/Aki/two.png","type":"image"}]},"swipe_info":[{"extra":{"image":"user/images/Aki/one.png"}},{"extra":{"image":"user/images/Aki/stale.png"}},{"extra":{}}]}"#,
+            r#"{"name":"Mo","is_user":true,"mes":"Look.","extra":{"files":[{"url":"user/files/a.txt","name":"a.md"}]}}"#,
+        ]
+        .join("\n");
+        let c = chat(&file, 0).unwrap();
+        let names = |m: &ChatMessage| -> Vec<Vec<String>> {
+            m.attachments.iter().map(|s| s.iter().map(|a| a.name.clone()).collect()).collect()
+        };
+        assert_eq!(names(&c.messages[0]), [vec!["one.png"], vec!["two.png"], vec![]]);
+        assert_eq!(names(&c.messages[1]), [vec!["a.md"]]);
     }
 
     #[test]

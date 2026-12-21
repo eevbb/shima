@@ -222,7 +222,7 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     );
     assert!(matches!(solo.messages[0].author, Author::User { persona_id: Some(p), .. } if p == kit.id));
     let attached: Vec<_> =
-        solo.messages[0].attachments.iter().map(|a| (a.name.as_str(), a.kind, a.size)).collect();
+        solo.messages[0].swipes[0].attachments.iter().map(|a| (a.name.as_str(), a.kind, a.size)).collect();
     assert_eq!(
         attached,
         [
@@ -231,7 +231,7 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
         ]
     );
     let kept = state.chats.files_dir(solo.id());
-    assert_eq!(std::fs::read(kept.join(&solo.messages[0].attachments[1].id)).unwrap(), b"Notes");
+    assert_eq!(std::fs::read(kept.join(&solo.messages[0].swipes[0].attachments[1].id)).unwrap(), b"Notes");
     let info = solo.messages[1].current().gen_info.clone().unwrap();
     assert_eq!((info.connection.as_str(), info.model.as_str()), ("openrouter", "m-1"));
     let tea = state.chats.snapshot(&state, chat("Aki - tea")).await.unwrap();
@@ -242,7 +242,7 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     let cast: Vec<_> = group.header.cast.iter().map(|m| (m.character_id, m.muted, m.chance)).collect();
     assert_eq!(cast, [(bo, false, 80), (cy, true, 50)], "talkativeness is the chance, half by default");
     assert!(matches!(group.messages[2].author, Author::Character { character_id: Some(c), .. } if c == cy));
-    let inline = &group.messages[1].attachments;
+    let inline = &group.messages[1].swipes[0].attachments;
     assert_eq!(
         (inline.len(), inline[0].name.as_str(), inline[0].kind),
         (1, "picture.gif", AttachmentKind::Picture)

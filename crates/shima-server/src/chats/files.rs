@@ -1,8 +1,9 @@
 //! Files attached to a chat's messages: `data/chats/<id>/files/<sha256>`.
 //!
 //! Each file is kept once per chat, named by its content's SHA-256, so the
-//! same picture on two messages is one file. A file no message has is
-//! removed when the chat next opens (see [`sweep`]).
+//! same picture on two swipes is one file. A file is deleted once no swipe
+//! has it; one uploaded but never attached, when the chat next opens (see
+//! [`sweep`]).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -114,9 +115,25 @@ pub async fn describe(dir: &Path, id: &str, name: &str) -> Option<Attachment> {
     Some(Attachment { id: id.to_owned(), name: clean_name(name), size, kind: sniff(&head).0 })
 }
 
-/// The files `chat`'s messages have.
+/// The files `chat`'s swipes have.
 pub fn in_use(chat: &Chat) -> HashSet<String> {
-    chat.messages.iter().flat_map(|m| m.attachments.iter().map(|a| a.id.clone())).collect()
+    chat.messages
+        .iter()
+        .flat_map(|m| &m.swipes)
+        .flat_map(|s| s.attachments.iter().map(|a| a.id.clone()))
+        .collect()
+}
+
+/// Delete the files `ids` from `dir`.
+pub async fn delete(dir: &Path, ids: impl Iterator<Item = String>) {
+    for id in ids {
+        let Some(path) = path_of(dir, &id) else { continue };
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!("deleting {}: {e}", path.display()),
+        }
+    }
 }
 
 /// Remove files from `dir` that aren't in `keep` and haven't been touched

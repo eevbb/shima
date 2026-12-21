@@ -1,7 +1,7 @@
-//! Files attached to a message, shown under its text: pictures in a grid
-//! (opened large on a click), video and sound with players, other files as
-//! chips to download (text ones also to read). None of it is sent to the
-//! model.
+//! Files attached to a swipe, shown under its text: pictures and video as
+//! wide as the message (a click opens a picture over the whole page),
+//! sound with a player, other files as chips to download (text ones also
+//! to read). None of it is sent to the model.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -87,7 +87,8 @@ fn readable(file: &Attachment) -> bool {
     file.size <= MAX_VIEW_BYTES && TEXT.contains(&ext.as_str())
 }
 
-/// A message's files. `remove` takes one off the message.
+/// A swipe's files. `remove` takes one off it, which deletes the file if
+/// no other swipe has it.
 #[allow(clippy::needless_pass_by_value)] // component props are owned
 #[component]
 pub fn Attachments(
@@ -103,15 +104,15 @@ pub fn Attachments(
         move |ev: leptos::ev::MouseEvent| {
             ev.stop_propagation();
             let id = id.clone();
-            confirm(format!("Remove {name} from this message?"), Yes::Danger("Remove"), move || remove(id));
+            confirm(format!("Delete {name}?"), Yes::Danger("Delete"), move || remove(id));
         }
     };
     let remove_button = move |file: &Attachment| {
-        let title = format!("Remove {}", file.name);
+        let title = format!("Delete {}", file.name);
         view! {
-            <button type="button" class="icon attach-remove" title=title.clone() aria-label=title
+            <button type="button" class="icon danger attach-remove" title=title.clone() aria-label=title
                 on:click=ask_remove(file)>
-                <Icon icon=Ic::Close />
+                <Icon icon=Ic::Trash />
             </button>
         }
     };

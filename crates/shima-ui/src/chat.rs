@@ -1413,7 +1413,8 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
     let swipe = message.current().clone();
     let (active, count, rev) = (message.active, message.swipes.len(), message.rev);
     let hidden = message.hidden;
-    let files = message.attachments.clone();
+    // The shown swipe's.
+    let files = message.current().attachments.clone();
     // Files being uploaded to attach to it.
     let uploading = RwSignal::new(0_usize);
     let links = links();
@@ -1541,7 +1542,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                         if !attachments.is_empty() {
                             ctx.socket.command(
                                 chat,
-                                ChatCommand::Attach { message_id: id, attachments },
+                                ChatCommand::Attach { message_id: id, swipe: active, attachments },
                                 move |r| {
                                     if let Err(e) = r {
                                         error.set(Some(e));
@@ -1827,9 +1828,11 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             <div class="body">
                 <header>{header}</header>
                 {body}
-                {(!files.is_empty()).then(|| {
-                    let remove =
-                        move |attachment_id| ctx.run(ChatCommand::Detach { message_id: id, attachment_id });
+                // A new swipe being written has none yet.
+                {move || (!files.is_empty() && mode.get() != Shown::NewSwipe).then(|| {
+                    let remove = move |attachment_id| {
+                        ctx.run(ChatCommand::Detach { message_id: id, swipe: active, attachment_id });
+                    };
                     view! { <Attachments chat=ctx.view.id files=files.clone() remove /> }
                 })}
                 {move || (uploading.get() > 0).then(|| view! {

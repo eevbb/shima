@@ -384,20 +384,37 @@ async fn files_are_attached_checked_branched_and_deleted_with_the_chat() {
         .unwrap();
     // The kind is the server's to say, whatever the client claims.
     let claimed = Attachment { kind: AttachmentKind::File, name: "cat.png".into(), ..png.clone() };
-    assert_eq!(run(2, ChatCommand::Attach { message_id, attachments: vec![claimed] }).await, None);
+    let attach = |swipe, attachments| ChatCommand::Attach { message_id, swipe, attachments };
+    assert_eq!(run(2, attach(0, vec![claimed])).await, None);
     let never = Attachment { id: "0".repeat(64), ..png.clone() };
-    let error = run(3, ChatCommand::Attach { message_id, attachments: vec![never] }).await;
+    let error = run(3, attach(0, vec![never])).await;
     assert!(error.is_some_and(|e| e.contains("wasn't uploaded")));
+    assert!(run(4, attach(1, vec![png.clone()])).await.is_some(), "no such swipe");
     let snapshot = state.chats.snapshot(&state, chat.id).await.unwrap();
-    assert_eq!(snapshot.messages[0].attachments, std::slice::from_ref(&png));
+    assert_eq!(snapshot.messages[0].swipes[0].attachments, std::slice::from_ref(&png));
 
     let branch = state.chats.branch(&state, &user, chat.id, message_id).await.unwrap();
     assert!(state.chats.files_dir(branch.id).join(&png.id).exists(), "a branch has its own copy");
-    let detach = ChatCommand::Detach { message_id, attachment_id: png.id.clone() };
-    assert_eq!(run(4, detach).await, None);
-    assert!(state.chats.snapshot(&state, chat.id).await.unwrap().messages[0].attachments.is_empty());
+    // On a second swipe too: taking it off one keeps the file for the other.
+    assert_eq!(run(5, ChatCommand::AddSwipe { message_id }).await, None);
+    assert_eq!(run(6, attach(1, vec![png.clone()])).await, None);
+    let detach = |swipe| ChatCommand::Detach { message_id, swipe, attachment_id: png.id.clone() };
+    assert_eq!(run(7, detach(0)).await, None);
+    assert!(files.join(&png.id).exists());
+    // Deleting the last swipe that has it deletes the file.
+    assert_eq!(run(8, ChatCommand::DeleteSwipe { message_id, swipe: 1 }).await, None);
+    assert!(!files.join(&png.id).exists());
+    let message = &state.chats.snapshot(&state, chat.id).await.unwrap().messages[0];
+    assert!(message.swipes.iter().all(|s| s.attachments.is_empty()));
     let branched = state.chats.snapshot(&state, branch.id).await.unwrap();
-    assert_eq!(branched.messages[0].attachments, [png]);
+    assert_eq!(branched.messages[0].swipes[0].attachments, std::slice::from_ref(&png));
+    assert!(state.chats.files_dir(branch.id).join(&png.id).exists(), "the branch's copy stays");
+    // Taking it off its only swipe deletes it too.
+    let notes = crate::chats::files::store(&files, b"notes".to_vec(), "b.txt").await.unwrap();
+    assert_eq!(run(9, attach(0, vec![notes.clone()])).await, None);
+    let detach = ChatCommand::Detach { message_id, swipe: 0, attachment_id: notes.id.clone() };
+    assert_eq!(run(10, detach).await, None);
+    assert!(!files.join(&notes.id).exists());
     state.chats.delete(&user, chat.id).await.unwrap();
     assert!(!files.exists());
     std::fs::remove_dir_all(dir).unwrap();

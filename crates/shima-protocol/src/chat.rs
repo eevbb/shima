@@ -159,11 +159,20 @@ pub struct Swipe {
     pub created_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gen_info: Option<GenInfo>,
+    /// Files shown with this swipe. Never sent to the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 impl Swipe {
     pub fn new(text: impl Into<String>, created_at: u64) -> Self {
-        Self { text: text.into(), reasoning: String::new(), created_at, gen_info: None }
+        Self {
+            text: text.into(),
+            reasoning: String::new(),
+            created_at,
+            gen_info: None,
+            attachments: Vec::new(),
+        }
     }
 }
 
@@ -204,25 +213,12 @@ pub struct Message {
     /// cover), but kept in the chat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
-    /// Files shown with the message, whichever swipe is shown. Never sent
-    /// to the model.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attachments: Vec<Attachment>,
 }
 
 impl Message {
     pub fn new(id: MessageId, author: Author, swipe: Swipe) -> Self {
         let created_at = swipe.created_at;
-        Self {
-            id,
-            author,
-            swipes: vec![swipe],
-            active: 0,
-            created_at,
-            rev: 0,
-            hidden: false,
-            attachments: Vec::new(),
-        }
+        Self { id, author, swipes: vec![swipe], active: 0, created_at, rev: 0, hidden: false }
     }
 
     pub fn current(&self) -> &Swipe {
@@ -612,14 +608,16 @@ pub enum ChatOp {
         message_id: MessageId,
         hidden: bool,
     },
-    /// Files were added to a message, after those it has.
+    /// Files were added to a swipe, after those it has.
     AttachmentsAdded {
         message_id: MessageId,
+        swipe: usize,
         attachments: Vec<Attachment>,
     },
-    /// A file was taken off a message.
+    /// A file was taken off a swipe.
     AttachmentRemoved {
         message_id: MessageId,
+        swipe: usize,
         attachment_id: String,
     },
     /// Change who wrote a message.
@@ -862,23 +860,25 @@ impl Chat {
                 m.hidden = hidden;
                 m.rev = seq;
             }
-            ChatOp::AttachmentsAdded { message_id, attachments } => {
+            ChatOp::AttachmentsAdded { message_id, swipe, attachments } => {
                 let m = self.message_mut(message_id)?;
+                let s = m.swipes.get_mut(swipe).ok_or(ApplyError::NoSuchSwipe)?;
                 for a in attachments {
-                    if !m.attachments.iter().any(|b| b.id == a.id) {
-                        m.attachments.push(a);
+                    if !s.attachments.iter().any(|b| b.id == a.id) {
+                        s.attachments.push(a);
                     }
                 }
                 m.rev = seq;
             }
-            ChatOp::AttachmentRemoved { message_id, attachment_id } => {
+            ChatOp::AttachmentRemoved { message_id, swipe, attachment_id } => {
                 let m = self.message_mut(message_id)?;
-                let i = m
+                let s = m.swipes.get_mut(swipe).ok_or(ApplyError::NoSuchSwipe)?;
+                let i = s
                     .attachments
                     .iter()
                     .position(|a| a.id == attachment_id)
                     .ok_or(ApplyError::NoSuchAttachment)?;
-                m.attachments.remove(i);
+                s.attachments.remove(i);
                 m.rev = seq;
             }
             ChatOp::AuthorSet { message_id, author } => {
@@ -1295,14 +1295,16 @@ pub enum ChatCommand {
     DeleteMessage {
         message_id: MessageId,
     },
-    /// Add files (uploaded with `POST /api/chats/{id}/files`) to a message.
+    /// Add files (uploaded with `POST /api/chats/{id}/files`) to a swipe.
     Attach {
         message_id: MessageId,
+        swipe: usize,
         attachments: Vec<Attachment>,
     },
-    /// Take a file off a message.
+    /// Take a file off a swipe, deleting it if no other swipe has it.
     Detach {
         message_id: MessageId,
+        swipe: usize,
         attachment_id: String,
     },
     /// Hide a message from the prompt, or show it there again.
@@ -1657,21 +1659,22 @@ mod tests {
             kind,
         };
         c.apply(ev(1, ChatOp::MessageAdded { message: msg(10, "a") })).unwrap();
+        c.apply(ev(2, ChatOp::SwipeAdded { message_id: m, swipe: Swipe::new("b", 0) })).unwrap();
         let (a, b) = (file('a', AttachmentKind::Picture), file('b', AttachmentKind::File));
-        c.apply(ev(2, ChatOp::AttachmentsAdded { message_id: m, attachments: vec![a.clone()] })).unwrap();
-        c.apply(ev(3, ChatOp::AttachmentsAdded { message_id: m, attachments: vec![a.clone(), b.clone()] }))
-            .unwrap();
-        assert_eq!(c.messages[0].attachments, [a.clone(), b.clone()]);
-        assert_eq!(c.messages[0].rev, 3);
-        c.apply(ev(4, ChatOp::AttachmentRemoved { message_id: m, attachment_id: a.id.clone() })).unwrap();
-        assert_eq!(c.messages[0].attachments, [b]);
-        assert_eq!(
-            c.apply(ev(5, ChatOp::AttachmentRemoved { message_id: m, attachment_id: a.id })),
-            Err(ApplyError::NoSuchAttachment)
-        );
-        // Messages saved before attachments read as having none.
-        let old = r#"{"id":"00000000-0000-0000-0000-00000000000a","author":{"kind":"system"},"swipes":[{"text":"x","created_at":0}],"active":0,"created_at":0}"#;
-        let old: Message = serde_json::from_str(old).unwrap();
+        let add = |swipe, attachments| ChatOp::AttachmentsAdded { message_id: m, swipe, attachments };
+        c.apply(ev(3, add(1, vec![a.clone()]))).unwrap();
+        c.apply(ev(4, add(1, vec![a.clone(), b.clone()]))).unwrap();
+        assert_eq!(c.messages[0].swipes[1].attachments, [a.clone(), b.clone()]);
+        assert!(c.messages[0].swipes[0].attachments.is_empty(), "each swipe has its own");
+        assert_eq!(c.messages[0].rev, 4);
+        assert_eq!(c.apply(ev(5, add(2, vec![a.clone()]))), Err(ApplyError::NoSuchSwipe));
+        let remove =
+            |swipe, id: &str| ChatOp::AttachmentRemoved { message_id: m, swipe, attachment_id: id.into() };
+        c.apply(ev(5, remove(1, &a.id))).unwrap();
+        assert_eq!(c.messages[0].swipes[1].attachments, [b]);
+        assert_eq!(c.apply(ev(6, remove(1, &a.id))), Err(ApplyError::NoSuchAttachment));
+        // Swipes saved before attachments read as having none.
+        let old: Swipe = serde_json::from_str(r#"{"text":"x","created_at":0}"#).unwrap();
         assert!(old.attachments.is_empty());
         assert!(!serde_json::to_string(&old).unwrap().contains("attachments"));
         assert!(is_attachment_id(&"0f".repeat(32)));

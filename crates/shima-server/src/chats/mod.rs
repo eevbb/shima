@@ -362,8 +362,12 @@ impl ChatHub {
         }
         let end = chat.index_of(message_id).ok_or_else(|| ChatError::Invalid("no such message".into()))?;
         let ops = chat.messages[..=end].iter().map(|m| ChatOp::MessageAdded { message: m.clone() }).collect();
-        let kept_files: std::collections::HashSet<String> =
-            chat.messages[..=end].iter().flat_map(|m| m.attachments.iter().map(|a| a.id.clone())).collect();
+        let kept_files: std::collections::HashSet<String> = chat.messages[..=end]
+            .iter()
+            .flat_map(|m| &m.swipes)
+            .flat_map(|s| &s.attachments)
+            .map(|a| a.id.clone())
+            .collect();
         let header = ChatHeader {
             id: Uuid::new_v4(),
             title: format!("{} (branch)", chat.header.title),
@@ -399,10 +403,10 @@ impl ChatHub {
 pub(crate) mod tests;
 
 /// A SillyTavern chat's messages, each added by `author`, with the files
-/// kept for each (in order; none for those past the end).
+/// kept for each of their swipes (in order; none for those past the end).
 pub fn imported_ops(
     messages: Vec<shima_core::sillytavern::ChatMessage>,
-    attachments: Vec<Vec<shima_protocol::chat::Attachment>>,
+    attachments: Vec<Vec<Vec<shima_protocol::chat::Attachment>>>,
     author: impl Fn(&shima_core::sillytavern::ChatMessage) -> Author,
 ) -> Vec<ChatOp> {
     let mut attachments = attachments.into_iter();
@@ -414,7 +418,10 @@ pub fn imported_ops(
             message.active = m.active;
             message.created_at = m.created_at;
             message.hidden = m.hidden;
-            message.attachments = attachments.next().unwrap_or_default();
+            let mut files = attachments.next().unwrap_or_default().into_iter();
+            for swipe in &mut message.swipes {
+                swipe.attachments = files.next().unwrap_or_default();
+            }
             ChatOp::MessageAdded { message }
         })
         .collect()

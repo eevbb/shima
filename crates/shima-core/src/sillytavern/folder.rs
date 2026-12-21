@@ -302,7 +302,7 @@ pub fn chat_gaps(chat: &super::Chat) -> Vec<Gap> {
         (Gap::ChatVariables, has_items("variables")),
         (
             Gap::LinkedAttachments,
-            any(|m| m.attachments.iter().any(|a| matches!(a.from, AttachedFrom::Link(_)))),
+            any(|m| m.attachments.iter().flatten().any(|a| matches!(a.from, AttachedFrom::Link(_)))),
         ),
         (Gap::PictureCaptions, any(|m| m.captioned)),
         (Gap::ExtensionSummaries, any(|m| m.memory)),
@@ -436,7 +436,8 @@ mod tests {
         .join("\n");
         let chat = super::super::chat(&file, 0).unwrap();
         assert_eq!(chat_gaps(&chat), [Gap::AuthorsNote, Gap::LinkedAttachments, Gap::PictureCaptions]);
-        assert_eq!(chat.messages[1].attachments.len(), 1);
+        assert_eq!(chat.messages[0].attachments, [vec![]]);
+        assert_eq!((chat.messages[1].attachments[0].len(), chat.messages[2].attachments[0].len()), (1, 1));
         let book = json!({"entries": {
             "0": {"key": ["a"], "useProbability": true, "probability": 50, "position": 2},
             "1": {"key": ["b"], "useProbability": true, "probability": 100, "selectiveLogic": 3, "keysecondary": [],
