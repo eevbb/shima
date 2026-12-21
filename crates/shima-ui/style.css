@@ -749,19 +749,20 @@ html:not(.bubbles) .creator-notes { padding-inline: calc(var(--messages-pad) + v
 .msg-foot .swipes { margin-left: auto; }
 .user-right .msg.user .msg-foot { flex-direction: row-reverse; }
 .user-right .msg.user .msg-foot .swipes { margin-left: 0; margin-right: auto; }
-/* Files attached to a swipe (attachments.rs): pictures and video as wide
-   as the message, keeping their shape; then sound, then files as chips.
-   Each has a trash button. */
+/* Files attached to a swipe (attachments.rs): pictures and video at their
+   own size, shrunk to fit the message's width (never grown), keeping their
+   shape; then sound, then files as chips. Each has a trash button. */
 .attachments { display: flex; flex-direction: column; gap: var(--sp-2); }
 .attachments:empty { display: none; }
 .attach-uploading { display: flex; align-items: center; gap: var(--sp-2); }
-.attach-pictures { display: flex; flex-direction: column; gap: var(--sp-2); }
-.attach-picture, .attach-media { position: relative; width: 100%; }
+.attach-pictures { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); }
+/* As wide as what's in them, so the trash button sits on the picture. */
+.attach-picture, .attach-media { position: relative; width: fit-content; max-width: 100%; }
 .attach-open {
-  display: block; width: 100%; min-height: 0; padding: 0; border: none; border-radius: var(--radius);
+  display: block; max-width: 100%; min-height: 0; padding: 0; border: none; border-radius: var(--radius);
   background: transparent; overflow: hidden; cursor: zoom-in;
 }
-.attach-open img, .attach-media video { display: block; width: 100%; height: auto; border-radius: var(--radius); }
+.attach-open img, .attach-media video { display: block; max-width: 100%; height: auto; border-radius: var(--radius); }
 .attach-media video { background: #000; }
 .attach-sound { display: flex; flex-direction: column; gap: var(--sp-1); width: min(100%, 420px); }
 .attach-sound audio { width: 100%; }
