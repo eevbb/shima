@@ -3,8 +3,9 @@
 # binary for each platform, and the archives go on a GitHub release.
 #
 # Run by hand (Actions → Release → Run workflow), it builds the chosen
-# branch, or one commit, the same way but publishes nothing: the binaries
-# stay as artifacts on the run's page, named after the version and commit.
+# branch, or one commit, the same way and puts it on the "nightly"
+# pre-release instead, replacing the one before. Its page and its file
+# links stay the same from one nightly to the next.
 name: Release
 
 on:
@@ -27,6 +28,9 @@ jobs:
   check:
     name: Checks
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      version: ${{ steps.commit.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -37,6 +41,12 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # The full hash, even when a short one was typed in, for the nightly.
+      - name: Which commit and version
+        id: commit
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
       - name: The tag matches the version in Cargo.toml
         if: github.event_name == 'push'
         run: |
@@ -106,12 +116,12 @@ jobs:
       - name: Package
         shell: bash
         run: |
+          # A hand-run build is the nightly. Its files keep the same names
+          # every time, so a link to one of them keeps working.
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             label="$GITHUB_REF_NAME"
           else
-            # Not a release: say which commit it is, e.g. v0.1.4-6ed4794.
-            version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-            label="v${version}-$(git rev-parse --short=7 HEAD)"
+            label="nightly"
           fi
           name="shima-${label}-${{ matrix.target }}"
           mkdir "$name"
@@ -122,27 +132,11 @@ jobs:
             cp target/release/shima "$name/"
             tar czf "$name.tar.gz" "$name"
           fi
-          echo "NAME=$name" >> "$GITHUB_ENV"
           echo "ASSET=$name.${{ matrix.archive }}" >> "$GITHUB_ENV"
-          # Artifacts download as a zip already, so a hand-run Windows build
-          # uploads the bare folder, not a zip in a zip. Elsewhere the tar
-          # stays: the zip would lose the binary's executable bit.
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            echo "UPLOAD=$name" >> "$GITHUB_ENV"
-          else
-            echo "UPLOAD=$name.${{ matrix.archive }}" >> "$GITHUB_ENV"
-          fi
       - uses: actions/upload-artifact@v7
-        if: github.event_name == 'push'
         with:
           name: release-${{ matrix.target }}
           path: ${{ env.ASSET }}
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        if: github.event_name != 'push'
-        with:
-          name: ${{ env.NAME }}
-          path: ${{ env.UPLOAD }}
           if-no-files-found: error
 
   release:
@@ -167,3 +161,43 @@ jobs:
           generate_release_notes: true
           # v1.2.3-rc.1 and the like are marked as pre-releases.
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+  nightly:
+    name: Replace the nightly
+    needs: [check, build]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # Two runs at once must not both delete and recreate it.
+    concurrency: nightly
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: assets
+      - name: Checksums
+        working-directory: assets
+        run: sha256sum * > SHA256SUMS.txt
+      # The old release and its tag go first, so the new tag can point at
+      # this commit and the release page shows only this build.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.check.outputs.sha }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          # Neither is there the first time; a tag left without its release
+          # would make the new release keep the old commit.
+          gh release delete nightly --cleanup-tag --yes || true
+          gh api -X DELETE "repos/$GH_REPO/git/refs/tags/nightly" 2>/dev/null || true
+          short="${SHA:0:7}"
+          notes="Built by hand from [\`$short\`](https://github.com/$GH_REPO/commit/$SHA) on $(date -u '+%Y-%m-%d %H:%M UTC'). Cargo.toml says $VERSION there. Each nightly replaces the one before it."
+          gh release create nightly assets/* \
+            --target "$SHA" \
+            --title "Nightly (v$VERSION-$short)" \
+            --notes "$notes" \
+            --prerelease \
+            --latest=false
