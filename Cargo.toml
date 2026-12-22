@@ -6,7 +6,7 @@ exclude = ["vendor"]
 default-members = ["crates/shima-server", "crates/shima-protocol", "crates/shima-core", "crates/shima-providers"]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 
 [workspace.dependencies]
