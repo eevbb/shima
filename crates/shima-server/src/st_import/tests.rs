@@ -124,9 +124,9 @@ fn folder(dir: &Path) -> BTreeMap<String, PathBuf> {
         ),
         ("group chats/stray.jsonl", lines(&[json!({"name": "Bo", "mes": "Lost."})])),
         ("thumbnails/ignored.png", vec![]),
-        ("images/Bo/1734_-12.png", card::png::blank_png()),
-        ("images/Bo/gallery.png", card::png::blank_png()),
-        ("files/1734_98.txt", b"Notes".to_vec()),
+        ("user/images/Bo/1734_-12.png", card::png::blank_png()),
+        ("user/images/Bo/gallery.png", card::png::blank_png()),
+        ("user/files/1734_98.txt", b"Notes".to_vec()),
     ];
     std::fs::create_dir_all(dir).unwrap();
     let mut staged = BTreeMap::new();
@@ -153,7 +153,7 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     let files = folder(&dir.join("staged"));
     // Only the files the chats have are sent.
     let wanted = wanted_paths(&files, &HashSet::new());
-    assert_eq!(wanted, ["files/1734_98.txt", "files/gone.txt", "images/Bo/1734_-12.png"]);
+    assert_eq!(wanted, ["user/files/1734_98.txt", "user/files/gone.txt", "user/images/Bo/1734_-12.png"]);
     let (plan, shown) = analyze(&files, &Existing::of(&state, &user).await);
 
     assert_eq!((shown.characters, shown.reused_characters.as_slice()), (2, &["Aki".to_owned()][..]));

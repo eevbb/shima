@@ -4,7 +4,7 @@
 //! `POST /api/import/sillytavern` starts one; the folder's files are sent
 //! to `PUT .../{id}/files?path=...` one at a time; `POST .../{id}/plan`
 //! reads them and says what the import will do (files attached to chat
-//! messages, in `images/` and `files/`, are sent only once
+//! messages, in `user/images/` and `user/files/`, are sent only once
 //! `GET .../{id}/wanted` lists them, after the chats); `POST .../{id}/run` does
 //! it, and `GET .../{id}` says how far along it is.
 
@@ -29,7 +29,7 @@ pub enum FileKind {
     Lorebook,
     /// `User Avatars/*`: personas' pictures.
     PersonaPicture,
-    /// `images/**` and `files/*`: files that may be attached to messages.
+    /// `user/images/**` and `user/files/*`: files that may be attached to messages.
     Attachment,
 }
 
@@ -55,7 +55,7 @@ impl FileKind {
             ["User Avatars", f] if ends(f, &[".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"]) => {
                 Self::PersonaPicture
             }
-            ["images", _, ..] | ["files", _] => Self::Attachment,
+            ["user", "images", _, ..] | ["user", "files", _] => Self::Attachment,
             _ => return None,
         })
     }

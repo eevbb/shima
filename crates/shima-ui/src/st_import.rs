@@ -134,7 +134,7 @@ pub fn ImportPage() -> impl IntoView {
         let Some((_, files)) = found.with_value(|f| f.get(index).cloned()) else { return };
         error.set(None);
         // Files that may be attached to messages go once the chats say
-        // which are: `images/` can hold whole galleries.
+        // which are: `user/images/` can hold whole galleries.
         let (attachable, files): (Vec<_>, Vec<_>) =
             files.into_iter().partition(|(path, _)| FileKind::of(path) == Some(FileKind::Attachment));
         let mut total = files.len();

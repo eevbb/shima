@@ -21,7 +21,7 @@ pub struct Attached {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttachedFrom {
-    /// A file in the user data folder, by its path there: `images/Aki/a.png`.
+    /// A file in the user data folder, by its path there: `user/images/Aki/a.png`.
     Folder(String),
     /// The file itself, from a `data:` URL.
     Data(Vec<u8>),
@@ -98,10 +98,8 @@ fn source(url: &str) -> AttachedFrom {
     };
     let path = path.split(['?', '#']).next().unwrap_or_default().trim_start_matches(['/', '.']);
     let path = percent_decoded(&path.replace('\\', "/"));
-    let in_folder = path
-        .strip_prefix("user/images/")
-        .map(|rest| format!("images/{rest}"))
-        .or_else(|| path.strip_prefix("user/files/").map(|rest| format!("files/{rest}")));
+    // The URL's path is the file's path in the user data folder.
+    let in_folder = (path.starts_with("user/images/") || path.starts_with("user/files/")).then_some(path);
     match in_folder {
         Some(p) if p.split('/').all(|part| !part.is_empty() && part != "." && part != "..") => {
             AttachedFrom::Folder(p)
@@ -178,10 +176,10 @@ mod tests {
         assert_eq!(
             got,
             [
-                folder("images/Aki/1734_-123.png", "cat.png"),
-                folder("images/Aki/sd.png", "sd.png"),
-                folder("images/Aki/clip.mp4", "clip.mp4"),
-                folder("files/1734_987.txt", "notes.pdf"),
+                folder("user/images/Aki/1734_-123.png", "cat.png"),
+                folder("user/images/Aki/sd.png", "sd.png"),
+                folder("user/images/Aki/clip.mp4", "clip.mp4"),
+                folder("user/files/1734_987.txt", "notes.pdf"),
             ]
         );
         assert!(!captioned);
@@ -199,10 +197,10 @@ mod tests {
         assert_eq!(
             got,
             [
-                folder("images/My Char/a.png", "a.png"),
-                folder("images/My Char/v.webm", "v.webm"),
-                folder("images/My Char/b.png", "b.png"),
-                folder("files/f.txt", "f.md"),
+                folder("user/images/My Char/a.png", "a.png"),
+                folder("user/images/My Char/v.webm", "v.webm"),
+                folder("user/images/My Char/b.png", "b.png"),
+                folder("user/files/f.txt", "f.md"),
             ]
         );
     }
@@ -229,7 +227,7 @@ mod tests {
                 name: "x.jpg".into()
             }
         );
-        assert_eq!(got[2], folder("images/Aki/local.png", "local.png"));
+        assert_eq!(got[2], folder("user/images/Aki/local.png", "local.png"));
         assert!(matches!(got[3].from, AttachedFrom::Link(_)));
         assert!(matches!(got[4].from, AttachedFrom::Link(_)));
     }
@@ -241,7 +239,7 @@ mod tests {
         }));
         assert!(captioned);
         // A caption isn't a file name.
-        assert_eq!(got, [folder("images/Aki/a.png", "a.png")]);
+        assert_eq!(got, [folder("user/images/Aki/a.png", "a.png")]);
         assert!(all(&json!({"image": "user/images/A/a.png", "title": "x", "append_title": true})).1);
         assert!(all(&json!({"media": []})).0.is_empty());
         assert!(all(&Value::Null).0.is_empty());
