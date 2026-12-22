@@ -1,11 +1,21 @@
 # A release for each version tag (v1.2.3): the checks run first, then the
 # UI is built once (it's the same everywhere) and compiled into a server
 # binary for each platform, and the archives go on a GitHub release.
+#
+# Run by hand (Actions → Release → Run workflow), it builds the chosen
+# branch, or one commit, the same way but publishes nothing: the binaries
+# stay as artifacts on the run's page, named after the version and commit.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit to build (empty: the head of the branch chosen above)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -19,12 +29,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Empty on a tag push, and then the tag is checked out.
+          ref: ${{ inputs.commit }}
       # rustup reads rust-toolchain.toml: the pinned version, clippy,
       # rustfmt and the wasm target.
       - name: Install Rust
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: The tag matches the version in Cargo.toml
+        if: github.event_name == 'push'
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
@@ -41,6 +55,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Empty on a tag push, and then the tag is checked out.
+          ref: ${{ inputs.commit }}
       - name: Install Rust
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -70,6 +87,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Empty on a tag push, and then the tag is checked out.
+          ref: ${{ inputs.commit }}
       - name: Install Rust
         shell: bash
         run: rustup toolchain install
@@ -86,7 +106,14 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="shima-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            label="$GITHUB_REF_NAME"
+          else
+            # Not a release: say which commit it is, e.g. v0.1.4-6ed4794.
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+            label="v${version}-$(git rev-parse --short=7 HEAD)"
+          fi
+          name="shima-${label}-${{ matrix.target }}"
           mkdir "$name"
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp target/release/shima.exe "$name/"
@@ -95,16 +122,33 @@ jobs:
             cp target/release/shima "$name/"
             tar czf "$name.tar.gz" "$name"
           fi
+          echo "NAME=$name" >> "$GITHUB_ENV"
           echo "ASSET=$name.${{ matrix.archive }}" >> "$GITHUB_ENV"
+          # Artifacts download as a zip already, so a hand-run Windows build
+          # uploads the bare folder, not a zip in a zip. Elsewhere the tar
+          # stays: the zip would lose the binary's executable bit.
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            echo "UPLOAD=$name" >> "$GITHUB_ENV"
+          else
+            echo "UPLOAD=$name.${{ matrix.archive }}" >> "$GITHUB_ENV"
+          fi
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
         with:
           name: release-${{ matrix.target }}
           path: ${{ env.ASSET }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'push'
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ env.UPLOAD }}
           if-no-files-found: error
 
   release:
     name: Publish the release
     needs: build
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
