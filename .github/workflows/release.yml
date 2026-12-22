@@ -4,8 +4,9 @@
 #
 # Run by hand (Actions → Release → Run workflow), it builds the chosen
 # branch, or one commit, the same way and puts it on the "nightly"
-# pre-release instead, replacing the one before. Its page and its file
-# links stay the same from one nightly to the next.
+# pre-release instead, replacing the one before. Its page stays the same
+# from one nightly to the next; its files are named after the version and
+# commit.
 name: Release
 
 on:
@@ -116,12 +117,13 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          # A hand-run build is the nightly. Its files keep the same names
-          # every time, so a link to one of them keeps working.
+          # A hand-run build is the nightly: its files say which version and
+          # commit they are, e.g. v0.1.4-d20dc56.
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             label="$GITHUB_REF_NAME"
           else
-            label="nightly"
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+            label="v${version}-$(git rev-parse --short=7 HEAD)"
           fi
           name="shima-${label}-${{ matrix.target }}"
           mkdir "$name"
