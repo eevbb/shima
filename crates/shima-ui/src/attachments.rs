@@ -317,12 +317,12 @@ pub fn Viewer(
                 on:click=click on:touchstart=touch_start on:touchend=touch_end>
                 <img src=move || shown().0 alt=move || shown().1 />
                 {(count > 1).then(|| view! {
-                    <button type="button" class="icon viewer-step viewer-back" title="Previous picture (Left)"
+                    <button type="button" class="icon viewer-step viewer-back" title="Previous (Left)"
                         disabled=move || at() == 0
                         on:click=back>
                         <Icon icon=Ic::Back />
                     </button>
-                    <button type="button" class="icon viewer-step viewer-next" title="Next picture (Right)"
+                    <button type="button" class="icon viewer-step viewer-next" title="Next (Right)"
                         disabled={move || at() + 1 >= count}
                         on:click=forward>
                         <Icon icon=Ic::Forward />

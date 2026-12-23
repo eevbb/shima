@@ -1289,6 +1289,9 @@ pub fn SearchList(
     /// The key shown ticked.
     #[prop(optional, into)]
     current: Option<Signal<String>>,
+    /// More keys shown ticked, when several are chosen.
+    #[prop(optional, into)]
+    ticked: Option<Signal<Vec<String>>>,
     #[prop(optional, into)] empty: Option<Signal<String>>,
     placeholder: &'static str,
     #[prop(default = 200)] limit: usize,
@@ -1501,8 +1504,9 @@ pub fn SearchList(
                         return view! { <li class="combobox-empty">{text}</li> }.into_any();
                     }
                     let now = current.map(|c| c.get());
+                    let also = ticked.map(|t| t.get()).unwrap_or_default();
                     list.into_iter().enumerate().map(|(i, o)| {
-                        let checked = now.as_deref() == Some(o.key.as_str());
+                        let checked = now.as_deref() == Some(o.key.as_str()) || also.contains(&o.key);
                         let key = o.key.clone();
                         let detail = o.detail.clone().filter(|d| *d != o.title);
                         let full = match &detail {
@@ -1517,7 +1521,7 @@ pub fn SearchList(
                                 on:click=move |_| on_pick(key.clone())
                                 on:mouseenter=move |ev| title_if_cut(&ev, &full)
                             >
-                                {current.is_some().then(|| view! {
+                                {(current.is_some() || ticked.is_some()).then(|| view! {
                                     <span class="check" class:on=checked>{checked.then(|| view! { <Icon icon=Ic::Check /> })}</span>
                                 })}
                                 {lead_view(o.lead.clone())}

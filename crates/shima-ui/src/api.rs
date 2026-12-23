@@ -10,6 +10,7 @@ use shima_protocol::UserInfo;
 use shima_protocol::auth::{ApiError, AuthStatus, Credentials};
 use shima_protocol::characters::{
     CharacterDefaults, CharacterDetail, CharacterFields, CharacterRenamed, CharacterSummary, RenameCharacter,
+    UseAvatar,
 };
 use shima_protocol::chat::{Attachment, BranchChat, ChatSummary, NewChat, NextReply};
 use shima_protocol::connections::{
@@ -351,6 +352,11 @@ pub async fn import_character(file: &web_sys::File) -> Result<CharacterDetail, S
 
 pub async fn set_avatar(id: Uuid, file: &web_sys::File) -> Result<CharacterDetail, String> {
     put_blob(&format!("/api/characters/{id}/avatar"), file).await
+}
+
+/// Go back to an avatar the character had (or to none).
+pub async fn use_avatar(id: Uuid, avatar_id: Option<String>) -> Result<CharacterDetail, String> {
+    put_json(&format!("/api/characters/{id}/avatar/use"), &UseAvatar { avatar_id }).await
 }
 
 pub fn avatar_url(id: Uuid, version: u64) -> String {

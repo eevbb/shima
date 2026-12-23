@@ -13,7 +13,7 @@ use shima_protocol::ws::Resource;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
-use crate::api::{self, Versioned};
+use crate::api::{self, SaveError, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec, downloader};
 use crate::chats::{
     Avatar, CastAvatars, ShownAvatar, by_activity, character_avatar, chat_list, chats_href, start_chat,
@@ -29,6 +29,7 @@ use crate::socket::Socket;
 use crate::tokens::token_counts;
 use crate::ui::{Actions, Choose, Field, Ic, Icon, Lead, ListInput, Menu, MenuItem, Modal, PageHeader, Pick};
 use crate::util::{ago, chosen_file, keep_scroll, plural, when};
+use serde::{Deserialize, Serialize};
 
 /// The characters page's address: the search, the character open and its
 /// tab. Kept in the address so coming back (from a chat, or a reload)
@@ -362,25 +363,51 @@ fn CharacterDetailView(
     let socket = expect_context::<Socket>();
     let id = detail.summary.id;
     let form = FormState::new(&detail.fields);
+    // The avatar is edited with the card, so Revert takes it back too: by
+    // its id, one of those the server keeps.
+    let avatar_id = RwSignal::new(detail.avatar_id.clone());
+    let on_server = StoredValue::new(detail.avatar_id.clone());
     let auto = Autosave::new(Spec {
         label: "the character".into(),
         resource: Resource::Characters,
         version,
-        read: Box::new(move || form.read()),
-        write: Box::new(move |f| form.write(&f)),
-        save: Box::new(move |f, version| {
+        read: Box::new(move || CardEdit { fields: form.read(), avatar: avatar_id.get() }),
+        write: Box::new(move |e: CardEdit| {
+            form.write(&e.fields);
+            if avatar_id.try_with_untracked(|a| *a != e.avatar).unwrap_or(false) {
+                let _ = avatar_id.try_set(e.avatar);
+            }
+        }),
+        save: Box::new(move |e, version| {
             async move {
-                api::update_character(id, &f, version.as_deref())
-                    .await
-                    .map(|d| Versioned { value: d.value.fields, version: d.version })
+                if on_server.try_with_value(|a| *a != e.avatar).unwrap_or(false) {
+                    let d = api::use_avatar(id, e.avatar.clone()).await.map_err(SaveError::Failed)?;
+                    on_server.try_set_value(d.avatar_id);
+                }
+                let avatar = on_server.try_get_value().flatten();
+                match api::update_character(id, &e.fields, version.as_deref()).await {
+                    Ok(d) => Ok(Versioned {
+                        value: CardEdit { fields: d.value.fields, avatar: d.value.avatar_id },
+                        version: d.version,
+                    }),
+                    Err(SaveError::Conflict(theirs)) => Err(SaveError::Conflict(Box::new(Versioned {
+                        value: CardEdit { fields: theirs.value, avatar },
+                        version: theirs.version,
+                    }))),
+                    Err(SaveError::Failed(e)) => Err(SaveError::Failed(e)),
+                }
             }
             .boxed_local()
         }),
         load: Box::new(move || {
             async move {
-                api::character_versioned(id)
-                    .await
-                    .map(|d| Versioned { value: d.value.fields, version: d.version })
+                api::character_versioned(id).await.map(|d| {
+                    on_server.try_set_value(d.value.avatar_id.clone());
+                    Versioned {
+                        value: CardEdit { fields: d.value.fields, avatar: d.value.avatar_id },
+                        version: d.version,
+                    }
+                })
             }
             .boxed_local()
         }),
@@ -395,14 +422,17 @@ fn CharacterDetailView(
     let links = links();
     let chats = chat_list(socket);
 
-    let upload_avatar = move |ev: leptos::ev::Event| {
-        let Some(file) = chosen_file(&ev) else { return };
+    let upload_avatar = Callback::new(move |file: web_sys::File| {
         spawn_local(async move {
-            if let Err(e) = api::set_avatar(id, &file).await {
-                error.set(Some(e));
+            match api::set_avatar(id, &file).await {
+                Ok(d) => {
+                    on_server.set_value(d.avatar_id.clone());
+                    avatar_id.set(d.avatar_id);
+                }
+                Err(e) => error.set(Some(e)),
             }
         });
-    };
+    });
     let delete = move |_| {
         confirm(
             "Delete this character? Chats with it are kept, but can't continue.",
@@ -579,14 +609,7 @@ fn CharacterDetailView(
     let card_tab = move || {
         view! {
             <AutosaveBar auto />
-            <section class="card row card-picture">
-                <h2 class="grow">"Picture"</h2>
-                <label class="button secondary small">
-                    {move || if avatar().is_some() { "Change picture" } else { "Add a picture" }}
-                    <input type="file" accept="image/*" hidden on:change=upload_avatar />
-                </label>
-            </section>
-            <CharacterForm form rename=Rename { id, chats: Signal::derive(move || chats.with(Vec::len)) } />
+            <CharacterForm form avatar=AvatarField { name: Signal::derive(name), url: Signal::derive(avatar), on_file: upload_avatar } rename=Rename { id, chats: Signal::derive(move || chats.with(Vec::len)) } />
             <section class="card stack card-lorebook">
                 <h2>"Lorebook"</h2>
                 {move || match card_lorebook() {
@@ -887,7 +910,22 @@ impl FormState {
     }
 }
 
-/// The card's text fields.
+/// What the Card tab edits: the card's fields, and which avatar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct CardEdit {
+    #[serde(flatten)]
+    fields: CharacterFields,
+    avatar: Option<String>,
+}
+
+/// The avatar, in the card's form.
+#[derive(Clone, Copy)]
+struct AvatarField {
+    name: Signal<String>,
+    url: Signal<Option<String>>,
+    on_file: Callback<web_sys::File>,
+}
+
 /// The card's fields that go into prompts, in the form's order.
 const PROMPT_FIELDS: [&str; 6] = [
     "Description",
@@ -1001,6 +1039,9 @@ fn RenameDialog(
 #[component]
 fn CharacterForm(
     form: FormState,
+    /// For a character that exists: its avatar, to change.
+    #[prop(optional)]
+    avatar: Option<AvatarField>,
     /// For a character that exists: its name changes through [`RenameDialog`].
     #[prop(optional)]
     rename: Option<Rename>,
@@ -1136,9 +1177,27 @@ fn CharacterForm(
         }
     });
 
+    let avatar_field = avatar.map(|a| {
+        view! {
+            <Field label="Avatar" group=true>
+                <div class="row">
+                    {move || view! { <Avatar name=a.name.get() url=a.url.get() /> }}
+                    <label class="button secondary">
+                        {move || if a.url.with(Option::is_some) { "Change avatar" } else { "Add an avatar" }}
+                        <input type="file" accept="image/*" hidden on:change=move |ev| {
+                            if let Some(file) = chosen_file(&ev) {
+                                a.on_file.run(file);
+                            }
+                        } />
+                    </label>
+                </div>
+            </Field>
+        }
+    });
     view! {
         <div class="card stack">
             {totals}
+            {avatar_field}
             <div class="fields two">
                 {match rename {
                     None => view! { <Field label="Name"><input bind:value=name required /></Field> }.into_any(),

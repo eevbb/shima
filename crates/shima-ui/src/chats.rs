@@ -33,12 +33,37 @@ pub fn ShownAvatar(name: String, url: Option<String>) -> impl IntoView {
     let viewing = RwSignal::new(None::<usize>);
     let gallery = StoredValue::new(vec![(url.clone(), name.clone())]);
     view! {
-        <button type="button" class="avatar-button" title="See the picture bigger"
+        <button type="button" class="avatar-button" title="See the avatar bigger"
             on:click=move |ev| {
                 ev.stop_propagation();
                 viewing.set(Some(0));
             }>
             <Avatar name url=Some(url) />
+        </button>
+        {move || viewing.get().is_some().then(|| view! { <crate::attachments::Viewer gallery viewing /> })}
+    }
+    .into_any()
+}
+
+/// Several characters' avatars, overlapping, which clicked are shown
+/// bigger, one at a time.
+#[component]
+#[allow(clippy::needless_pass_by_value)] // component props are owned
+pub fn ShownAvatars(list: Vec<(String, Option<String>)>) -> impl IntoView {
+    let gallery: Vec<(String, String)> =
+        list.iter().filter_map(|(name, url)| Some((url.clone()?, name.clone()))).collect();
+    if gallery.is_empty() {
+        return crate::cast::stacked(list);
+    }
+    let viewing = RwSignal::new(None::<usize>);
+    let gallery = StoredValue::new(gallery);
+    view! {
+        <button type="button" class="avatar-button" title="See their avatars bigger"
+            on:click=move |ev| {
+                ev.stop_propagation();
+                viewing.set(Some(0));
+            }>
+            {crate::cast::stacked(list)}
         </button>
         {move || viewing.get().is_some().then(|| view! { <crate::attachments::Viewer gallery viewing /> })}
     }

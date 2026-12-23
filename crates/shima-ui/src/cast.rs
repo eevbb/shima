@@ -6,10 +6,10 @@ use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::api;
-use crate::chats::{Avatar, by_activity, character_avatar, chat_list, start_chat};
+use crate::chats::{Avatar, ShownAvatar, by_activity, character_avatar, chat_list, start_chat};
 use crate::panel::links;
 use crate::socket::Socket;
-use crate::ui::{Ic, Icon, Lead, Pick, Reorder, SearchList};
+use crate::ui::{Ic, Icon, Lead, Menu, MenuItem, Pick, Reorder, SearchList};
 
 /// A character in a chat, as shown.
 #[derive(Debug, Clone, PartialEq)]
@@ -129,7 +129,7 @@ pub fn CastEditor(
             }
         });
     };
-    // A picture for one of them in this chat only: uploaded to the chat's
+    // An avatar for one of them in this chat only: uploaded to the chat's
     // files, then set.
     let set_picture = move |id: Uuid, ev: leptos::ev::Event| {
         let Some(file) = crate::util::chosen_file(&ev) else { return };
@@ -140,7 +140,7 @@ pub fn CastEditor(
                         m.avatar = Some(f.id.clone());
                     }
                 }),
-                Ok(_) => error.set(Some(format!("{} isn't a picture.", file.name()))),
+                Ok(_) => error.set(Some(format!("{} isn't an image.", file.name()))),
                 Err(e) => error.set(Some(format!("Couldn't upload {}: {e}", file.name()))),
             }
         });
@@ -209,10 +209,12 @@ pub fn CastEditor(
         let moving = reorder.is_moving(place);
         // Shown while sliding; set when let go.
         let chance = RwSignal::new(m.chance);
+        let has_own = m.avatar.is_some();
+        let file_input = NodeRef::<leptos::html::Input>::new();
         view! {
             <li class="cast-member" class:muted=m.muted class:moving=moving data-sort=place.to_string()>
                 {move || if group() { reorder.grip(place, reorder_to).into_any() } else { Reorder::no_grip().into_any() }}
-                <Avatar name=m.name.clone() url=m.picture.clone() />
+                <ShownAvatar name=m.name.clone() url=m.picture.clone() />
                 <div class="grow stack tight">
                     <div class="row">
                         <a class="clamp" href=move || links.to(&page(id))>{m.name.clone()}</a>
@@ -249,21 +251,29 @@ pub fn CastEditor(
                         >
                             "Reply now"
                         </button>
-                        <label class="button secondary small" title="Show another picture for it, in this chat only">
-                            "Change picture"
-                            <input type="file" accept="image/*" hidden on:change=move |ev| set_picture(id, ev) />
-                        </label>
-                        {m.avatar.is_some().then(|| view! {
-                            <button class="secondary small" title="Show its own picture in this chat again"
-                                on:click=move |_| clear_picture(id)>"Clear picture"</button>
-                        })}
                     </div>
                 </div>
-                {group().then(|| view! {
-                    <button class="icon" title="Take out of the chat" on:click=move |_| set(&|cast| cast.retain(|m| m.character_id != id))>
-                        <Icon icon=Ic::Close />
-                    </button>
-                })}
+                <input type="file" accept="image/*" hidden node_ref=file_input
+                    on:change=move |ev| set_picture(id, ev) />
+                <Menu items=move || {
+                    let mut items = vec![MenuItem::new("Change avatar for this chat", Ic::Edit, move || {
+                        if let Some(input) = file_input.get_untracked() {
+                            input.click();
+                        }
+                    })];
+                    if has_own {
+                        items.push(MenuItem::new("Use its own avatar again", Ic::Undo, move || clear_picture(id)));
+                    }
+                    if group() {
+                        items.push(
+                            MenuItem::new("Take out of the chat", Ic::Close, move || {
+                                set(&|cast| cast.retain(|m| m.character_id != id));
+                            })
+                            .danger(),
+                        );
+                    }
+                    items
+                } />
             </li>
         }
     };

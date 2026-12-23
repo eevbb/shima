@@ -1295,6 +1295,9 @@ pub enum ChatCommand {
         swipe: usize,
         text: String,
         expected_rev: u64,
+        /// Who it's from now, if that changes too.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<AuthorChoice>,
     },
     SelectSwipe {
         message_id: MessageId,
@@ -1424,11 +1427,13 @@ impl ChatCommand {
 }
 
 /// Who a message can be said to be from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AuthorChoice {
     /// A character in the chat.
     Character { character_id: CharacterId },
+    /// Several characters in the chat, together (one alone is `Character`).
+    Cast { character_ids: Vec<CharacterId> },
     /// You, as this persona.
     Persona { id: Uuid },
 }

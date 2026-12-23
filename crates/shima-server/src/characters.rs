@@ -3,6 +3,8 @@
 //! Each character folder holds `card.json` (the card as V3 JSON), `meta.json`,
 //! the avatar image (`avatar`), and the file it was imported from
 //! (`original`), which is where embedded assets are read from on export.
+//! Avatars it had lately are kept in `avatars/<sha256>`, so an editor's
+//! Revert can go back to one.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -39,6 +41,35 @@ struct Meta {
     regexes: Vec<RegexUse>,
     #[serde(default, flatten)]
     defaults: CharacterDefaults,
+}
+
+/// How many of a character's avatars are kept, the latest.
+pub const KEPT_AVATARS: usize = 20;
+
+/// An avatar's id: the SHA-256 of its bytes, in lowercase hex.
+pub fn avatar_id(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+/// Keep `image` in `kept`, named by its id (touched if it's there).
+async fn keep_avatar(kept: &Path, image: Vec<u8>) -> anyhow::Result<()> {
+    let path = kept.join(avatar_id(&image));
+    // Written again, so it counts as the latest when pruning.
+    storage::write_atomic(&path, image).await
+}
+
+/// Leave only the latest [`KEPT_AVATARS`] in `kept`.
+fn prune_avatars(kept: &Path) {
+    let Ok(items) = std::fs::read_dir(kept) else { return };
+    let mut files: Vec<_> =
+        items.flatten().filter_map(|i| Some((i.metadata().ok()?.modified().ok()?, i.path()))).collect();
+    files.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    for (_, path) in files.into_iter().skip(KEPT_AVATARS) {
+        if let Err(e) = std::fs::remove_file(&path) {
+            tracing::warn!("removing an old avatar {}: {e}", path.display());
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -209,6 +240,14 @@ impl CharacterStore {
     }
 
     pub async fn detail(&self, id: CharacterId) -> Result<CharacterDetail, CharacterError> {
+        let mut detail = self.detail_of(id).await?;
+        if detail.summary.has_avatar {
+            detail.avatar_id = self.avatar(id).await.map(|b| avatar_id(&b));
+        }
+        Ok(detail)
+    }
+
+    async fn detail_of(&self, id: CharacterId) -> Result<CharacterDetail, CharacterError> {
         let entries = self.entries.read().await;
         let entry = entries.get(&id).ok_or(CharacterError::NotFound)?;
         let d = &entry.card.data;
@@ -224,6 +263,7 @@ impl CharacterStore {
             lorebooks: entry.meta.lorebooks.clone(),
             regexes: entry.meta.regexes.clone(),
             defaults: entry.meta.defaults,
+            avatar_id: None,
         })
     }
 
@@ -415,15 +455,58 @@ impl CharacterStore {
         if image_type(&image).is_none() {
             return Err(CharacterError::Invalid("use a PNG, JPEG, WebP, GIF or AVIF image".into()));
         }
+        self.replace_avatar(id, Some(image)).await
+    }
+
+    /// Use an avatar the character had before (one of the last
+    /// [`KEPT_AVATARS`]), or none.
+    pub async fn use_avatar(&self, id: CharacterId, avatar: Option<&str>) -> Result<(), CharacterError> {
+        let image = match avatar {
+            None => None,
+            Some(sha) => {
+                let gone = || CharacterError::Invalid("That avatar isn't kept any more.".into());
+                let valid = sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit());
+                if !valid {
+                    return Err(gone());
+                }
+                let path = self.path(id).join("avatars").join(sha.to_ascii_lowercase());
+                Some(tokio::fs::read(path).await.map_err(|_| gone())?)
+            }
+        };
+        if self.avatar(id).await.map(|b| avatar_id(&b)) == image.as_deref().map(avatar_id) {
+            return Ok(());
+        }
+        self.replace_avatar(id, image).await
+    }
+
+    /// Make `image` the avatar (or have none), keeping the one before and
+    /// the new one among the kept avatars.
+    async fn replace_avatar(&self, id: CharacterId, image: Option<Vec<u8>>) -> Result<(), CharacterError> {
         let mut entries = self.entries.write().await;
         let entry = entries.get_mut(&id).ok_or(CharacterError::NotFound)?;
         let mut meta = entry.meta.clone();
         meta.updated_at = now_ms();
         let dir = self.path(id);
-        storage::write_atomic(&dir.join("avatar"), image).await?;
+        let kept = dir.join("avatars");
+        tokio::fs::create_dir_all(&kept).await.context("making the kept avatars' folder")?;
+        if let Ok(old) = tokio::fs::read(dir.join("avatar")).await {
+            keep_avatar(&kept, old).await?;
+        }
+        match image {
+            Some(image) => {
+                keep_avatar(&kept, image.clone()).await?;
+                storage::write_atomic(&dir.join("avatar"), image).await?;
+            }
+            None => match tokio::fs::remove_file(dir.join("avatar")).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(anyhow::Error::from(e).context("removing the avatar").into()),
+            },
+        }
         storage::write_json(&dir.join("meta.json"), &meta).await?;
-        entry.has_avatar = true;
+        entry.has_avatar = dir.join("avatar").exists();
         entry.meta = meta;
+        prune_avatars(&kept);
         Ok(())
     }
 
@@ -526,6 +609,34 @@ mod tests {
 
     fn temp_dir() -> PathBuf {
         std::env::temp_dir().join(format!("shima-test-{}", Uuid::new_v4()))
+    }
+
+    #[tokio::test]
+    async fn goes_back_to_an_avatar_it_had() {
+        let dir = temp_dir();
+        let store = CharacterStore::load(dir.clone()).unwrap();
+        let card = CharacterCard {
+            data: CardData { name: "Aki".into(), ..Default::default() },
+            extra: serde_json::Map::default(),
+        };
+        let png = card::to_png(&card, &card::png::blank_png(), &[]).unwrap();
+        let id = store.import(&png, None).await.unwrap();
+        let first = store.detail(id).await.unwrap().avatar_id.unwrap();
+        let mut other = card::png::blank_png();
+        other.extend_from_slice(b"another");
+        store.set_avatar(id, other.clone()).await.unwrap();
+        assert_eq!(store.detail(id).await.unwrap().avatar_id, Some(avatar_id(&other)));
+
+        store.use_avatar(id, Some(&first)).await.unwrap();
+        assert_eq!(store.detail(id).await.unwrap().avatar_id.as_deref(), Some(first.as_str()));
+        store.use_avatar(id, None).await.unwrap();
+        let none = store.detail(id).await.unwrap();
+        assert!(!none.summary.has_avatar && none.avatar_id.is_none());
+        store.use_avatar(id, Some(&avatar_id(&other))).await.unwrap();
+        assert_eq!(store.avatar(id).await, Some(other));
+        assert!(store.use_avatar(id, Some(&"0".repeat(64))).await.is_err(), "one it never had");
+        assert!(store.use_avatar(id, Some("../card.json")).await.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

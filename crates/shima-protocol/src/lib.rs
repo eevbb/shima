@@ -428,6 +428,17 @@ pub mod characters {
         pub regexes: Vec<crate::regexes::RegexUse>,
         #[serde(flatten)]
         pub defaults: CharacterDefaults,
+        /// The SHA-256 of its avatar's bytes, if it has one: an editor
+        /// keeps it, to go back to it (see `PUT .../avatar/use`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub avatar_id: Option<String>,
+    }
+
+    /// Which of a character's avatars to use: one it had before (by
+    /// [`CharacterDetail::avatar_id`]), or none.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct UseAvatar {
+        pub avatar_id: Option<String>,
     }
 
     /// A character card's own lorebook, in brief.

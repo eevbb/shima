@@ -7,7 +7,8 @@ use std::time::Duration;
 use shima_protocol::UserInfo;
 use shima_protocol::characters::CharacterFields;
 use shima_protocol::chat::{
-    Attachment, AttachmentKind, Author, CastMember, ChatCommand, ChatOp, GenerationOutcome, ReplyMode,
+    Attachment, AttachmentKind, Author, AuthorChoice, CastMember, ChatCommand, ChatOp, GenerationOutcome,
+    ReplyMode,
 };
 use shima_protocol::connections::{AuthHeader, ConnectionInput, ProviderKind};
 use shima_protocol::settings::{Persona, UserSettings};
@@ -230,8 +231,13 @@ async fn two_watchers_see_the_same_live_chat() {
 
     // An edit based on an old revision is refused; showing another swipe
     // changes no text, so it doesn't make one old.
-    let edit =
-        |rev| ChatCommand::Edit { message_id: greeting.id, swipe: 0, text: "x".into(), expected_rev: rev };
+    let edit = |rev| ChatCommand::Edit {
+        message_id: greeting.id,
+        swipe: 0,
+        text: "x".into(),
+        expected_rev: rev,
+        author: None,
+    };
     state
         .chats
         .send(&state, chat.id, command(2, ChatCommand::SelectSwipe { message_id: greeting.id, swipe: 1 }))
@@ -537,7 +543,13 @@ async fn regex_scripts_rewrite_prompts_and_messages() {
 
     // Edits of the user's messages are rewritten too.
     let (id, rev) = (messages[0].id, messages[0].rev);
-    let edit = ChatCommand::Edit { message_id: id, swipe: 0, text: "teh end".into(), expected_rev: rev };
+    let edit = ChatCommand::Edit {
+        message_id: id,
+        swipe: 0,
+        text: "teh end".into(),
+        expected_rev: rev,
+        author: None,
+    };
     state.chats.send(&state, chat.id, command(2, edit)).ok().unwrap();
     let error = c.until(|m| match m {
         ServerMsg::CommandResult { request_id: 2, error } => Some(error),
@@ -663,6 +675,25 @@ async fn a_cast_replies_in_turn_each_as_itself() {
         _ => None,
     });
     assert!(error.await.is_some_and(|e| e.contains("isn't in this chat")));
+
+    // An edit can make a message theirs together, with its text, at once.
+    let greeting = state.chats.snapshot(&state, chat.id).await.unwrap().messages[0].clone();
+    let together = ChatCommand::Edit {
+        message_id: greeting.id,
+        swipe: 0,
+        text: "We wave.".into(),
+        expected_rev: greeting.rev,
+        author: Some(AuthorChoice::Cast { character_ids: vec![aki, ren] }),
+    };
+    state.chats.send(&state, chat.id, command(40, together)).ok().unwrap();
+    let error = c.until(|m| match m {
+        ServerMsg::CommandResult { request_id: 40, error } => Some(error),
+        _ => None,
+    });
+    assert_eq!(error.await, None);
+    let edited = state.chats.snapshot(&state, chat.id).await.unwrap().messages[0].clone();
+    assert_eq!((edited.author.name(), edited.text()), ("Aki and Ren", "We wave."));
+    assert!(matches!(&edited.author, Author::Cast { members, .. } if members.len() == 2));
 
     // All muted: a message gets no reply until one is asked for.
     let muted = |id| CastMember { muted: true, ..CastMember::new(id) };
@@ -988,7 +1019,8 @@ async fn fixing_covers_whats_left_out_combines_and_rewrites_whats_out_of_date() 
     let message = &chat.messages[chat.summary_range(part).unwrap().start];
     let combined_id = combined.summary.id;
     let (message_id, swipe, expected_rev) = (message.id, message.active, message.rev);
-    t.run(ChatCommand::Edit { message_id, swipe, text: "Said again.".into(), expected_rev }).await;
+    t.run(ChatCommand::Edit { message_id, swipe, text: "Said again.".into(), expected_rev, author: None })
+        .await;
     assert_eq!(t.preview().await.summary_fix.map(|f| f.requests), Some(2));
     t.run(ChatCommand::FixSummaries).await;
     assert_eq!(t.summary_ended().await, None);

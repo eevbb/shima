@@ -347,8 +347,14 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
     }
 }
 
-const INFO_SOUND: &str = "A sound when a chat's replies are done: a chime, or a lower tone if one failed.\n\n\
-\"When away\" plays it unless you're looking at that chat.";
+const INFO_SOUND: &str = "Plays a sound when a reply is done, so you can do something else while it's written. \
+When several characters reply in turn, it plays once, after the last one. If you stop a reply yourself, nothing plays.\n\n\
+\"When away\" plays it only if the chat isn't focused, like when you're in another tab or app, or on another page of \
+shima.\n\n\
+Browsers only let a page play sound once you've clicked or typed in it, so after opening shima, click anywhere once \
+first.\n\n\
+Phones pause pages that aren't on screen, so on a phone the sound may not play while shima is in the background or \
+the screen is off.";
 
 /// The sound when replies are done.
 #[component]
@@ -566,11 +572,11 @@ fn PersonaEditor(
                 <div class="persona-body stack">
                     <div class="row wrap">
                         <label class="button secondary small">
-                            "Picture"
+                            {move || if has_avatar() { "Change avatar" } else { "Add an avatar" }}
                             <input type="file" accept="image/*" hidden on:change=upload />
                         </label>
                         {move || has_avatar().then(|| view! {
-                            <button class="secondary small" on:click=remove_avatar>"Remove picture"</button>
+                            <button class="secondary small" on:click=remove_avatar>"Remove avatar"</button>
                         })}
                     </div>
                     <Field label="Name">

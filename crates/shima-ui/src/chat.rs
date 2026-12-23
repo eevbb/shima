@@ -11,8 +11,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use shima_protocol::characters::CharacterDetail;
 use shima_protocol::chat::{
-    Author, AuthorChoice, BranchChat, Chat, ChatCommand, GenerationKind, Message, NextReply, more_reasoning,
-    more_reasoning_ms,
+    Author, AuthorChoice, BranchChat, Chat, ChatCommand, GenerationKind, Message, NextReply, join_names,
+    more_reasoning, more_reasoning_ms,
 };
 use shima_protocol::layouts::Layout;
 use shima_protocol::messages::{Detail, MessageAction, MessageSettings};
@@ -30,7 +30,7 @@ use crate::api;
 use crate::attachments::Attachments;
 use crate::cast::{CastEditor, Member, stacked};
 use crate::chat_info::{MessageStats, live_tokens, reply_icons};
-use crate::chats::{Avatar, ShownAvatar, character_avatar};
+use crate::chats::{Avatar, ShownAvatar, ShownAvatars, character_avatar};
 use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
 use crate::looks::Looks;
@@ -44,7 +44,7 @@ use crate::reply_with::{ReplyWith, next_reply};
 use crate::socket::{ChatView, Socket};
 use crate::summaries::{PromptMenu, SummariesSection, SummaryStatus};
 use crate::tokens::format_count;
-use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, PageHeader, Pick};
+use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, PageHeader, Pick, PickNote, SearchList};
 use crate::util::{ago, coarse_pointer, fit_textarea, when};
 
 #[component]
@@ -66,6 +66,132 @@ fn key_character(key: &str) -> Option<Uuid> {
     key.strip_prefix("character:").and_then(|id| Uuid::parse_str(id).ok())
 }
 
+/// Who a message is from, as picked (keys of [`AuthorPicker`]'s picks).
+fn author_choice(keys: &[String]) -> Option<AuthorChoice> {
+    let characters: Vec<Uuid> = keys.iter().filter_map(|k| key_character(k)).collect();
+    match characters[..] {
+        [] => keys.first().and_then(|k| Uuid::parse_str(k).ok()).map(|id| AuthorChoice::Persona { id }),
+        [character_id] => Some(AuthorChoice::Character { character_id }),
+        _ => Some(AuthorChoice::Cast { character_ids: characters }),
+    }
+}
+
+/// Who a message is from, while it's edited: one of the chat's characters,
+/// several of them together ("Several characters", which keeps the list
+/// open to tick them), or a persona.
+#[component]
+fn AuthorPicker(
+    #[prop(into)] characters: Signal<Vec<Pick>>,
+    #[prop(into)] personas: Signal<Vec<Pick>>,
+    /// The picks' keys.
+    #[prop(into)]
+    chosen: Signal<Vec<String>>,
+    /// The name shown for a choice none of the picks is (a character since
+    /// taken out of the chat).
+    fallback: String,
+    on_change: Callback<Vec<String>>,
+) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let several = RwSignal::new(chosen.with_untracked(|c| c.len() > 1));
+    let root = NodeRef::<html::Div>::new();
+    let button = NodeRef::<html::Button>::new();
+    let options = Signal::derive(move || {
+        let mut list = characters.get();
+        if !several.get() {
+            list.extend(personas.get());
+        }
+        list
+    });
+    let fallback = StoredValue::new(fallback);
+    let label = move || {
+        let keys = chosen.get();
+        let names: Vec<String> = keys
+            .iter()
+            .filter_map(|k| {
+                characters
+                    .with(|c| c.iter().find(|p| p.key == *k).map(|p| p.title.clone()))
+                    .or_else(|| personas.with(|p| p.iter().find(|p| p.key == *k).map(|p| p.title.clone())))
+            })
+            .collect();
+        if names.len() < keys.len() || names.is_empty() {
+            return fallback.get_value();
+        }
+        join_names(names.iter().map(String::as_str))
+    };
+    let close = move || {
+        open.set(false);
+        if let Some(b) = button.get_untracked() {
+            let _ = b.focus();
+        }
+    };
+    let pick = move |key: String| {
+        if several.get_untracked() && key_character(&key).is_some() {
+            let mut keys: Vec<String> =
+                chosen.get_untracked().into_iter().filter(|k| key_character(k).is_some()).collect();
+            match keys.iter().position(|k| *k == key) {
+                // One stays ticked.
+                Some(i) if keys.len() > 1 => {
+                    keys.remove(i);
+                }
+                Some(_) => {}
+                None => keys.push(key),
+            }
+            on_change.run(keys);
+        } else {
+            on_change.run(vec![key]);
+            close();
+        }
+    };
+    let set_several = move |on: bool| {
+        several.set(on);
+        let keys = chosen.get_untracked();
+        if !on && keys.len() > 1 {
+            on_change.run(keys.into_iter().take(1).collect());
+        }
+    };
+    let footer = PickNote {
+        shown: Signal::derive(move || characters.with(|c| c.len() > 1)),
+        view: ViewFn::from(move || {
+            view! {
+                <label class="row tight author-several">
+                    <input type="checkbox" prop:checked=several
+                        on:change=move |ev| set_several(event_target_checked(&ev)) />
+                    "Several characters"
+                </label>
+            }
+        }),
+    };
+    view! {
+        <div class="choose plain" node_ref=root>
+            <button
+                type="button"
+                class="choose-button"
+                node_ref=button
+                aria-label="Author"
+                title="Who this message is from"
+                aria-haspopup="listbox"
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|o| *o = !*o)
+            >
+                <span class="clamp grow">{label}</span>
+                <Icon icon=Ic::Chevron />
+            </button>
+            {move || open.get().then(|| view! {
+                <SearchList
+                    options
+                    current=Signal::derive(move || chosen.with(|c| c.first().cloned().unwrap_or_default()))
+                    ticked=chosen
+                    placeholder="Search"
+                    within=root
+                    footer=Some(footer.clone())
+                    on_pick=pick
+                    on_close=close
+                />
+            })}
+        </div>
+    }
+}
+
 /// Everything a message row needs besides the message.
 #[derive(Clone, Copy)]
 struct Ctx {
@@ -85,6 +211,9 @@ struct Ctx {
     /// rows: a row is rebuilt when its message changes (moved, new author),
     /// and the text must survive that.
     drafts: RwSignal<HashMap<Uuid, String>>,
+    /// Messages being edited whose author is changed, to whom (picks' keys):
+    /// it changes with the text, on Save.
+    authors: RwSignal<HashMap<Uuid, Vec<String>>>,
     /// Messages added empty to be written ("Add a message above") and not
     /// saved yet: canceling takes them away again.
     inserted: StoredValue<HashSet<Uuid>>,
@@ -196,9 +325,11 @@ impl Ctx {
     /// The pictures of the characters a reply is by.
     fn character_pictures(self, author: &Author) -> AnyView {
         match author {
-            Author::Cast { members, .. } => stacked(
-                members.iter().map(|m| (m.name.clone(), self.picture(Some(m.character_id)))).collect(),
-            ),
+            Author::Cast { members, .. } => {
+                let list =
+                    members.iter().map(|m| (m.name.clone(), self.picture(Some(m.character_id)))).collect();
+                view! { <ShownAvatars list /> }.into_any()
+            }
             Author::Character { character_id, name } => {
                 view! { <ShownAvatar name=name.clone() url=self.picture(*character_id) /> }.into_any()
             }
@@ -385,15 +516,19 @@ impl Ctx {
     /// Save a message's edited text.
     fn save_edit(self, id: Uuid, swipe: usize, rev: u64) {
         let Some(text) = self.drafts.with_untracked(|d| d.get(&id).cloned()) else { return };
-        let (error, drafts, inserted) = (self.error, self.drafts, self.inserted);
+        let author = self.authors.with_untracked(|a| a.get(&id).and_then(|keys| author_choice(keys)));
+        let (error, drafts, inserted, authors) = (self.error, self.drafts, self.inserted, self.authors);
         error.set(None);
         self.socket.command(
             self.view.id,
-            ChatCommand::Edit { message_id: id, swipe, text, expected_rev: rev },
+            ChatCommand::Edit { message_id: id, swipe, text, expected_rev: rev, author },
             move |r| match r {
                 Ok(()) => self.scroll.keep_still(id, move || {
                     inserted.update_value(|i| {
                         i.remove(&id);
+                    });
+                    authors.update(|a| {
+                        a.remove(&id);
                     });
                     drafts.update(|d| {
                         d.remove(&id);
@@ -404,7 +539,33 @@ impl Ctx {
         );
     }
 
+    /// Move a message being edited up or down. A move changes its revision
+    /// but not what's edited, so the editor takes the new one: Save isn't
+    /// refused as a change made elsewhere.
+    fn move_editing(self, id: Uuid, up: bool) {
+        let (error, frozen, chat) = (self.error, self.frozen, self.view.chat);
+        self.socket.command(self.view.id, ChatCommand::MoveMessage { message_id: id, up }, move |r| match r {
+            Ok(()) => {
+                let rev = chat.with_untracked(|c| {
+                    c.as_ref().and_then(|c| c.messages.iter().find(|m| m.id == id)).map(|m| m.rev)
+                });
+                if let Some(rev) = rev {
+                    frozen.update_value(|f| {
+                        if let Some(held) = f.get_mut(&id) {
+                            held.0 = rev;
+                        }
+                    });
+                    chat.update(|_| {});
+                }
+            }
+            Err(e) => error.set(Some(e)),
+        });
+    }
+
     fn cancel_edit(self, id: Uuid) {
+        self.authors.update(|a| {
+            a.remove(&id);
+        });
         if self.inserted.try_update_value(|i| i.remove(&id)).unwrap_or(false) {
             self.drafts.update(|d| {
                 d.remove(&id);
@@ -558,6 +719,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
     let settings = Memo::new(move |_| settings.get().and_then(Result::ok));
     let error = RwSignal::new(None::<String>);
     let drafts = RwSignal::new(HashMap::new());
+    let authors = RwSignal::new(HashMap::new());
     let inserted = StoredValue::new(HashSet::new());
     let swipe_list = RwSignal::new(None);
     let scroll = ChatScroll::new(view);
@@ -584,6 +746,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         character,
         error,
         drafts,
+        authors,
         inserted,
         swipe_list,
         scroll,
@@ -1736,61 +1899,77 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
         None => when(created),
     };
 
-    // Who it's from, while editing: the characters, then the persona you're
-    // using, then your other personas.
+    // Who it's from, while editing: the chat's characters, then the
+    // persona you're using and the others who wrote in this chat.
     let recent = recent();
-    let author_items = Signal::derive(move || {
-        let mut items = ctx.character_picks();
+    let author_personas = Signal::derive(move || {
         let current = ctx.persona().map(|p| p.id);
+        let spoke: HashSet<Uuid> = ctx.view.chat.with(|c| {
+            c.as_ref()
+                .map(|c| {
+                    c.messages
+                        .iter()
+                        .filter_map(|m| match &m.author {
+                            Author::User { persona_id, .. } => *persona_id,
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
         let mut personas = ctx.settings.with(|s| s.as_ref().map(|s| s.personas.clone()).unwrap_or_default());
+        personas.retain(|p| Some(p.id) == current || spoke.contains(&p.id));
         recent.sort(&mut personas, Used::Persona, |p| p.id, current);
-        items.extend(personas.into_iter().map(|p| Pick {
-            key: p.id.to_string(),
-            title: p.name.clone(),
-            detail: Some(if Some(p.id) == current {
-                "current persona".to_owned()
-            } else {
-                "persona".to_owned()
-            }),
-            lead: Some(Lead::Avatar { name: p.name.clone(), url: api::persona_avatar_url(&p) }),
-        }));
-        items
+        personas
+            .into_iter()
+            .map(|p| Pick {
+                key: p.id.to_string(),
+                title: p.name.clone(),
+                detail: Some(if Some(p.id) == current { "current persona" } else { "persona" }.to_owned()),
+                lead: Some(Lead::Avatar { name: p.name.clone(), url: api::persona_avatar_url(&p) }),
+            })
+            .collect::<Vec<_>>()
     });
-    let author_key =
-        if is_character { author_character.map(character_key) } else { persona_id.map(|p| p.to_string()) };
-    let set_author = move |key: String| {
-        let author = if let Some(character_id) = key_character(&key) {
-            AuthorChoice::Character { character_id }
-        } else if let Ok(id) = Uuid::parse_str(&key) {
-            AuthorChoice::Persona { id }
-        } else {
-            return;
-        };
-        ctx.run(ChatCommand::SetAuthor { message_id: id, author });
+    let author_characters = Signal::derive(move || ctx.character_picks());
+    let first_author: Vec<String> = match &message.author {
+        Author::Character { .. } => author_character.map(character_key).into_iter().collect(),
+        Author::Cast { members, .. } => members.iter().map(|m| character_key(m.character_id)).collect(),
+        Author::User { persona_id, .. } => persona_id.map(|p| p.to_string()).into_iter().collect(),
+        Author::System => Vec::new(),
     };
+    let first_author = StoredValue::new(first_author);
+    let author_keys = Signal::derive(move || {
+        ctx.authors.with(|a| a.get(&id).cloned()).unwrap_or_else(|| first_author.get_value())
+    });
+    let set_author = Callback::new(move |keys: Vec<String>| {
+        let same = first_author.with_value(|f| *f == keys);
+        ctx.authors.update(|a| {
+            if same {
+                a.remove(&id);
+            } else {
+                a.insert(id, keys);
+            }
+        });
+    });
     let header = {
         let name = name.clone();
         move || {
             if editing.get() {
-                let author_key = author_key.clone();
                 view! {
-                    <Choose
-                        class="plain"
-                        label="Author"
-                        title="Who this message is from"
-                        search="Search"
-                        none="Who is it from?"
-                        items=author_items
-                        current=Signal::derive(move || author_key.clone())
-                        on_pick=set_author
+                    <AuthorPicker
+                        characters=author_characters
+                        personas=author_personas
+                        chosen=author_keys
+                        fallback=name.clone()
+                        on_change=set_author
                     />
                     <span class="actions editing">
                         <button class="icon" title="Move up" disabled=is_first
-                            on:click=move |_| ctx.run(ChatCommand::MoveMessage { message_id: id, up: true })>
+                            on:click=move |_| ctx.move_editing(id, true)>
                             <Icon icon=Ic::Up />
                         </button>
                         <button class="icon" title="Move down" disabled=move || is_last.get()
-                            on:click=move |_| ctx.run(ChatCommand::MoveMessage { message_id: id, up: false })>
+                            on:click=move |_| ctx.move_editing(id, false)>
                             <Icon icon=Ic::Down />
                         </button>
                         <button class="secondary small" on:click=move |_| ctx.cancel_edit(id)>"Cancel"</button>

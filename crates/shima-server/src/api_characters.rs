@@ -10,7 +10,7 @@ use serde::Deserialize;
 use shima_core::lorebook::{Lorebook, parse_lorebook_file};
 use shima_protocol::characters::{
     CharacterDefaults, CharacterDetail, CharacterFields, CharacterRenamed, CharacterSummary, ExportFormat,
-    RenameCharacter, card_lorebook_name,
+    RenameCharacter, UseAvatar, card_lorebook_name,
 };
 use shima_protocol::regexes::RegexUse;
 use shima_protocol::usage::Used;
@@ -32,6 +32,7 @@ pub fn routes() -> Router<AppState> {
         .route("/import", post(import).layer(DefaultBodyLimit::max(MAX_CARD_BYTES)))
         .route("/{id}", get(detail).put(update).delete(remove))
         .route("/{id}/avatar", get(avatar).put(set_avatar).layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES)))
+        .route("/{id}/avatar/use", put(use_avatar))
         .route("/{id}/export", get(export))
         .route(
             "/{id}/lorebook",
@@ -291,6 +292,18 @@ async fn set_avatar(
     body: Bytes,
 ) -> ApiResult<Json<CharacterDetail>> {
     state.characters.set_avatar(id, body.to_vec()).await?;
+    state.notify(Resource::Characters);
+    Ok(Json(state.characters.detail(id).await?))
+}
+
+/// Go back to an avatar it had, or to none (an editor's Revert).
+async fn use_avatar(
+    AuthUser(_): AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(choice): Json<UseAvatar>,
+) -> ApiResult<Json<CharacterDetail>> {
+    state.characters.use_avatar(id, choice.avatar_id.as_deref()).await?;
     state.notify(Resource::Characters);
     Ok(Json(state.characters.detail(id).await?))
 }

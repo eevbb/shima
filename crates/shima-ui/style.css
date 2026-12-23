@@ -519,7 +519,6 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 /* A character opened from the list takes its place (the list stays, hidden). */
 .characters.selected > .page-head, .characters.selected > .list-bar, .characters.selected .characters-list { display: none; }
 .character-picture .avatar { --avatar: 120px; }
-.card.card-picture { flex-direction: row; align-items: center; }
 /* A picture that's shown bigger when clicked. */
 .avatar-button {
   display: inline-flex; padding: 0; border: 0; background: none; min-height: 0;
@@ -570,7 +569,7 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 .cast-member > .handle { align-self: center; }
 .cast-member .avatar { --avatar: 36px; }
 .cast-member .grow { min-width: 0; }
-.cast-member.muted > .avatar, .cast-member.muted .grow > .row { opacity: 0.55; }
+.cast-member.muted > :is(.avatar, .avatar-button), .cast-member.muted .grow > .row { opacity: 0.55; }
 .cast-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .cast-chance { display: inline-flex; flex-direction: row; white-space: nowrap; align-items: center; gap: var(--sp-1); color: var(--muted); font-size: 0.9em; }
 .cast-chance input[type=range] { flex: none; width: 7.5em; min-height: 0; padding: 0; accent-color: var(--accent); }

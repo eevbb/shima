@@ -665,18 +665,25 @@ impl Actor {
                 }
                 Ok(())
             }
-            ChatCommand::Edit { message_id, swipe, text, expected_rev } => {
+            ChatCommand::Edit { message_id, swipe, text, expected_rev, author } => {
                 self.check_not_generating_into(message_id)?;
                 let message = self.message(message_id)?;
                 if message.rev != expected_rev {
                     return Err("This message was changed elsewhere; look again before editing.".into());
                 }
-                let character = message.author.is_character();
+                let old_author = message.author.clone();
+                let author = match author {
+                    Some(choice) => Some(self.author_of(user, choice).await?).filter(|a| *a != old_author),
+                    None => None,
+                };
+                let character = author.as_ref().unwrap_or(&old_author).is_character();
                 let index = self.chat.messages.iter().position(|m| m.id == message_id).unwrap_or(0);
                 let depth = self.chat.messages.len().saturating_sub(index + 1);
                 let text = self.rewrite(user, text, Purpose::Edited, character, depth).await;
-                let op = ChatOp::SwipeEdited { message_id, swipe, text, reasoning: None, gen_info: None };
-                self.commit(vec![op], by).await
+                let mut ops: Vec<ChatOp> =
+                    author.map(|author| ChatOp::AuthorSet { message_id, author }).into_iter().collect();
+                ops.push(ChatOp::SwipeEdited { message_id, swipe, text, reasoning: None, gen_info: None });
+                self.commit(ops, by).await
             }
             ChatCommand::SelectSwipe { message_id, swipe } => {
                 self.check_not_generating_into(message_id)?;
@@ -824,18 +831,7 @@ impl Actor {
             ChatCommand::SetAuthor { message_id, author } => {
                 self.check_not_generating_into(message_id)?;
                 self.message(message_id)?;
-                let author = match author {
-                    AuthorChoice::Character { character_id } => self.character_author(character_id).await?,
-                    AuthorChoice::Persona { id } => {
-                        let settings = self.state.settings.get(user.id).await;
-                        if !settings.personas.iter().any(|p| p.id == id) {
-                            return Err("That persona no longer exists.".into());
-                        }
-                        let p = playing(user, &settings, Some(id));
-                        self.state.used(user.id, [(Used::Persona, id)]).await;
-                        Author::User { user_id: user.id, name: p.name, persona_id: p.persona_id }
-                    }
-                };
+                let author = self.author_of(user, author).await?;
                 self.commit(vec![ChatOp::AuthorSet { message_id, author }], by).await
             }
             ChatCommand::AddSwipe { message_id } => {
@@ -1007,6 +1003,38 @@ impl Actor {
 
     fn message_by(author: Author, text: String) -> ChatOp {
         ChatOp::MessageAdded { message: Message::new(Uuid::new_v4(), author, Swipe::new(text, now_ms())) }
+    }
+
+    /// Who a message is from, as chosen.
+    async fn author_of(&self, user: &UserInfo, choice: AuthorChoice) -> Result<Author, String> {
+        match choice {
+            AuthorChoice::Character { character_id } => self.character_author(character_id).await,
+            AuthorChoice::Cast { mut character_ids } => {
+                let mut seen = std::collections::HashSet::new();
+                character_ids.retain(|id| seen.insert(*id));
+                if let [one] = character_ids[..] {
+                    return self.character_author(one).await;
+                }
+                if character_ids.is_empty() {
+                    return Err("Choose who the message is from.".into());
+                }
+                let mut members = Vec::new();
+                for character_id in character_ids {
+                    let name = self.character_author(character_id).await?.name().to_owned();
+                    members.push(CastAuthor { character_id, name });
+                }
+                Ok(Author::cast(members))
+            }
+            AuthorChoice::Persona { id } => {
+                let settings = self.state.settings.get(user.id).await;
+                if !settings.personas.iter().any(|p| p.id == id) {
+                    return Err("That persona no longer exists.".into());
+                }
+                let p = playing(user, &settings, Some(id));
+                self.state.used(user.id, [(Used::Persona, id)]).await;
+                Ok(Author::User { user_id: user.id, name: p.name, persona_id: p.persona_id })
+            }
+        }
     }
 
     /// A character in the chat, as the author of a message.

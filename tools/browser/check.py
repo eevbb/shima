@@ -1395,11 +1395,14 @@ def check_chat_actions(s, ids):
     f.check(w, idx == msgs.count() - 2, f"it moved up one ({idx} of {msgs.count()})")
     editing.locator("button[aria-label=Author]").click()
     authors = page.locator(".search-pop li[role=option]").all_inner_texts()
-    f.check(w, len(authors) == 3 and "Aki" in authors[0] and "Mo" in authors[1], f"the character, then your persona, first ({authors})")
+    f.check(w, len(authors) == 2 and "Aki" in authors[0] and "Mo" in authors[1],
+            f"the chat's character, then your persona; not personas that haven't written here ({authors})")
+    f.check(w, page.locator(".search-pop .author-several").count() == 0, "no Several characters with one character")
     page.locator(".search-pop li[role=option]").first.click()
     page.wait_for_timeout(400)
     editing = page.locator("article.msg.editing")
-    f.check(w, editing.evaluate("e => e.classList.contains('char')"), "the author can be changed to the character")
+    f.check(w, editing.locator("button[aria-label=Author]").inner_text().strip() == "Aki", "the picker shows the new author")
+    f.check(w, not editing.evaluate("e => e.classList.contains('char')"), "but it isn't changed before Save")
     f.check(w, page.locator("textarea.edit").input_value() == "Draft that must survive", "...and the text is still there")
     bgs = page.evaluate("[...document.querySelectorAll('article.msg')].map(e => [e.classList.contains('editing'), e.classList.contains('char'), getComputedStyle(e).backgroundColor])")
     f.check(w, all(bg == next(b for e, c, b in bgs if not e and c == char) for e, char, bg in bgs if e),
@@ -1409,6 +1412,8 @@ def check_chat_actions(s, ids):
     page.wait_for_timeout(400)
     f.check(w, page.locator("textarea.edit").count() == 0 and page.locator("article.msg", has_text="Draft that must survive").count() == 1,
             "Save in the header saves")
+    f.check(w, page.locator("article.msg.char", has_text="Draft that must survive").count() == 1,
+            "and Save changes the author with the text")
 
     # Add a message above (from the menu): it opens, empty, to be written.
     count = msgs.count()
@@ -3179,6 +3184,31 @@ def check_group_chat(s, ids):
             f"all in one: one reply, by both ({last_name()})")
     f.check(w, last.locator(".msg-side .avatars .avatar").count() == 2, "with both pictures")
     s.shot("group-together", whole=False)
+    last.locator(".msg-side .avatar-button").click()
+    f.check(w, appears(page.locator(".picture-viewer")), "clicking their avatars shows them bigger")
+    page.keyboard.press("Escape")
+
+    # A message made theirs together, in its editor: on Save.
+    one = page.locator("article.msg.char").nth(1)
+    one.hover()
+    one.locator("button[title=Edit]").click()
+    editing = page.locator("article.msg.editing")
+    editing.locator("button[aria-label=Author]").click()
+    several = page.locator(".search-pop .author-several input[type=checkbox]")
+    f.check(w, appears(several), "the author list has Several characters")
+    several.check()
+    options = page.locator(".search-pop li[role=option]")
+    f.check(w, options.count() == 2, f"which lists only the characters ({options.all_inner_texts()})")
+    options.filter(has_text="Brannoch").click()
+    f.check(w, page.locator(".search-pop").count() == 1 and page.locator(".search-pop li[aria-selected=true]").count() == 2,
+            "ticking one keeps the list open, both ticked")
+    page.keyboard.press("Escape")
+    f.check(w, editing.locator("button[aria-label=Author]").inner_text().startswith("Aki and Brannoch"), "the picker names both")
+    editing.locator("button", has_text="Save").click()
+    page.wait_for_selector("article.msg.editing", state="detached", timeout=5000)
+    saved = page.locator("article.msg.char").nth(1)
+    f.check(w, saved.locator(".name").inner_text().startswith("Aki and Brannoch")
+            and saved.locator(".msg-side .avatars .avatar").count() == 2, "saved, it's by both")
 
     # A character from the cast and back, twice: the second time its link is
     # the address its tab was changed to, and Back still comes to the cast.
@@ -4654,24 +4684,44 @@ def check_avatars(s, ids):
     s.goto(f"/characters/{ids['aki']}")
     f.check(w, page.locator(".character-head input[type=file]").count() == 0, "the page's picture doesn't change it")
     shows_bigger(page.locator(".character-head .avatar-button"), "character page")
+    # In the Card tab, with the card: Revert takes it back too.
     s.goto(f"/characters/{ids['aki']}?tab=card")
-    f.check(w, page.locator(".card-picture label", has_text="Change picture").locator("input[type=file]").count() == 1,
-            "the Card tab has Change picture")
+    before = api.get(f"/api/characters/{ids['aki']}").json()["avatar_id"]
+    change = page.locator(".card label.button", has_text="Change avatar").locator("input[type=file]")
+    f.check(w, change.count() == 1, "the card's panel has Change avatar")
+    change.set_input_files({"name": "blue.png", "mimeType": "image/png", "buffer": png(40, 60, (30, 30, 220))})
+    page.wait_for_function(f"fetch('/api/characters/{ids['aki']}').then(r => r.json()).then(d => d.avatar_id !== '{before}')",
+                           timeout=5000)
+    wait_saved(page)
+    revert = page.locator("button", has_text="Revert changes")
+    f.check(w, revert.is_enabled(), "a new avatar is a change to revert")
+    revert.click()
+    page.wait_for_function(f"fetch('/api/characters/{ids['aki']}').then(r => r.json()).then(d => d.avatar_id === '{before}')",
+                           timeout=8000)
+    wait_saved(page)
+    f.check(w, api.get(f"/api/characters/{ids['aki']}").json()["avatar_id"] == before, "Revert puts the avatar back")
 
     chat = api.post("/api/chats", data={"characters": [ids["aki"]]}).json()["id"]
     s.goto(f"/chat/{chat}")
     page.wait_for_selector("article.msg")
     shows_bigger(page.locator("article.msg .msg-side .avatar-button").first, "chat")
 
-    # A picture for this chat only.
+    # An avatar for this chat only, from the character's menu in the cast.
     s.goto(f"/chat/{chat}/details")
     member = page.locator(".cast-member").first
-    f.check(w, member.locator("button", has_text="Clear picture").count() == 0, "no Clear before there's one")
-    member.locator("label", has_text="Change picture").locator("input[type=file]").set_input_files(
-        {"name": "red.png", "mimeType": "image/png", "buffer": png(40, 60, (220, 30, 30))})
-    f.check(w, appears(member.locator("button", has_text="Clear picture"), 5000), "then Clear shows")
+
+    def from_menu(item):
+        member.locator("button[aria-haspopup=menu]").click()
+        return page.locator(".action-menu [role=menuitem]", has_text=item)
+
+    f.check(w, from_menu("Use its own avatar again").count() == 0, "nothing to clear before there's one")
+    page.keyboard.press("Escape")
+    with page.expect_file_chooser() as chooser:
+        from_menu("Change avatar for this chat").click()
+    chooser.value.set_files({"name": "red.png", "mimeType": "image/png", "buffer": png(40, 60, (220, 30, 30))})
     srcs = lambda sel: page.evaluate(f"[...document.querySelectorAll({sel!r})].map(i => i.getAttribute('src'))")
     own = lambda sel: all("/files/" in (x or "") for x in srcs(sel)) and srcs(sel)
+    page.wait_for_function("[...document.querySelectorAll('.cast-member img.avatar')].some(i => i.src.includes('/files/'))", timeout=5000)
     f.check(w, own("article.msg .msg-side img.avatar"), f"the chat's messages show it ({srcs('article.msg .msg-side img.avatar')})")
     f.check(w, own(".chat-head img.avatar"), "and its head")
     f.check(w, own(".cast-member img.avatar"), "and its details")
@@ -4679,11 +4729,12 @@ def check_avatars(s, ids):
     f.check(w, listed.get("picture"), f"and the chat list ({listed})")
     others = api.get("/api/chats").json()
     f.check(w, not any(c["cast"][0].get("picture") for c in others if c["id"] != chat), "other chats keep its own")
-    s.shot("chat-own-picture")
-    member.locator("button", has_text="Clear picture").click()
+    s.shot("chat-own-avatar")
+    from_menu("Use its own avatar again").click()
     page.wait_for_function("[...document.querySelectorAll('article.msg .msg-side img.avatar')].every(i => i.src.includes('/avatar?v='))",
                            timeout=5000)
-    f.check(w, member.locator("button", has_text="Clear picture").count() == 0, "Clear puts its own back")
+    f.check(w, from_menu("Use its own avatar again").count() == 0, "and the menu puts its own back")
+    page.keyboard.press("Escape")
 
 
 CHECKS = [
