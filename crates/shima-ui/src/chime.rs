@@ -1,8 +1,6 @@
 //! A sound when a chat's replies are done, so you can look away while
-//! they're written.
+//! they're written (Settings: "Message notifications").
 //!
-//! It's set per device (kept in this browser): a phone and a desktop each
-//! have their own speakers and their own idea of when a sound is welcome.
 //! The server tells every tab of the chat's owner when replies end
 //! (`RepliesEnded`), once for a whole round of replies, whether the tab
 //! shows that chat or not. Then:
@@ -17,82 +15,24 @@
 //! chime when done, a lower falling one when a reply failed. Web Audio and
 //! not an `<audio>` element, since iPhones ignore an element's volume.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use gloo_timers::callback::Timeout;
 use leptos::prelude::*;
-use serde::{Deserialize, Serialize};
 use shima_protocol::chat::GenerationOutcome;
+use shima_protocol::settings::{ReplySound, SoundWhen};
 use uuid::Uuid;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{AudioContext, AudioContextState, OscillatorType, VisibilityState};
 
-use crate::ui::{Field, Info};
 use crate::util::{store, stored};
 
-/// Where this browser keeps the settings.
-const KEY: &str = "shima.chime";
 /// The last replies a tab of this browser played (or skipped) a sound for.
 const CLAIM_KEY: &str = "shima.chime.claimed";
 
-/// When to play it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum When {
-    #[default]
-    Off,
-    /// Unless a tab in front shows the chat.
-    Away,
-    Always,
-}
-
-impl When {
-    const ALL: [When; 3] = [When::Off, When::Away, When::Always];
-
-    fn key(self) -> &'static str {
-        match self {
-            When::Off => "off",
-            When::Away => "away",
-            When::Always => "always",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            When::Off => "Never",
-            When::Away => "When you're not looking at the chat",
-            When::Always => "Always",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Settings {
-    pub when: When,
-    /// In percent.
-    pub volume: u8,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self { when: When::Off, volume: 60 }
-    }
-}
-
-fn settings() -> Settings {
-    stored(KEY).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
-}
-
-fn save(s: Settings) {
-    if let Ok(json) = serde_json::to_string(&s) {
-        store(KEY, &json);
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
-enum Tone {
+pub enum Tone {
     Done,
     Failed,
 }
@@ -109,7 +49,18 @@ impl Tone {
 
 thread_local! {
     static CONTEXT: RefCell<Option<AudioContext>> = const { RefCell::new(None) };
-    static LISTENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LISTENING: Cell<bool> = const { Cell::new(false) };
+    /// The user's setting, as last loaded.
+    static SOUND: Cell<Option<ReplySound>> = const { Cell::new(None) };
+}
+
+/// Keep the user's setting, to go by when replies end.
+pub fn set(sound: ReplySound) {
+    SOUND.set(Some(sound));
+}
+
+fn sound() -> ReplySound {
+    SOUND.get().unwrap_or_default()
 }
 
 fn context() -> Option<AudioContext> {
@@ -130,7 +81,7 @@ pub fn listen() {
         return;
     }
     let wake = Closure::<dyn Fn()>::new(|| {
-        if settings().when != When::Off
+        if sound().when != SoundWhen::Off
             && let Some(ctx) = context()
             && ctx.state() != AudioContextState::Running
         {
@@ -158,14 +109,14 @@ pub fn replies_ended(id: Uuid, outcome: &GenerationOutcome, shown: bool) {
         GenerationOutcome::Failed { .. } => Tone::Failed,
         GenerationOutcome::Aborted => return,
     };
-    let s = settings();
-    if s.when == When::Off {
+    let s = sound();
+    if s.when == SoundWhen::Off {
         return;
     }
     let claim = id.to_string();
     if shown && looking() {
         store(CLAIM_KEY, &claim);
-        if s.when == When::Always {
+        if s.when == SoundWhen::Always {
             play(tone, s.volume);
         }
         return;
@@ -183,7 +134,8 @@ pub fn replies_ended(id: Uuid, outcome: &GenerationOutcome, shown: bool) {
     .forget();
 }
 
-fn play(tone: Tone, volume: u8) {
+/// Play `tone` at `volume` (percent).
+pub fn play(tone: Tone, volume: u8) {
     // Loudness follows the square, so the slider's middle sounds halfway.
     let volume = f32::from(volume.min(100)) / 100.0;
     let peak = volume * volume * 0.3;
@@ -225,62 +177,4 @@ fn note(ctx: &AudioContext, freq: f32, at: f64, peak: f32) -> Result<(), JsValue
         osc.stop_with_when(at + LENGTH + 0.05)?;
     }
     Ok(())
-}
-
-const INFO_SOUND: &str = "Plays when a chat's replies are all written: a rising chime, or a lower, falling one \
-if a reply failed. Nothing plays when you press Stop. When several characters reply in turn, it plays once, \
-after the last.\n\n\
-\"When you're not looking at the chat\" plays it unless the chat is open in a tab that's in front and focused. \
-Only one tab of this browser plays it.\n\n\
-These are kept in this browser, so each device has its own: you might want sound on your computer but not your \
-phone. Browsers only allow sound once you've clicked or typed in the page since it was opened.\n\n\
-Phones pause pages that aren't on screen, so on a phone it's only dependable while shima is open.";
-
-/// The sound settings, for the settings page.
-#[component]
-pub fn SoundSettings() -> impl IntoView {
-    let s = RwSignal::new(settings());
-    let edit = move |f: &dyn Fn(&mut Settings)| {
-        s.update(|s| f(s));
-        save(s.get_untracked());
-    };
-    let percent = move || s.with(|s| s.volume);
-    view! {
-        <section class="card stack">
-            <h2>"Sounds" <Info title="Sounds" text=INFO_SOUND /></h2>
-            <p class="hint">"Kept in this browser: each device has its own."</p>
-            <Field label="Sound when replies are done">
-                <select on:change=move |ev| {
-                    let key = event_target_value(&ev);
-                    if let Some(when) = When::ALL.into_iter().find(|w| w.key() == key) {
-                        edit(&|s| s.when = when);
-                    }
-                }>
-                    {When::ALL.into_iter().map(|w| view! {
-                        <option value=w.key() selected=move || s.with(|s| s.when) == w>{w.label()}</option>
-                    }).collect_view()}
-                </select>
-            </Field>
-            <Field label="Volume" group=true>
-                <div class="row tight">
-                    <input type="range" min="0" max="100" step="5" class="grow" aria-label="Volume"
-                        prop:value=move || percent().to_string()
-                        on:input=move |ev| {
-                            if let Ok(n) = event_target_value(&ev).parse::<u8>() {
-                                edit(&|s| s.volume = n.min(100));
-                            }
-                        } />
-                    <span class="muted">{move || format!("{}%", percent())}</span>
-                </div>
-            </Field>
-            <div class="row">
-                <button class="secondary" on:click=move |_| play(Tone::Done, s.with_untracked(|s| s.volume))>
-                    "Preview"
-                </button>
-                <button class="secondary" on:click=move |_| play(Tone::Failed, s.with_untracked(|s| s.volume))>
-                    "Preview failure"
-                </button>
-            </div>
-        </section>
-    }
 }

@@ -118,6 +118,7 @@ fn clean(mut s: UserSettings, old: &UserSettings) -> UserSettings {
     if s.persona_id.is_some_and(|id| !seen.contains(&id)) {
         s.persona_id = None;
     }
+    s.reply_sound.volume = s.reply_sound.volume.min(100);
     s
 }
 

@@ -853,7 +853,7 @@ fn PresetEditor(mut initial: Preset, version: Option<String>) -> impl IntoView {
                                 key: c.id.to_string(),
                                 detail: Some(c.names()),
                                 lead: Some(Lead::Avatar {
-                                    url: c.lead().and_then(cast_avatar),
+                                    url: c.lead().and_then(|l| cast_avatar(c.id, l)),
                                     name: c.lead().map(|l| l.name.clone()).unwrap_or_default(),
                                 }),
                                 title: c.title,

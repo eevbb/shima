@@ -30,7 +30,7 @@ use crate::api;
 use crate::attachments::Attachments;
 use crate::cast::{CastEditor, Member, stacked};
 use crate::chat_info::{MessageStats, live_tokens, reply_icons};
-use crate::chats::{Avatar, character_avatar};
+use crate::chats::{Avatar, ShownAvatar, character_avatar};
 use crate::dialog::{Yes, confirm};
 use crate::inspector::PromptInspector;
 use crate::looks::Looks;
@@ -200,7 +200,7 @@ impl Ctx {
                 members.iter().map(|m| (m.name.clone(), self.picture(Some(m.character_id)))).collect(),
             ),
             Author::Character { character_id, name } => {
-                view! { <Avatar name=name.clone() url=self.picture(*character_id) /> }.into_any()
+                view! { <ShownAvatar name=name.clone() url=self.picture(*character_id) /> }.into_any()
             }
             other => view! { <Avatar name=other.name().to_owned() url=None /> }.into_any(),
         }
@@ -483,10 +483,26 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         api::list_characters()
     });
     let characters = Memo::new(move |_| characters.get().and_then(Result::ok).unwrap_or_default());
+    // The pictures this chat has for its cast instead of their own.
+    let own_pictures = Memo::new(move |_| {
+        view.chat
+            .with(|c| {
+                let c = c.as_ref()?;
+                let own = c.header.cast.iter().filter_map(|m| Some((m.character_id, m.avatar.clone()?)));
+                Some(
+                    own.map(|(who, file)| (who, api::chat_picture_url(id, &file))).collect::<HashMap<_, _>>(),
+                )
+            })
+            .unwrap_or_default()
+    });
     // Memos, so refreshing the characters doesn't re-create every avatar
     // image. Every character's, for messages by one no longer in the cast.
-    let pictures =
-        Memo::new(move |_| characters.with(|l| l.iter().map(|c| (c.id, character_avatar(c))).collect()));
+    let pictures = Memo::new(move |_| {
+        let mut all: HashMap<Uuid, Option<String>> =
+            characters.with(|l| l.iter().map(|c| (c.id, character_avatar(c))).collect());
+        own_pictures.with(|own| all.extend(own.iter().map(|(who, url)| (*who, Some(url.clone())))));
+        all
+    });
     let members = Memo::new(move |_| {
         view.chat.with(|c| {
             let Some(c) = c else { return Vec::new() };
@@ -499,7 +515,10 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                         Member {
                             id: m.character_id,
                             name: found.map_or_else(|| "Deleted character".to_owned(), |c| c.name.clone()),
-                            picture: found.and_then(character_avatar),
+                            picture: own_pictures
+                                .with(|own| own.get(&m.character_id).cloned())
+                                .or_else(|| found.and_then(character_avatar)),
+                            avatar: m.avatar.clone(),
                             muted: m.muted,
                             chance: m.chance,
                         }
@@ -526,8 +545,10 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         details.with(|d| d.iter().find(|d| Some(d.summary.id) == lead).cloned())
     });
     // A memo, so refreshing the character doesn't re-create every avatar image.
-    let avatar =
-        Memo::new(move |_| character.with(|c| c.as_ref().and_then(|c| character_avatar(&c.summary))));
+    let avatar = Memo::new(move |_| {
+        let own = character_id.get().and_then(|lead| own_pictures.with(|own| own.get(&lead).cloned()));
+        own.or_else(|| character.with(|c| c.as_ref().and_then(|c| character_avatar(&c.summary))))
+    });
     let avatar = Signal::from(avatar);
     let creator_notes = move || character.with(|c| c.as_ref().map(|c| c.fields.creator_notes.clone()));
     let settings = LocalResource::new(move || {
@@ -1201,6 +1222,7 @@ pub fn CastPanel() -> impl IntoView {
 fn CastSection(ctx: Ctx) -> impl IntoView {
     view! {
         <CastEditor
+            chat=ctx.view.id
             members=ctx.members
             replies=Signal::derive(move || ctx.view.chat.with(|c| c.as_ref().map(|c| c.header.replies).unwrap_or_default()))
             last_writer=Signal::derive(move || ctx.view.chat.with(|c| {
@@ -1820,7 +1842,7 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
                         let p = s.as_ref()?.personas.iter().find(|p| Some(p.id) == persona_id)?;
                         api::persona_avatar_url(p)
                     });
-                    view! { <Avatar name=name.clone() url /> }.into_any()
+                    view! { <ShownAvatar name=name.clone() url /> }.into_any()
                 }
             }
             {move || ctx.details_beside.get().then(stats)}

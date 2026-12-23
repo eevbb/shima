@@ -54,7 +54,7 @@ mod tests {
     use uuid::Uuid;
 
     fn member(n: u128, chance: u8, muted: bool) -> CastMember {
-        CastMember { character_id: Uuid::from_u128(n), muted, chance }
+        CastMember { muted, chance, ..CastMember::new(Uuid::from_u128(n)) }
     }
 
     fn ids(list: &[u128]) -> Vec<CharacterId> {

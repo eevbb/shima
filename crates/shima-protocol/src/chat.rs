@@ -382,7 +382,7 @@ impl ReplyMode {
 }
 
 /// One of a chat's characters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CastMember {
     pub character_id: CharacterId,
     /// Replies only when asked to.
@@ -391,6 +391,10 @@ pub struct CastMember {
     /// The chance, in percent, that it replies to a message.
     #[serde(default = "full_chance", skip_serializing_if = "is_full_chance")]
     pub chance: u8,
+    /// The picture shown for it in this chat instead of its own: one of
+    /// the chat's files (see `Attachment::id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
 }
 
 fn full_chance() -> u8 {
@@ -404,7 +408,7 @@ fn is_full_chance(chance: &u8) -> bool {
 
 impl CastMember {
     pub fn new(character_id: CharacterId) -> Self {
-        Self { character_id, muted: false, chance: full_chance() }
+        Self { character_id, muted: false, chance: full_chance(), avatar: None }
     }
 }
 
@@ -1173,6 +1177,9 @@ pub struct CastSummary {
     /// `CharacterSummary::updated_at`). Filled in like `name`; never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<u64>,
+    /// The picture this chat shows for it instead, one of its files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }
 
 impl ChatSummary {
@@ -1188,6 +1195,7 @@ impl ChatSummary {
                 character_id: m.character_id,
                 name: name(m.character_id).unwrap_or_default(),
                 avatar: None,
+                picture: m.avatar.clone(),
             })
             .collect();
         Self {

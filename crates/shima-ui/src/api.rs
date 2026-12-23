@@ -162,6 +162,11 @@ pub fn chat_file_url(chat: Uuid, file: &Attachment) -> String {
     format!("/api/chats/{chat}/files/{}?name={}", file.id, encode_query(&file.name))
 }
 
+/// A picture among a chat's files (one its cast has instead of their own).
+pub fn chat_picture_url(chat: Uuid, file: &str) -> String {
+    format!("/api/chats/{chat}/files/{file}")
+}
+
 /// A file's text, if it is text.
 pub async fn get_text(url: &str) -> Result<String, String> {
     let resp = Request::get(url).send().await.map_err(network_error)?;

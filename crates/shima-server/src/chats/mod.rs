@@ -368,6 +368,7 @@ impl ChatHub {
             .flat_map(|m| &m.swipes)
             .flat_map(|s| &s.attachments)
             .map(|a| a.id.clone())
+            .chain(files::cast_pictures(&chat).cloned())
             .collect();
         let header = ChatHeader {
             id: Uuid::new_v4(),

@@ -360,6 +360,50 @@ async fn posting_as_the_character() {
 }
 
 #[tokio::test]
+async fn a_chat_can_show_its_own_picture_of_a_character() {
+    let mock = MockServer::start().await;
+    let (state, user, dir) = setup(&mock.uri()).await;
+    let fields = CharacterFields { name: "Aki".into(), ..Default::default() };
+    let aki = state.characters.create(fields).await.unwrap();
+    let chat = state.chats.create(&state, &user, vec![aki], None).await.unwrap();
+    let mut c = Client::new();
+    let outbox = c.tx.clone();
+    let mut run = async |request_id: u64, command: ChatCommand| {
+        let msg = ActorMsg::Command { user: user.clone(), request_id, command, outbox: outbox.clone() };
+        state.chats.send(&state, chat.id, msg).ok().unwrap();
+        c.until(|m| match m {
+            ServerMsg::CommandResult { request_id: r, error } if r == request_id => Some(error),
+            _ => None,
+        })
+        .await
+    };
+    let with = |avatar: Option<&str>| ChatCommand::SetCast {
+        cast: vec![CastMember { avatar: avatar.map(str::to_owned), ..CastMember::new(aki) }],
+    };
+    let files = state.chats.files_dir(chat.id);
+    // Only a picture among the chat's files.
+    let notes = crate::chats::files::store(&files, b"notes".to_vec(), "notes.txt").await.unwrap();
+    assert!(run(1, with(Some(&notes.id))).await.is_some(), "not a picture");
+    assert!(run(2, with(Some(&"0".repeat(64)))).await.is_some(), "not a file of the chat's");
+    let png =
+        crate::chats::files::store(&files, shima_core::card::png::blank_png(), "fox.png").await.unwrap();
+    assert_eq!(run(3, with(Some(&png.id))).await, None);
+    let summary = state.chats.summary(chat.id).unwrap();
+    assert_eq!(summary.cast[0].picture.as_deref(), Some(png.id.as_str()), "the chat list shows it");
+    // A branch keeps it, with its file.
+    assert_eq!(run(5, ChatCommand::Post { text: "Hi.".into(), as_character: None }).await, None);
+    let first = state.chats.snapshot(&state, chat.id).await.unwrap().messages[0].id;
+    let branch = state.chats.branch(&state, &user, chat.id, first).await.unwrap();
+    assert_eq!(branch.cast[0].picture.as_deref(), Some(png.id.as_str()));
+    assert!(state.chats.files_dir(branch.id).join(&png.id).exists());
+    // Cleared: its file goes.
+    assert_eq!(run(4, with(None)).await, None);
+    assert_eq!(state.chats.summary(chat.id).unwrap().cast[0].picture, None);
+    assert!(!files.join(&png.id).exists(), "the file nothing has any more is deleted");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn files_are_attached_checked_branched_and_deleted_with_the_chat() {
     let mock = MockServer::start().await;
     let (state, user, dir) = setup(&mock.uri()).await;

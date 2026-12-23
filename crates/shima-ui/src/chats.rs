@@ -25,24 +25,48 @@ pub fn Avatar(name: String, url: Option<String>) -> impl IntoView {
     }
 }
 
+/// A picture that, clicked, is shown bigger over the page.
+#[component]
+#[allow(clippy::needless_pass_by_value)] // component props are owned
+pub fn ShownAvatar(name: String, url: Option<String>) -> impl IntoView {
+    let Some(url) = url else { return view! { <Avatar name url=None /> }.into_any() };
+    let viewing = RwSignal::new(None::<usize>);
+    let gallery = StoredValue::new(vec![(url.clone(), name.clone())]);
+    view! {
+        <button type="button" class="avatar-button" title="See the picture bigger"
+            on:click=move |ev| {
+                ev.stop_propagation();
+                viewing.set(Some(0));
+            }>
+            <Avatar name url=Some(url) />
+        </button>
+        {move || viewing.get().is_some().then(|| view! { <crate::attachments::Viewer gallery viewing /> })}
+    }
+    .into_any()
+}
+
 /// A character's picture, if it has one.
 pub fn character_avatar(c: &CharacterSummary) -> Option<String> {
     c.has_avatar.then(|| api::avatar_url(c.id, c.updated_at))
 }
 
-/// A chat character's picture, if it has one.
-pub fn cast_avatar(c: &CastSummary) -> Option<String> {
-    Some(api::avatar_url(c.character_id, c.avatar?))
+/// A chat character's picture, if it has one: the chat's own for it, or
+/// else the character's.
+pub fn cast_avatar(chat: Uuid, c: &CastSummary) -> Option<String> {
+    match &c.picture {
+        Some(file) => Some(api::chat_picture_url(chat, file)),
+        None => Some(api::avatar_url(c.character_id, c.avatar?)),
+    }
 }
 
 /// A chat's characters' pictures, overlapping: the first three, the lead
 /// on top.
 #[component]
-pub fn CastAvatars(cast: Vec<CastSummary>) -> impl IntoView {
+pub fn CastAvatars(chat: Uuid, cast: Vec<CastSummary>) -> impl IntoView {
     crate::cast::stacked(
         cast.into_iter()
             .map(|c| {
-                let url = cast_avatar(&c);
+                let url = cast_avatar(chat, &c);
                 (c.name, url)
             })
             .collect(),
@@ -184,7 +208,7 @@ pub fn ChatsPage() -> impl IntoView {
         view! {
             <li>
                 <a class="list-item" href=move || links.chat(id)>
-                    <CastAvatars cast=chat.cast.clone() />
+                    <CastAvatars chat=id cast=chat.cast.clone() />
                     <span class="grow">
                         <span class="row-between">
                             <span class="clamp chat-row-title">

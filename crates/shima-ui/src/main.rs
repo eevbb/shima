@@ -195,6 +195,15 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
     on_cleanup(move || socket.close());
     provide_context(socket);
     chime::listen();
+    let settings = LocalResource::new(move || {
+        socket.version(shima_protocol::ws::Resource::Settings);
+        api::settings()
+    });
+    Effect::new(move |_| {
+        if let Some(Ok(s)) = settings.get() {
+            chime::set(s.reply_sound);
+        }
+    });
     provide_context(user);
     provide_context(OpenChatCharacter(RwSignal::new(None)));
     recent::provide();

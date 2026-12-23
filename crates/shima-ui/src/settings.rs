@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shima_protocol::UserInfo;
 use shima_protocol::regexes::RegexUse;
-use shima_protocol::settings::{Persona, UserSettings};
+use shima_protocol::settings::{Persona, SoundWhen, UserSettings};
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
@@ -15,6 +15,7 @@ use crate::Logout;
 use crate::api;
 use crate::autosave::{Autosave, AutosaveBar, Spec};
 use crate::chats::Avatar;
+use crate::chime::{self, Tone};
 use crate::dialog::{Yes, confirm};
 use crate::fold::Fold;
 use crate::list::{BY_USE, ListBar, Listing, Pager, matches, no_match};
@@ -92,7 +93,6 @@ pub fn SettingsPage() -> impl IntoView {
     view! {
         <div class="stack narrow">
             <WithSettings title="Settings" children=|s, version| view! { <SettingsForm settings=s version /> }.into_any() />
-            <crate::chime::SoundSettings />
             <ServerStatus socket />
             <section class="card stack">
                 <h2>"Import from SillyTavern"</h2>
@@ -343,6 +343,53 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
         </section>
 
         <MessageSettingsCards form />
+        <ReplySoundCard f />
+    }
+}
+
+const INFO_SOUND: &str = "A sound when a chat's replies are done: a chime, or a lower tone if one failed.\n\n\
+\"When away\" plays it unless you're looking at that chat.";
+
+/// The sound when replies are done.
+#[component]
+fn ReplySoundCard(f: Form) -> impl IntoView {
+    let sound = move || f.form.with(|s| s.reply_sound);
+    let modes = [
+        (SoundWhen::Off, "Off", "No sound"),
+        (SoundWhen::Away, "When away", "Unless you're looking at the chat"),
+        (SoundWhen::Always, "Always", "Every time replies are done"),
+    ];
+    view! {
+        <section class="card stack">
+            <h2>"Message notifications" <Info title="Message notifications" text=INFO_SOUND /></h2>
+            <div class="row wrap">
+                <span class="grow">"Sound"</span>
+                <div class="segmented" role="group" aria-label="Sound">
+                    {modes.map(|(when, text, hint)| view! {
+                        <button type="button" class="small" title=hint
+                            aria-pressed=move || (sound().when == when).to_string()
+                            on:click=move |_| f.edit(&|s| s.reply_sound.when = when)>{text}</button>
+                    })}
+                </div>
+            </div>
+            <div class="row">
+                <span>"Volume"</span>
+                <input type="range" min="0" max="100" step="5" class="grow" aria-label="Volume"
+                    prop:value=move || sound().volume.to_string()
+                    on:input=move |ev| {
+                        if let Ok(n) = event_target_value(&ev).parse::<u8>() {
+                            f.edit(&|s| s.reply_sound.volume = n.min(100));
+                        }
+                    } />
+                <span class="sound-percent">{move || format!("{}%", sound().volume)}</span>
+            </div>
+            <div class="row">
+                <button class="secondary" on:click=move |_| chime::play(Tone::Done, sound().volume)>"Preview"</button>
+                <button class="secondary" on:click=move |_| chime::play(Tone::Failed, sound().volume)>
+                    "Preview failure"
+                </button>
+            </div>
+        </section>
     }
 }
 

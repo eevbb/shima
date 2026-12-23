@@ -1,7 +1,7 @@
 //! A chat's cast: who's in it, in what order, and who replies.
 
 use leptos::prelude::*;
-use shima_protocol::chat::{CastMember, ChatCommand, ReplyMode, join_names};
+use shima_protocol::chat::{AttachmentKind, CastMember, ChatCommand, ReplyMode, join_names};
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
@@ -16,14 +16,22 @@ use crate::ui::{Ic, Icon, Lead, Pick, Reorder, SearchList};
 pub struct Member {
     pub id: Uuid,
     pub name: String,
+    /// Its picture as shown: the chat's for it, or its own.
     pub picture: Option<String>,
+    /// The chat's picture for it (a file of the chat's), if it has one.
+    pub avatar: Option<String>,
     pub muted: bool,
     pub chance: u8,
 }
 
 impl Member {
     fn cast(&self) -> CastMember {
-        CastMember { character_id: self.id, muted: self.muted, chance: self.chance }
+        CastMember {
+            muted: self.muted,
+            chance: self.chance,
+            avatar: self.avatar.clone(),
+            ..CastMember::new(self.id)
+        }
     }
 }
 
@@ -88,6 +96,7 @@ pub fn stacked(list: Vec<(String, Option<String>)>) -> AnyView {
 /// who replies on their own and how likely, and a reply from one now.
 #[component]
 pub fn CastEditor(
+    chat: Uuid,
     #[prop(into)] members: Signal<Vec<Member>>,
     /// How the cast replies.
     #[prop(into)]
@@ -117,6 +126,29 @@ pub fn CastEditor(
         set(&|cast| {
             if let Some(m) = cast.iter_mut().find(|m| m.character_id == id) {
                 change(m, value);
+            }
+        });
+    };
+    // A picture for one of them in this chat only: uploaded to the chat's
+    // files, then set.
+    let set_picture = move |id: Uuid, ev: leptos::ev::Event| {
+        let Some(file) = crate::util::chosen_file(&ev) else { return };
+        leptos::task::spawn_local(async move {
+            match api::upload_chat_file(chat, &file).await {
+                Ok(f) if f.kind == AttachmentKind::Picture => set(&|cast| {
+                    if let Some(m) = cast.iter_mut().find(|m| m.character_id == id) {
+                        m.avatar = Some(f.id.clone());
+                    }
+                }),
+                Ok(_) => error.set(Some(format!("{} isn't a picture.", file.name()))),
+                Err(e) => error.set(Some(format!("Couldn't upload {}: {e}", file.name()))),
+            }
+        });
+    };
+    let clear_picture = move |id: Uuid| {
+        set(&|cast| {
+            if let Some(m) = cast.iter_mut().find(|m| m.character_id == id) {
+                m.avatar = None;
             }
         });
     };
@@ -217,6 +249,14 @@ pub fn CastEditor(
                         >
                             "Reply now"
                         </button>
+                        <label class="button secondary small" title="Show another picture for it, in this chat only">
+                            "Change picture"
+                            <input type="file" accept="image/*" hidden on:change=move |ev| set_picture(id, ev) />
+                        </label>
+                        {m.avatar.is_some().then(|| view! {
+                            <button class="secondary small" title="Show its own picture in this chat again"
+                                on:click=move |_| clear_picture(id)>"Clear picture"</button>
+                        })}
                     </div>
                 </div>
                 {group().then(|| view! {
@@ -288,7 +328,7 @@ mod tests {
     use super::*;
 
     fn member(n: u128, name: &str, chance: u8, muted: bool) -> Member {
-        Member { id: Uuid::from_u128(n), name: name.into(), picture: None, muted, chance }
+        Member { id: Uuid::from_u128(n), name: name.into(), picture: None, avatar: None, muted, chance }
     }
 
     #[test]

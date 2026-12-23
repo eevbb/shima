@@ -4557,6 +4557,14 @@ def check_summaries(s, ids):
     f.check(w, saved(None), "emptied, it's the connection's own again")
     s.no_errors("summaries")
 
+def set_sound(s, when):
+    """Set the sound when replies are done, through the API."""
+    api = s.context.request
+    settings = api.get("/api/settings").json()
+    settings["reply_sound"] = {"when": when, "volume": 60}
+    api.put("/api/settings", data=settings)
+
+
 def check_sound(s, ids):
     print(f"- {s.name} sound when replies are done")
     page, f, w = s.page, s.failures, s.where("sound")
@@ -4568,13 +4576,23 @@ def check_sound(s, ids):
     })()""")
     notes = lambda: page.evaluate("window.__notes")
     s.goto("/settings")
-    when = page.locator("label", has_text="Sound when replies are done").locator("select")
-    f.check(w, when.input_value() == "off", "it's off to begin with")
+    choice = page.locator(".segmented[aria-label=Sound]")
+    pressed = lambda: choice.locator("button[aria-pressed=true]").inner_text()
+    f.check(w, pressed() == "Off", f"it's off to begin with ({pressed()})")
     page.locator("button", has_text="Preview failure").click()
     f.check(w, notes() == 6, f"Preview plays it, off or not ({notes()})")
-    when.select_option("always")
-    stored = page.evaluate("JSON.parse(localStorage.getItem('shima.chime'))")
-    f.check(w, stored == {"when": "always", "volume": 60}, f"it's kept in this browser ({stored})")
+    choice.locator("button", has_text="Always").click()
+    wait_saved(page)
+    saved = s.context.request.get("/api/settings").json()["reply_sound"]
+    f.check(w, saved == {"when": "always", "volume": 60}, f"it's saved in the settings ({saved})")
+    # The volume's number keeps its width.
+    widths = []
+    for v in ("5", "100"):
+        page.locator("input[aria-label=Volume]").fill(v)
+        widths.append(page.locator(".sound-percent").bounding_box()["width"])
+    f.check(w, widths[0] == widths[1], f"the volume's number keeps its width ({widths})")
+    wait_saved(page)
+    set_sound(s, "always")
 
     chat = s.context.request.post("/api/chats", data={"characters": [ids["aki"]]}).json()["id"]
     s.goto(f"/chat/{chat}")
@@ -4583,10 +4601,11 @@ def check_sound(s, ids):
     send(page, "Hello")
     f.check(w, played(6), f"'Always' plays it in the chat in front ({notes()})")
 
-    page.evaluate("localStorage.setItem('shima.chime', JSON.stringify({when: 'away', volume: 60}))")
+    set_sound(s, "away")
+    page.wait_for_timeout(500)  # the tab hears of the change
     send(page, "Hello again")
     page.wait_for_timeout(800)
-    f.check(w, notes() == 6, f"'When you're not looking' doesn't, there ({notes()})")
+    f.check(w, notes() == 6, f"'When away' doesn't, there ({notes()})")
     # Another window in front.
     page.evaluate("document.hasFocus = () => false")
     send(page, "Still there?")
@@ -4616,7 +4635,55 @@ def check_sound(s, ids):
     page.wait_for_selector(".composer button[type=submit]", timeout=10000)
     page.wait_for_timeout(800)
     f.check(w, notes() == before, f"nothing plays when it's stopped ({notes() - before})")
-    page.evaluate("localStorage.removeItem('shima.chime')")
+    set_sound(s, "off")
+
+
+def check_avatars(s, ids):
+    print(f"- {s.name} pictures: shown bigger, changed, and a chat's own")
+    page, f, w = s.page, s.failures, s.where("avatars")
+    api = s.context.request
+    viewer = page.locator(".picture-viewer")
+
+    def shows_bigger(button, what):
+        button.click()
+        f.check(w, appears(viewer) and viewer.locator(".viewer-step").count() == 0,
+                f"{what}: clicking the picture shows it bigger, alone")
+        page.keyboard.press("Escape")
+        f.check(w, viewer.count() == 0, f"{what}: and Escape closes it")
+
+    s.goto(f"/characters/{ids['aki']}")
+    f.check(w, page.locator(".character-head input[type=file]").count() == 0, "the page's picture doesn't change it")
+    shows_bigger(page.locator(".character-head .avatar-button"), "character page")
+    s.goto(f"/characters/{ids['aki']}?tab=card")
+    f.check(w, page.locator(".card-picture label", has_text="Change picture").locator("input[type=file]").count() == 1,
+            "the Card tab has Change picture")
+
+    chat = api.post("/api/chats", data={"characters": [ids["aki"]]}).json()["id"]
+    s.goto(f"/chat/{chat}")
+    page.wait_for_selector("article.msg")
+    shows_bigger(page.locator("article.msg .msg-side .avatar-button").first, "chat")
+
+    # A picture for this chat only.
+    s.goto(f"/chat/{chat}/details")
+    member = page.locator(".cast-member").first
+    f.check(w, member.locator("button", has_text="Clear picture").count() == 0, "no Clear before there's one")
+    member.locator("label", has_text="Change picture").locator("input[type=file]").set_input_files(
+        {"name": "red.png", "mimeType": "image/png", "buffer": png(40, 60, (220, 30, 30))})
+    f.check(w, appears(member.locator("button", has_text="Clear picture"), 5000), "then Clear shows")
+    srcs = lambda sel: page.evaluate(f"[...document.querySelectorAll({sel!r})].map(i => i.getAttribute('src'))")
+    own = lambda sel: all("/files/" in (x or "") for x in srcs(sel)) and srcs(sel)
+    f.check(w, own("article.msg .msg-side img.avatar"), f"the chat's messages show it ({srcs('article.msg .msg-side img.avatar')})")
+    f.check(w, own(".chat-head img.avatar"), "and its head")
+    f.check(w, own(".cast-member img.avatar"), "and its details")
+    listed = next(c for c in api.get("/api/chats").json() if c["id"] == chat)["cast"][0]
+    f.check(w, listed.get("picture"), f"and the chat list ({listed})")
+    others = api.get("/api/chats").json()
+    f.check(w, not any(c["cast"][0].get("picture") for c in others if c["id"] != chat), "other chats keep its own")
+    s.shot("chat-own-picture")
+    member.locator("button", has_text="Clear picture").click()
+    page.wait_for_function("[...document.querySelectorAll('article.msg .msg-side img.avatar')].every(i => i.src.includes('/avatar?v='))",
+                           timeout=5000)
+    f.check(w, member.locator("button", has_text="Clear picture").count() == 0, "Clear puts its own back")
 
 
 CHECKS = [
@@ -4626,7 +4693,7 @@ CHECKS = [
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info, check_group_chat,
     check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_logs, check_theme_gallery, check_layout_gallery, check_layouts, check_message_settings, check_reasoning,
-    check_summaries, check_st_import, check_lists, check_sound,
+    check_summaries, check_st_import, check_lists, check_sound, check_avatars,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

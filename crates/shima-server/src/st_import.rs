@@ -964,7 +964,7 @@ async fn add_chat(
         if cast.iter().any(|m: &CastMember| m.character_id == id) {
             continue;
         }
-        cast.push(CastMember { character_id: id, muted: *muted, chance: *chance });
+        cast.push(CastMember { muted: *muted, chance: *chance, ..CastMember::new(id) });
         members.push((card.clone(), id));
     }
     anyhow::ensure!(!cast.is_empty(), "its characters couldn't be imported");

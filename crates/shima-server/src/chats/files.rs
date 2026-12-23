@@ -109,13 +109,15 @@ pub async fn describe(dir: &Path, id: &str, name: &str) -> Option<Attachment> {
     Some(attachment(id.to_owned(), name, &bytes))
 }
 
-/// The files `chat`'s swipes have.
+/// The files `chat`'s swipes have, and the pictures its cast has in it.
 pub fn in_use(chat: &Chat) -> HashSet<String> {
-    chat.messages
-        .iter()
-        .flat_map(|m| &m.swipes)
-        .flat_map(|s| s.attachments.iter().map(|a| a.id.clone()))
-        .collect()
+    let attached = chat.messages.iter().flat_map(|m| &m.swipes).flat_map(|s| &s.attachments).map(|a| &a.id);
+    attached.chain(cast_pictures(chat)).cloned().collect()
+}
+
+/// The pictures the cast has in `chat` instead of their own.
+pub fn cast_pictures(chat: &Chat) -> impl Iterator<Item = &String> {
+    chat.header.cast.iter().filter_map(|m| m.avatar.as_ref())
 }
 
 /// Delete the files `ids` from `dir`.

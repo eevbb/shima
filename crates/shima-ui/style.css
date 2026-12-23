@@ -518,8 +518,14 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 .tile:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 /* A character opened from the list takes its place (the list stays, hidden). */
 .characters.selected > .page-head, .characters.selected > .list-bar, .characters.selected .characters-list { display: none; }
-.avatar-upload { cursor: pointer; }
-.avatar-upload .avatar { --avatar: 120px; }
+.character-picture .avatar { --avatar: 120px; }
+.card.card-picture { flex-direction: row; align-items: center; }
+/* A picture that's shown bigger when clicked. */
+.avatar-button {
+  display: inline-flex; padding: 0; border: 0; background: none; min-height: 0;
+  border-radius: calc(var(--avatar, 44px) * var(--avatar-round)); cursor: zoom-in; flex-shrink: 0;
+}
+.avatar-button:hover { background: none; filter: brightness(1.08); }
 /* Personas: one line each, the open one below its line. */
 .personas { list-style: none; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 .personas:empty { display: none; }
@@ -568,7 +574,8 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 .cast-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .cast-chance { display: inline-flex; flex-direction: row; white-space: nowrap; align-items: center; gap: var(--sp-1); color: var(--muted); font-size: 0.9em; }
 .cast-chance input[type=range] { flex: none; width: 7.5em; min-height: 0; padding: 0; accent-color: var(--accent); }
-.cast-percent { min-width: 2.8em; text-align: right; font-variant-numeric: tabular-nums; }
+.cast-percent, .sound-percent { min-width: 2.8em; text-align: right; font-variant-numeric: tabular-nums; }
+.sound-percent { min-width: 3.6em; }
 .cast-next { margin: 0; }
 .lore-add { position: relative; align-self: flex-start; }
 .cast-add { position: relative; }

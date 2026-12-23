@@ -19,9 +19,9 @@ use shima_core::lorebook::activate::LoreSource;
 use shima_core::prompt::{HistoryEntry, PromptInput, SummaryText};
 use shima_protocol::characters::card_lorebook_name;
 use shima_protocol::chat::{
-    Author, AuthorChoice, CastAuthor, CharacterId, Chat, ChatCommand, ChatEvent, ChatId, ChatOp, ChatSummary,
-    GenInfo, Generation, GenerationKind, GenerationOutcome, Message, MessageId, ReplyMode, SummaryVersion,
-    Swipe,
+    AttachmentKind, Author, AuthorChoice, CastAuthor, CharacterId, Chat, ChatCommand, ChatEvent, ChatId,
+    ChatOp, ChatSummary, GenInfo, Generation, GenerationKind, GenerationOutcome, Message, MessageId,
+    ReplyMode, SummaryVersion, Swipe,
 };
 use shima_protocol::connections::ProviderKind;
 use shima_protocol::logs::{LogState, LogWhat};
@@ -870,10 +870,20 @@ impl Actor {
                         return Err("That character doesn't exist (it may have been deleted).".into());
                     }
                 }
+                let dir = self.state.chats.files_dir(self.id());
+                for picture in cast.iter().filter_map(|m| m.avatar.as_deref()) {
+                    let file = super::files::describe(&dir, picture, "").await;
+                    if file.is_none_or(|f| f.kind != AttachmentKind::Picture) {
+                        return Err("That picture isn't one of this chat's files.".into());
+                    }
+                }
                 if cast == self.chat.header.cast {
                     return Ok(());
                 }
-                self.commit(vec![ChatOp::CastSet { cast }], by).await
+                let before: Vec<String> = super::files::cast_pictures(&self.chat).cloned().collect();
+                self.commit(vec![ChatOp::CastSet { cast }], by).await?;
+                self.delete_unused(before).await;
+                Ok(())
             }
             ChatCommand::SetReplyMode { mode } => {
                 if mode == self.chat.header.replies {

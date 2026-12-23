@@ -512,6 +512,33 @@ pub mod settings {
         pub messages: crate::messages::MessageSettings,
         /// How each list page is sorted and paged, by the list's name.
         pub lists: std::collections::BTreeMap<String, ListPrefs>,
+        /// A sound when a chat's replies are done.
+        pub reply_sound: ReplySound,
+    }
+
+    /// A sound when a chat's replies are done.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct ReplySound {
+        pub when: SoundWhen,
+        /// In percent.
+        pub volume: u8,
+    }
+
+    impl Default for ReplySound {
+        fn default() -> Self {
+            Self { when: SoundWhen::Off, volume: 60 }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SoundWhen {
+        #[default]
+        Off,
+        /// Unless a tab in front shows the chat.
+        Away,
+        Always,
     }
 
     /// How a list page is sorted and paged; its own default when unset.
@@ -550,6 +577,7 @@ pub mod settings {
         layout_id: Option<Uuid>,
         messages: crate::messages::MessageSettings,
         lists: std::collections::BTreeMap<String, ListPrefs>,
+        reply_sound: ReplySound,
         /// Before personas: one name and description.
         display_name: String,
         persona: String,
@@ -582,6 +610,7 @@ pub mod settings {
                 layout_id: s.layout_id,
                 messages: s.messages.normalized(),
                 lists: s.lists,
+                reply_sound: s.reply_sound,
             }
         }
     }

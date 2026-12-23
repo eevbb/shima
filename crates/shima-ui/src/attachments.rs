@@ -243,7 +243,10 @@ pub fn Attachments(
 /// `keys_taken` in chat.rs). A click outside the buttons, or Escape, closes
 /// it.
 #[component]
-fn Viewer(gallery: StoredValue<Vec<(String, String)>>, viewing: RwSignal<Option<usize>>) -> impl IntoView {
+pub fn Viewer(
+    gallery: StoredValue<Vec<(String, String)>>,
+    viewing: RwSignal<Option<usize>>,
+) -> impl IntoView {
     let count = gallery.with_value(Vec::len);
     let close = move || viewing.set(None);
     let step = move |forward: bool| {

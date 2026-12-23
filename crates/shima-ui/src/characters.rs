@@ -15,7 +15,9 @@ use wasm_bindgen::JsCast;
 
 use crate::api::{self, Versioned};
 use crate::autosave::{Autosave, AutosaveBar, Spec, downloader};
-use crate::chats::{Avatar, CastAvatars, by_activity, character_avatar, chat_list, chats_href, start_chat};
+use crate::chats::{
+    Avatar, CastAvatars, ShownAvatar, by_activity, character_avatar, chat_list, chats_href, start_chat,
+};
 use crate::dialog::{Yes, confirm};
 use crate::list::{ListBar, Listing, Pager, Sort, matches, no_match};
 use crate::lorebooks::{Locked, LockedBook, LorebookPicker, LorebookRow};
@@ -526,7 +528,7 @@ fn CharacterDetailView(
                             {list.into_iter().map(|c| view! {
                                 <li>
                                     <a class="list-item" href={let chat = c.id; move || links.chat(chat)}>
-                                        <CastAvatars cast=c.cast.clone() />
+                                        <CastAvatars chat=c.id cast=c.cast.clone() />
                                         <span class="grow">
                                             <span class="row-between">
                                                 <strong class="clamp">{c.title.clone()}</strong>
@@ -577,6 +579,13 @@ fn CharacterDetailView(
     let card_tab = move || {
         view! {
             <AutosaveBar auto />
+            <section class="card row card-picture">
+                <h2 class="grow">"Picture"</h2>
+                <label class="button secondary small">
+                    {move || if avatar().is_some() { "Change picture" } else { "Add a picture" }}
+                    <input type="file" accept="image/*" hidden on:change=upload_avatar />
+                </label>
+            </section>
             <CharacterForm form rename=Rename { id, chats: Signal::derive(move || chats.with(Vec::len)) } />
             <section class="card stack card-lorebook">
                 <h2>"Lorebook"</h2>
@@ -637,10 +646,9 @@ fn CharacterDetailView(
             </PageHeader>
             {move || error.get().map(|e| view! { <p class="error">{e}</p> })}
             <section class="card character-head">
-                <label class="avatar-upload" title="Change picture">
-                    {move || view! { <Avatar name=name() url=avatar() /> }}
-                    <input type="file" accept="image/*" hidden on:change=upload_avatar />
-                </label>
+                <span class="character-picture">
+                    {move || view! { <ShownAvatar name=name() url=avatar() /> }}
+                </span>
                 <div class="stack grow">
                     <span class="muted small">{extras}</span>
                     <span class="muted small">{move || format!("{} · updated {}", plural(greetings(), "greeting"), ago(updated()))}</span>
