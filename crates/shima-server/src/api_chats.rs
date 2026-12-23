@@ -9,6 +9,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use shima_core::rewrite::Purpose;
 use shima_protocol::chat::{Attachment, AttachmentKind, BranchChat, ChatSummary, NewChat, NextReply};
+use shima_protocol::pictures::PictureBox;
 use shima_protocol::presets::{AssembledPrompt, MessageTokens, PromptPreview};
 use shima_protocol::regexes::{ChatRegexes, RegexFrom, UsedRegex};
 use shima_protocol::ws::Resource;
@@ -19,6 +20,7 @@ use crate::auth::AuthUser;
 use crate::chats::actor::ActorMsg;
 use crate::chats::{ChatError, files};
 use crate::error::{ApiErr, ApiResult};
+use crate::pictures;
 use crate::presets::PresetStore;
 use crate::state::AppState;
 
@@ -56,12 +58,14 @@ async fn upload_file(
 }
 
 /// An attached file: pictures, video and sound to show, anything else to
-/// download as `?name=`. Ranges are served, for seeking in video.
+/// download as `?name=`. Ranges are served, for seeking in video. A picture
+/// shown as an avatar can be asked for in its size ([`PictureBox`]).
 async fn file(
     AuthUser(user): AuthUser,
     State(state): State<AppState>,
     Path((id, file)): Path<(Uuid, String)>,
     Query(query): Query<FileQuery>,
+    Query(shown): Query<PictureBox>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -73,6 +77,10 @@ async fn file(
     let mut head = vec![0; 64.min(usize::try_from(size).unwrap_or(64))];
     f.read_exact(&mut head).await.map_err(anyhow::Error::from)?;
     let (kind, mime) = files::sniff(&head);
+    if kind == AttachmentKind::Picture && shown.size().is_some() {
+        let bytes = state.pictures.get(&path, shown).await.ok_or_else(missing)?;
+        return Ok(pictures::response(bytes, "private, max-age=31536000, immutable"));
+    }
     let mut out = HeaderMap::new();
     out.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     out.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=31536000, immutable"));

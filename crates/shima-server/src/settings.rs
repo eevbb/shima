@@ -64,13 +64,11 @@ impl SettingsStore {
         storage::write_json(&self.path, &*file).await
     }
 
-    /// A persona's picture, if `user` has that persona and it has one.
-    pub async fn avatar(&self, user: UserId, persona: Uuid) -> Option<Vec<u8>> {
+    /// Where a persona's picture is, if `user` has that persona and it has
+    /// one.
+    pub async fn avatar_path(&self, user: UserId, persona: Uuid) -> Option<PathBuf> {
         let has = self.get(user).await.personas.iter().any(|p| p.id == persona && p.avatar != 0);
-        if !has {
-            return None;
-        }
-        tokio::fs::read(self.avatars.join(persona.to_string())).await.ok()
+        has.then(|| self.avatars.join(persona.to_string()))
     }
 
     /// Replace (or with `None`, remove) a persona's picture. `false` if the

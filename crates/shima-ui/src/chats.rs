@@ -5,22 +5,34 @@ use leptos::task::spawn_local;
 use leptos_router::hooks::use_query_map;
 use shima_protocol::characters::CharacterSummary;
 use shima_protocol::chat::{CastSummary, ChatSummary, NewChat};
+use shima_protocol::pictures;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::api;
 use crate::dialog::{Yes, confirm};
+use crate::layout::SquareAvatars;
 use crate::list::{ListBar, Listing, Pager, Sort, matches, no_match};
 use crate::panel::{Links, links};
 use crate::socket::Socket;
 use crate::ui::{Actions, Choose, Ic, Icon, Lead, PageHeader, Pick};
 use crate::util::{ago, chosen_file, initial, when};
 
+/// A character's or persona's picture, small: the browser takes the size
+/// closest to the one it's shown at (`shima_protocol::pictures`), so it has
+/// next to nothing to scale. Safari doesn't know `sizes="auto"` and takes
+/// the one for 160px everywhere.
 #[component]
 #[allow(clippy::needless_pass_by_value)] // component props are owned
 pub fn Avatar(name: String, url: Option<String>) -> impl IntoView {
     match url {
-        Some(url) => view! { <img class="avatar" src=url alt="" loading="lazy" /> }.into_any(),
+        Some(url) => {
+            let square = use_context::<SquareAvatars>();
+            let of = url.clone();
+            let srcset = move || pictures::srcset(&of, square.is_some_and(|s| s.0.get()));
+            view! { <img class="avatar" loading="lazy" sizes="auto, 160px" srcset=srcset src=url alt="" /> }
+                .into_any()
+        }
         None => view! { <span class="avatar placeholder">{initial(&name)}</span> }.into_any(),
     }
 }

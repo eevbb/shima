@@ -210,6 +210,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
     list::provide();
     looks::provide::<Theme>();
     looks::provide::<Layout>();
+    layout::SquareAvatars::provide();
     provide_context(Logout(Callback::new(move |()| {
         socket.close();
         spawn_local(async move {

@@ -44,6 +44,8 @@ pub struct Inner {
     pub edits: crate::versions::EditLock,
     /// The models each provider lists, fetched once.
     pub models: crate::model_cache::ModelCache,
+    /// Avatars made smaller.
+    pub pictures: crate::pictures::Pictures,
     /// Shared HTTP client for provider requests (connection pooling).
     pub http: shima_providers::reqwest::Client,
     /// Tells every WebSocket when a list (characters, chats...) changed.

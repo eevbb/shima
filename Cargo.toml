@@ -42,6 +42,29 @@ codegen-units = 1
 [profile.release.package.shima-ui]
 opt-level = "z"
 
+# Reading and shrinking pictures (the server's pictures.rs) takes seconds
+# unoptimized, so debug builds optimize it too.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.fast_image_resize]
+opt-level = 3
+
 # The router (0.8.17) with upstream's fix leptos-rs/leptos#5036, not yet
 # released: a link to an address the router wrongly thought the browser was
 # showing made no history entry, so Back skipped the page before (from a

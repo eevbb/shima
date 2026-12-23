@@ -24,6 +24,7 @@ mod library;
 mod logs;
 mod lorebooks;
 mod model_cache;
+mod pictures;
 mod presets;
 mod regexes;
 mod sessions;
@@ -166,6 +167,7 @@ async fn serve(
         logs,
         edits: versions::EditLock::default(),
         models: model_cache::ModelCache::default(),
+        pictures: pictures::Pictures::default(),
         http,
         changes,
         to_user: broadcast::channel(64).0,

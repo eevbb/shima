@@ -10,6 +10,7 @@ pub mod import;
 pub mod layouts;
 pub mod logs;
 pub mod messages;
+pub mod pictures;
 pub mod presets;
 pub mod regexes;
 pub mod themes;

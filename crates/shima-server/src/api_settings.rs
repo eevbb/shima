@@ -1,11 +1,12 @@
 //! `/api/settings`: the logged-in user's preferences.
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
+use shima_protocol::pictures::PictureBox;
 use shima_protocol::settings::UserSettings;
 use shima_protocol::usage::LastUsed;
 use shima_protocol::ws::Resource;
@@ -14,6 +15,7 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::characters::image_type;
 use crate::error::{ApiErr, ApiResult};
+use crate::pictures;
 use crate::state::AppState;
 use crate::versions::{IfMatch, versioned};
 
@@ -36,19 +38,12 @@ async fn avatar(
     AuthUser(user): AuthUser,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    Query(shown): Query<PictureBox>,
 ) -> ApiResult<Response> {
-    let bytes =
-        state.settings.avatar(user.id, id).await.ok_or(ApiErr::new(StatusCode::NOT_FOUND, "no picture"))?;
-    let mime = image_type(&bytes).map_or("application/octet-stream", |(mime, _)| mime);
-    Ok((
-        [
-            (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
-            (header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=31536000, immutable")),
-            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
-        ],
-        bytes,
-    )
-        .into_response())
+    let missing = || ApiErr::new(StatusCode::NOT_FOUND, "no picture");
+    let path = state.settings.avatar_path(user.id, id).await.ok_or_else(missing)?;
+    let bytes = state.pictures.get(&path, shown).await.ok_or_else(missing)?;
+    Ok(pictures::response(bytes, "private, max-age=31536000, immutable"))
 }
 
 async fn set_avatar(

@@ -10,7 +10,21 @@ use shima_protocol::settings::UserSettings;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
-use crate::looks::{Look, NumberSetting};
+use crate::looks::{Look, Looks, NumberSetting};
+
+/// Whether the layout shown has square avatars, so they're asked for in
+/// that shape.
+#[derive(Clone, Copy)]
+pub struct SquareAvatars(pub Memo<bool>);
+
+impl SquareAvatars {
+    pub fn provide() {
+        let looks = expect_context::<Looks<Layout>>();
+        provide_context(Self(Memo::new(move |_| {
+            looks.shown().is_some_and(|l| l.avatar_shape == AvatarShape::Square)
+        })));
+    }
+}
 
 impl Look for Layout {
     const WHAT: &'static str = "layout";

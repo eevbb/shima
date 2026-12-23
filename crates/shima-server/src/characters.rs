@@ -352,11 +352,13 @@ impl CharacterStore {
         Ok(())
     }
 
+    /// Where its avatar is, if it has one.
+    pub async fn avatar_path(&self, id: CharacterId) -> Option<PathBuf> {
+        self.entries.read().await.get(&id)?.has_avatar.then(|| self.path(id).join("avatar"))
+    }
+
     pub async fn avatar(&self, id: CharacterId) -> Option<Vec<u8>> {
-        if !self.entries.read().await.get(&id)?.has_avatar {
-            return None;
-        }
-        tokio::fs::read(self.path(id).join("avatar")).await.ok()
+        tokio::fs::read(self.avatar_path(id).await?).await.ok()
     }
 
     async fn insert(

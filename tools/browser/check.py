@@ -4792,6 +4792,26 @@ def check_avatars(s, ids):
     f.check(w, from_menu("Use its own avatar again").count() == 0, "and the menu puts its own back")
     page.keyboard.press("Escape")
 
+    # Shown small, a big avatar comes shrunk to about that size already; the
+    # bigger view has it whole.
+    changed = api.put(f"/api/characters/{ids['aki']}/avatar", data=png(900, 1350, (90, 160, 60)), headers={"content-type": "image/png"})
+    f.check(w, changed.ok, "a big avatar is taken")
+    s.goto(f"/chat/{chat}")
+    for where in ["article.msg .msg-side img.avatar", ".chat-head img.avatar"]:
+        page.wait_for_function("sel => { const i = document.querySelector(sel); return i && i.complete && /[?&]w=/.test(i.currentSrc); }",
+                               arg=where, timeout=5000)
+        got = page.evaluate("""async sel => {
+            const i = document.querySelector(sel), r = await fetch(i.currentSrc);
+            const b = await createImageBitmap(await r.blob());
+            return { type: r.headers.get("content-type"), width: b.width, shown: i.clientWidth * devicePixelRatio };
+        }""", where)
+        f.check(w, got["type"] == "image/webp" and 0.88 <= got["width"] / got["shown"] <= 1.25, f"{where}: it comes in the size shown ({got})")
+    page.locator("article.msg .msg-side .avatar-button").first.click()
+    appears(viewer)
+    page.wait_for_function("document.querySelector('.picture-viewer img')?.naturalWidth === 900", timeout=5000)
+    f.check(w, True, "and clicked, it's shown whole")
+    page.keyboard.press("Escape")
+
 
 CHECKS = [
     check_markdown, check_message_html, check_chat_scroll, check_stream_steady, check_message_editor, check_chat_actions, check_preset_editor,

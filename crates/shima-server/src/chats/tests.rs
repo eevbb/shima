@@ -75,6 +75,7 @@ pub(crate) async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path:
         usage: crate::usage::UsageStore::load(dir.join("usage.json")).unwrap(),
         edits: crate::versions::EditLock::default(),
         models: crate::model_cache::ModelCache::default(),
+        pictures: crate::pictures::Pictures::default(),
         chats: ChatHub::load(dir.join("chats")).unwrap(),
         imports: crate::st_import::Imports::new(dir.join("imports")),
         logs: crate::logs::LogStore::new(broadcast::channel(16).0),

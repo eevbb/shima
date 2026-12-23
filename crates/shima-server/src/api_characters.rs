@@ -12,14 +12,16 @@ use shima_protocol::characters::{
     CharacterDefaults, CharacterDetail, CharacterFields, CharacterRenamed, CharacterSummary, ExportFormat,
     RenameCharacter, UseAvatar, card_lorebook_name,
 };
+use shima_protocol::pictures::PictureBox;
 use shima_protocol::regexes::RegexUse;
 use shima_protocol::usage::Used;
 use shima_protocol::ws::Resource;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
-use crate::characters::{CharacterError, image_type};
+use crate::characters::CharacterError;
 use crate::error::{ApiErr, ApiResult};
+use crate::pictures;
 use crate::state::AppState;
 use crate::versions::{IfMatch, etag, tagged, versioned};
 
@@ -270,19 +272,13 @@ async fn avatar(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Query(query): Query<AvatarQuery>,
+    Query(shown): Query<PictureBox>,
 ) -> ApiResult<Response> {
-    let bytes = state.characters.avatar(id).await.ok_or(ApiErr::new(StatusCode::NOT_FOUND, "no avatar"))?;
-    let mime = image_type(&bytes).map_or("application/octet-stream", |(mime, _)| mime);
+    let missing = || ApiErr::new(StatusCode::NOT_FOUND, "no avatar");
+    let path = state.characters.avatar_path(id).await.ok_or_else(missing)?;
+    let bytes = state.pictures.get(&path, shown).await.ok_or_else(missing)?;
     let cache = if query.v.is_some() { "private, max-age=31536000, immutable" } else { "no-cache" };
-    Ok((
-        [
-            (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
-            (header::CACHE_CONTROL, HeaderValue::from_static(cache)),
-            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
-        ],
-        bytes,
-    )
-        .into_response())
+    Ok(pictures::response(bytes, cache))
 }
 
 async fn set_avatar(
