@@ -347,14 +347,11 @@ fn SettingsForm(settings: UserSettings, version: Option<String>) -> impl IntoVie
     }
 }
 
-const INFO_SOUND: &str = "Plays a sound when a reply is done, so you can do something else while it's written. \
-When several characters reply in turn, it plays once, after the last one. If you stop a reply yourself, nothing plays.\n\n\
-\"When away\" plays it only if the chat isn't focused, like when you're in another tab or app, or on another page of \
-shima.\n\n\
-Browsers only let a page play sound once you've clicked or typed in it, so after opening shima, click anywhere once \
-first.\n\n\
-Phones pause pages that aren't on screen, so on a phone the sound may not play while shima is in the background or \
-the screen is off.";
+const INFO_SOUND: &str = "Plays a sound when a reply is done. When multiple characters reply in turn, it plays \
+after the last one.\n\n\
+\"When away\" plays it only if the chat isn't focused.\n\n\
+Phones pause pages that aren't on screen, so on a phone the sound may not play while the page is in the background \
+or the screen is off.";
 
 /// The sound when replies are done.
 #[component]

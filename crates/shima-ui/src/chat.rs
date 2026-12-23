@@ -77,7 +77,7 @@ fn author_choice(keys: &[String]) -> Option<AuthorChoice> {
 }
 
 /// Who a message is from, while it's edited: one of the chat's characters,
-/// several of them together ("Several characters", which keeps the list
+/// several of them together ("Multiple characters", which keeps the list
 /// open to tick them), or a persona.
 #[component]
 fn AuthorPicker(
@@ -153,10 +153,10 @@ fn AuthorPicker(
         shown: Signal::derive(move || characters.with(|c| c.len() > 1)),
         view: ViewFn::from(move || {
             view! {
-                <label class="row tight author-several">
+                <label class="inline author-several">
                     <input type="checkbox" prop:checked=several
                         on:change=move |ev| set_several(event_target_checked(&ev)) />
-                    "Several characters"
+                    "Multiple characters"
                 </label>
             }
         }),
@@ -214,6 +214,9 @@ struct Ctx {
     /// Messages being edited whose author is changed, to whom (picks' keys):
     /// it changes with the text, on Save.
     authors: RwSignal<HashMap<Uuid, Vec<String>>>,
+    /// Messages being edited that were moved meanwhile, with their revision
+    /// since, for Save.
+    moved: StoredValue<HashMap<Uuid, u64>>,
     /// Messages added empty to be written ("Add a message above") and not
     /// saved yet: canceling takes them away again.
     inserted: StoredValue<HashSet<Uuid>>,
@@ -337,6 +340,30 @@ impl Ctx {
         }
     }
 
+    /// The avatars of an author picked in a message's editor (picks' keys),
+    /// shown before it's saved.
+    fn picked_avatars(self, keys: &[String]) -> Option<AnyView> {
+        let characters: Vec<Uuid> = keys.iter().filter_map(|k| key_character(k)).collect();
+        let name_of = |id: Uuid| {
+            self.members.with(|m| m.iter().find(|m| m.id == id).map(|m| m.name.clone())).unwrap_or_default()
+        };
+        match characters[..] {
+            [] => {
+                let id = keys.first().and_then(|k| Uuid::parse_str(k).ok())?;
+                let (name, url) = self.settings.with(|s| {
+                    let p = s.as_ref()?.personas.iter().find(|p| p.id == id)?;
+                    Some((p.name.clone(), api::persona_avatar_url(p)))
+                })?;
+                Some(view! { <ShownAvatar name url /> }.into_any())
+            }
+            [one] => Some(view! { <ShownAvatar name=name_of(one) url=self.picture(Some(one)) /> }.into_any()),
+            _ => {
+                let list = characters.iter().map(|id| (name_of(*id), self.picture(Some(*id)))).collect();
+                Some(view! { <ShownAvatars list /> }.into_any())
+            }
+        }
+    }
+
     /// The characters, to pick as a message's author.
     fn character_picks(self) -> Vec<Pick> {
         self.members.with(|members| {
@@ -432,11 +459,14 @@ impl Ctx {
                 self.frozen.update_value(|frozen| {
                     frozen.retain(|id, _| drafts.contains_key(id));
                     for m in messages.iter_mut().filter(|m| drafts.contains_key(&m.id)) {
+                        // Its author changes with its text, on Save: only
+                        // hiding it shows at once.
                         let held = frozen.entry(m.id).or_insert_with(|| (m.rev, m.author.clone(), m.hidden));
-                        if held.1 != m.author || held.2 != m.hidden {
+                        if held.2 != m.hidden {
                             *held = (m.rev, m.author.clone(), m.hidden);
                         }
                         m.rev = held.0;
+                        m.author = held.1.clone();
                     }
                 });
             });
@@ -517,7 +547,9 @@ impl Ctx {
     fn save_edit(self, id: Uuid, swipe: usize, rev: u64) {
         let Some(text) = self.drafts.with_untracked(|d| d.get(&id).cloned()) else { return };
         let author = self.authors.with_untracked(|a| a.get(&id).and_then(|keys| author_choice(keys)));
-        let (error, drafts, inserted, authors) = (self.error, self.drafts, self.inserted, self.authors);
+        let rev = self.moved.with_value(|m| m.get(&id).copied()).unwrap_or(rev);
+        let (error, drafts, inserted, authors, moved) =
+            (self.error, self.drafts, self.inserted, self.authors, self.moved);
         error.set(None);
         self.socket.command(
             self.view.id,
@@ -530,6 +562,9 @@ impl Ctx {
                     authors.update(|a| {
                         a.remove(&id);
                     });
+                    moved.update_value(|m| {
+                        m.remove(&id);
+                    });
                     drafts.update(|d| {
                         d.remove(&id);
                     });
@@ -540,31 +575,38 @@ impl Ctx {
     }
 
     /// Move a message being edited up or down. A move changes its revision
-    /// but not what's edited, so the editor takes the new one: Save isn't
-    /// refused as a change made elsewhere.
+    /// but not what's edited, so Save goes by the new one and isn't refused
+    /// as a change made elsewhere. The row isn't built again for it (that
+    /// would jump the chat).
     fn move_editing(self, id: Uuid, up: bool) {
-        let (error, frozen, chat) = (self.error, self.frozen, self.view.chat);
-        self.socket.command(self.view.id, ChatCommand::MoveMessage { message_id: id, up }, move |r| match r {
-            Ok(()) => {
-                let rev = chat.with_untracked(|c| {
-                    c.as_ref().and_then(|c| c.messages.iter().find(|m| m.id == id)).map(|m| m.rev)
-                });
-                if let Some(rev) = rev {
-                    frozen.update_value(|f| {
-                        if let Some(held) = f.get_mut(&id) {
-                            held.0 = rev;
-                        }
+        let (error, moved, chat, scroll) = (self.error, self.moved, self.view.chat, self.scroll);
+        // It stays where it is on screen; the one it passes moves around it.
+        scroll.hold_still(id);
+        self.socket.command(self.view.id, ChatCommand::MoveMessage { message_id: id, up }, move |r| {
+            // Moved by now, or not at all.
+            scroll.steady.set_value(None);
+            match r {
+                Ok(()) => {
+                    let rev = chat.with_untracked(|c| {
+                        c.as_ref().and_then(|c| c.messages.iter().find(|m| m.id == id)).map(|m| m.rev)
                     });
-                    chat.update(|_| {});
+                    if let Some(rev) = rev {
+                        moved.update_value(|m| {
+                            m.insert(id, rev);
+                        });
+                    }
                 }
+                Err(e) => error.set(Some(e)),
             }
-            Err(e) => error.set(Some(e)),
         });
     }
 
     fn cancel_edit(self, id: Uuid) {
         self.authors.update(|a| {
             a.remove(&id);
+        });
+        self.moved.update_value(|m| {
+            m.remove(&id);
         });
         if self.inserted.try_update_value(|i| i.remove(&id)).unwrap_or(false) {
             self.drafts.update(|d| {
@@ -747,6 +789,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
         error,
         drafts,
         authors,
+        moved: StoredValue::new(HashMap::new()),
         inserted,
         swipe_list,
         scroll,
@@ -2014,6 +2057,10 @@ fn MessageRow(message: Message, is_last: Signal<bool>, ctx: Ctx) -> impl IntoVie
             {
                 let name = name.clone();
                 move || {
+                    // Being edited, the author picked so far.
+                    if let Some(picked) = ctx.authors.with(|a| a.get(&id).and_then(|keys| ctx.picked_avatars(keys))) {
+                        return picked;
+                    }
                     if is_character {
                         return ctx.character_pictures(&author);
                     }
@@ -2478,6 +2525,9 @@ struct ChatScroll {
     /// The first message in view and where its top was in the list: if
     /// something above it changes size, it's kept where it was in the view.
     seen: StoredValue<Option<(String, i32)>>,
+    /// A message being moved and where its top is on screen: when the order
+    /// changes it's put back there, the one it passed moving around it.
+    steady: StoredValue<Option<(Uuid, i32)>>,
     /// While a reply is written, and for a moment after it's saved: the
     /// list getting shorter under the view then is held, even at the bottom.
     writing: StoredValue<bool>,
@@ -2510,6 +2560,7 @@ impl ChatScroll {
             last_top: StoredValue::new(0),
             hold: StoredValue::new(0),
             seen: StoredValue::new(None),
+            steady: StoredValue::new(None),
             writing: StoredValue::new(false),
             yours_until: StoredValue::new(0.0),
             pressed: StoredValue::new(false),
@@ -2548,6 +2599,20 @@ impl ChatScroll {
                         this.writing.set_value(false);
                     }
                 })));
+            }
+        });
+
+        // A message being moved: kept where it is, before the move shows.
+        let order = Memo::new(move |_| {
+            view.chat.with(|c| c.as_ref().map(|c| c.messages.iter().map(|m| m.id).collect::<Vec<_>>()))
+        });
+        Effect::new(move |prev: Option<()>| {
+            // Read, not only tracked: a memo never read never runs.
+            order.with(|_| ());
+            if prev.is_some()
+                && let Some((id, on_screen)) = this.steady.try_update_value(Option::take).flatten()
+            {
+                this.later(move |s| s.put(&id.to_string(), on_screen));
             }
         });
 
@@ -2829,6 +2894,15 @@ impl ChatScroll {
         self.pinned.set_value(Some(el.scroll_top()));
         self.last_top.set_value(el.scroll_top());
         self.note_seen();
+    }
+
+    /// Keep message `id` where it is on screen through the next change to
+    /// the order of messages (it's being moved).
+    fn hold_still(self, id: Uuid) {
+        let Some(el) = self.scroller.get_untracked() else { return };
+        let msg = el.query_selector(&format!("[data-msg=\"{id}\"]")).ok().flatten();
+        let Some(msg) = msg.and_then(|m| m.dyn_into::<web_sys::HtmlElement>().ok()) else { return };
+        self.steady.set_value(Some((id, msg.offset_top() - el.scroll_top())));
     }
 
     /// Make a change to one message's size (its editor opening or closing) without

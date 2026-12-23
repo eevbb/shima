@@ -1241,6 +1241,39 @@ def check_personas(s, ids):
     s.no_errors("personas")
 
 
+def watch_top(page, selector):
+    """Note, from now, where the first element matching `selector` is on
+    screen in each frame that's painted; `moved_by` says how far it strayed.
+    A frame is read after its last animation callback, as it's painted:
+    the page may put something right in a callback before the paint."""
+    page.evaluate("""sel => {
+        const at = () => { const e = document.querySelector(sel); return e ? e.getBoundingClientRect().top : null; };
+        const w = window.__watch = { start: at(), frames: new Map(), live: true };
+        if (!window.__rafWrapped) {
+            window.__rafWrapped = true;
+            const raf = window.requestAnimationFrame.bind(window);
+            window.requestAnimationFrame = cb => raf(t => {
+                try { cb(t); } finally {
+                    const v = window.__watch;
+                    if (v && v.live) v.frames.set(t, v.at());
+                }
+            });
+        }
+        w.at = at;
+        const tick = () => { if (w.live) window.requestAnimationFrame(tick); };
+        window.requestAnimationFrame(tick);
+    }""", selector)
+
+
+def moved_by(page):
+    return page.evaluate("""() => {
+        const w = window.__watch; w.live = false;
+        const seen = [...w.frames.values()].filter(t => t !== null);
+        const most = Math.max(0, ...seen.map(t => Math.abs(t - w.start)));
+        return [most, w.start, [...new Set(seen)]];
+    }""")
+
+
 def check_chat_actions(s, ids):
     print(f"- {s.name} chat actions")
     s.goto(f"/chat/{ids['chat']}")
@@ -1386,8 +1419,11 @@ def check_chat_actions(s, ids):
     f.check(w, head.locator("button", has_text="Save").count() == 1 and head.locator("button", has_text="Cancel").count() == 1,
             "Save and Cancel are in the header")
     page.locator("textarea.edit").fill("Draft that must survive")
+    watch_top(page, "article.msg.editing")
     head.locator("button[title='Move up']").click()
     page.wait_for_timeout(400)
+    stray, start, seen = moved_by(page)
+    f.check(w, stray <= 2, f"moving it doesn't jump it about on screen ({stray}px: {start} {seen})")
     area = page.locator("textarea.edit")
     f.check(w, area.count() == 1 and area.input_value() == "Draft that must survive", "moving keeps the edit open, text and all")
     editing = page.locator("article.msg.editing")
@@ -3195,17 +3231,37 @@ def check_group_chat(s, ids):
     editing = page.locator("article.msg.editing")
     editing.locator("button[aria-label=Author]").click()
     several = page.locator(".search-pop .author-several input[type=checkbox]")
-    f.check(w, appears(several), "the author list has Several characters")
+    f.check(w, appears(several), "the author list has Multiple characters")
+    label = page.locator(".search-pop .author-several")
+    box = several.bounding_box()
+    words = label.evaluate("""e => { const r = document.createRange(); r.selectNodeContents(e);
+        const rects = [...r.getClientRects()].filter(x => x.width > 0 && x.left > e.querySelector('input').getBoundingClientRect().right);
+        return rects.map(x => [x.left, x.top + x.height / 2]); }""")
+    middle = box["y"] + box["height"] / 2
+    f.check(w, "Multiple characters" in label.inner_text() and words and all(abs(y - middle) <= 4 for _, y in words),
+            f"the checkbox and its words are on one line ({box}, {words})")
+    s.shot("author-multiple", whole=False)
     several.check()
     options = page.locator(".search-pop li[role=option]")
     f.check(w, options.count() == 2, f"which lists only the characters ({options.all_inner_texts()})")
     options.filter(has_text="Brannoch").click()
     f.check(w, page.locator(".search-pop").count() == 1 and page.locator(".search-pop li[aria-selected=true]").count() == 2,
             "ticking one keeps the list open, both ticked")
-    page.keyboard.press("Escape")
+    # (On a phone its search box isn't focused, not to bring up the keyboard.)
+    page.locator(".search-pop input[type=search]").press("Escape")
+    f.check(w, page.locator(".search-pop").count() == 0, "Escape closes the list")
     f.check(w, editing.locator("button[aria-label=Author]").inner_text().startswith("Aki and Brannoch"), "the picker names both")
+    f.check(w, editing.locator(".msg-side .avatars .avatar").count() == 2, "and its avatars show both before Save")
+    one_id = editing.get_attribute("data-msg")
+    # In view first: the click mustn't be what scrolls.
+    editing.locator("button", has_text="Save").scroll_into_view_if_needed()
+    page.wait_for_timeout(200)
+    watch_top(page, f"article.msg[data-msg='{one_id}']")
     editing.locator("button", has_text="Save").click()
     page.wait_for_selector("article.msg.editing", state="detached", timeout=5000)
+    page.wait_for_timeout(300)
+    stray, start, seen = moved_by(page)
+    f.check(w, stray <= 2, f"saving it doesn't jump the chat ({stray}px: {start} {seen})")
     saved = page.locator("article.msg.char").nth(1)
     f.check(w, saved.locator(".name").inner_text().startswith("Aki and Brannoch")
             and saved.locator(".msg-side .avatars .avatar").count() == 2, "saved, it's by both")
