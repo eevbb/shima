@@ -571,21 +571,31 @@ def check_chat_scroll(s, ids):
 
 
 # Where an element is on screen (its top, from the top of the message list),
-# and the list's scroll position, after each frame is painted: what's seen,
-# not what's put right before the next paint. `sel` finds the element anew
-# each time (it may be built again).
+# and the list's scroll position, in each frame as it's painted. `sel` finds
+# the element anew each time (it may be built again).
+#
+# Read by an IntersectionObserver made anew for each frame: the browser takes
+# its positions once everything that runs before a paint has (animation
+# frames, layout, resize observers). A task posted from the animation frame
+# won't do: the next piece of a reply can come in before it runs, and it'd
+# see the list with that in but not yet put right, which is never painted.
 RECORD_JS = """sel => {
   window.__rec = []; window.__recOn = true;
-  const s = document.querySelector('.messages');
-  const sample = () => {
+  const s = document.querySelector('.messages'), content = s.firstElementChild;
+  const frame = () => {
     const el = document.querySelector(sel);
-    window.__rec.push({t: Math.round(performance.now()), top: s.scrollTop,
-      y: el ? el.getBoundingClientRect().top - s.getBoundingClientRect().top : null,
-      h: s.scrollHeight, streaming: !!document.querySelector('.msg.streaming')});
+    const seen = new IntersectionObserver(entries => {
+      seen.disconnect();
+      const at = target => entries.find(e => e.target === target);
+      const list = at(content), it = at(el), top = list.rootBounds.top;
+      // No size: it was taken out before the paint.
+      window.__rec.push({t: Math.round(list.time), top: top - list.boundingClientRect.top,
+        y: it?.boundingClientRect.width ? it.boundingClientRect.top - top : null});
+    }, {root: s});
+    seen.observe(content);
+    if (el && el !== s) seen.observe(el);
+    if (window.__recOn) requestAnimationFrame(frame);
   };
-  const ch = new MessageChannel();
-  ch.port1.onmessage = sample;
-  const frame = () => { ch.port2.postMessage(0); if (window.__recOn) requestAnimationFrame(frame); };
   requestAnimationFrame(frame);
 }"""
 
