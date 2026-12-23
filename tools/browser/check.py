@@ -493,6 +493,28 @@ def check_message_html(s, ids):
     shown = msg.locator(".text").inner_text()
     f.check(w, "Thoughts shown, tags not." in shown and "<thinking>" not in shown, f"made-up tags are left out, what's in them shown ({shown!r})")
     f.check(w, msg.locator("a[href='https://example.com'][target=_blank]").count() == 1, "links open in a new tab")
+    # A message with a bit of everything, also there to paste into a chat.
+    sample = (ROOT / "examples" / "message-html.md").read_text(encoding="utf-8")
+    page.locator(".composer textarea").fill(sample)
+    send_menu(page, "Post")
+    msg = page.locator("article.msg").last
+    msg.locator(".custom-card").wait_for()
+    text = msg.locator(".text:has(.custom-card)")
+    text.locator("summary").click()
+    shown = text.inner_text()
+    f.check(w, not any(f"HIDDEN {n}" in shown for n in range(1, 6)) and "-->" not in shown.replace("<!-- shown -->", "").replace("as written -->", ""),
+            "comments aren't shown, however many lines they take")
+    f.check(w, "<!-- shown -->" in shown and "<!-- 10. Code" in shown and "<style>body" in shown, "...except in code")
+    f.check(w, text.locator("center strong").count() == 1 and text.locator("summary strong").count() == 1
+            and text.locator("details em").count() == 1 and text.locator("details li").count() == 2, "markdown works in <center> and <details>")
+    f.check(w, text.locator("em", has_text="This line is italic.").count() == 1
+            and text.locator("strong", has_text="This line is bold").count() == 1, "...and right after a block")
+    f.check(w, text.locator(".custom-card .custom-bar").count() == 1 and text.locator(".codeblock").count() == 1,
+            "indented HTML isn't code, and a tag may take several lines")
+    f.check(w, "HP: 10\nMP: 5" in shown and "<status>" not in shown, "lines in made-up tags stay lines")
+    f.check(w, text.locator("a[href='https://example.com/?a=1&b=2']").count() == 1, "&amp; in a link is read")
+    msg.locator("b", has_text="clicking this").click()
+    f.check(w, page.title() != "BROKEN", "scripts and handlers in it don't run")
     s.no_errors("message html")
 
 

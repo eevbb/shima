@@ -9,6 +9,9 @@
 //! text. So a message can't run script or restyle the rest of the page
 //! (and the stylesheet keeps what it positions inside it).
 //!
+//! Comments, `<style>` blocks and made-up tags are taken out before
+//! markdown, see [`message_html`](crate::message_html).
+//!
 //! On top of markdown: text "in quotes" is wrapped in `<span class="quote">`
 //! (dialogue in roleplay), and fenced code blocks are highlighted and get a
 //! Copy button (handled by [`install_copy_buttons`]).
@@ -19,6 +22,7 @@ use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd,
 use wasm_bindgen::JsCast;
 
 use crate::highlight::{escape, highlight};
+use crate::message_html::MARK;
 
 fn safe_url(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
@@ -184,7 +188,6 @@ const SHOWN_AS_TEXT: &[&str] = &[
     "area",
     "base",
     "basefont",
-    "body",
     "button",
     "canvas",
     "datalist",
@@ -194,8 +197,6 @@ const SHOWN_AS_TEXT: &[&str] = &[
     "form",
     "frame",
     "frameset",
-    "head",
-    "html",
     "iframe",
     "input",
     "keygen",
@@ -204,7 +205,6 @@ const SHOWN_AS_TEXT: &[&str] = &[
     "link",
     "map",
     "math",
-    "meta",
     "noembed",
     "noframes",
     "noscript",
@@ -225,6 +225,16 @@ const SHOWN_AS_TEXT: &[&str] = &[
     "title",
     "xmp",
 ];
+
+pub fn is_allowed_tag(name: &str) -> bool {
+    ALLOWED_TAGS.contains(&name)
+}
+
+/// Whether a tag is left out and what's in it shown: one a message made up,
+/// or a whole page's (`<html>`, `<body>`).
+pub fn is_made_up_tag(name: &str) -> bool {
+    !is_allowed_tag(name) && !SHOWN_AS_TEXT.contains(&name)
+}
 
 /// Whether `url` is a web address (absolute: a relative one would reach
 /// this app), or for pictures, one inline.
@@ -281,15 +291,39 @@ fn attr(tag: &str, name: &str, value: &str) -> Option<String> {
 
 /// A tag found in raw HTML.
 #[derive(Debug, PartialEq)]
-struct RawTag {
-    name: String,
-    closing: bool,
-    attrs: Vec<(String, String)>,
+pub struct RawTag {
+    pub name: String,
+    pub closing: bool,
+    /// Their values with entities (`&amp;`) read.
+    pub attrs: Vec<(String, String)>,
+}
+
+/// An attribute's value with its entities (`&amp;`, `&#38;`) read.
+fn unescape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let len = rest[1..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '#'))
+            .filter(|len| rest[1 + len..].starts_with(';'))
+            .map_or(1, |len| len + 2);
+        // Markdown knows them all.
+        let read = Parser::new(&rest[..len]).find_map(|e| match e {
+            Event::Text(t) => Some(t.into_string()),
+            _ => None,
+        });
+        out.push_str(read.as_deref().unwrap_or(&rest[..len]));
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Parse the tag at the start of `s` (which starts with `<`): the tag and
 /// its length, or `None` if it isn't one.
-fn parse_tag(s: &str) -> Option<(RawTag, usize)> {
+pub fn parse_tag(s: &str) -> Option<(RawTag, usize)> {
     let b = s.as_bytes();
     let mut i = 1;
     let closing = b.get(i) == Some(&b'/');
@@ -345,7 +379,7 @@ fn parse_tag(s: &str) -> Option<(RawTag, usize)> {
             }
         }
         if !attr.is_empty() {
-            attrs.push((attr, value));
+            attrs.push((attr, unescape(&value)));
         }
     }
 }
@@ -369,10 +403,6 @@ impl RawHtml {
                 quotes.text(&rest[..lt], out);
             }
             let tail = &rest[lt..];
-            if let Some(comment) = tail.strip_prefix("<!--") {
-                rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
-                continue;
-            }
             if let Some((tag, len)) = parse_tag(tail) {
                 match self.allow(&tag) {
                     Some(html) if !html.is_empty() => out.push(Event::InlineHtml(html.into())),
@@ -391,7 +421,7 @@ impl RawHtml {
     /// or a made-up one, left out); `None` if the tag is shown as text.
     fn allow(&mut self, tag: &RawTag) -> Option<String> {
         let Some(name) = ALLOWED_TAGS.iter().copied().find(|t| *t == tag.name) else {
-            return (!SHOWN_AS_TEXT.contains(&tag.name.as_str())).then(String::new);
+            return is_made_up_tag(&tag.name).then(String::new);
         };
         if tag.closing {
             let Some(pos) = self.open.iter().rposition(|t| t == name) else { return Some(String::new()) };
@@ -484,15 +514,25 @@ pub const MESSAGES: &str = ".msg .text";
 /// A message's text as HTML; its `<style>` blocks reach what `scope`
 /// selects (see [`MESSAGES`]).
 pub fn to_html(text: &str, scope: &str) -> String {
-    let (text, styles) = take_styles(text);
+    let (text, styles) = crate::message_html::prepare(text);
     let text = text.as_str();
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut events: Vec<Event<'static>> = Vec::new();
     let mut quotes = Quotes::default();
     let mut raw = RawHtml::default();
     let mut code: Option<(String, String)> = None;
+    // Indented lines inside an HTML element: HTML, not code.
+    let mut indented_html = false;
     // Merged, so a shortcode split across text events (`:thumbsup:`) is whole.
     for event in TextMergeStream::new(Parser::new_ext(text, options)) {
+        if indented_html {
+            match event {
+                Event::End(TagEnd::CodeBlock) => indented_html = false,
+                Event::Text(t) => raw.push(&t, &mut quotes, &mut events),
+                _ => {}
+            }
+            continue;
+        }
         if let Some((lang, body)) = &mut code {
             match event {
                 Event::End(TagEnd::CodeBlock) => {
@@ -505,6 +545,9 @@ pub fn to_html(text: &str, scope: &str) -> String {
             continue;
         }
         match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) if !raw.open.is_empty() => {
+                indented_html = true;
+            }
             Event::Start(Tag::CodeBlock(kind)) => {
                 let lang = match kind {
                     CodeBlockKind::Fenced(info) => {
@@ -527,6 +570,8 @@ pub fn to_html(text: &str, scope: &str) -> String {
                 quotes.tag(Event::Start(tag), false, &mut events);
             }
             // A single newline is a line break in chat text, not a space.
+            // After these the line has ended already.
+            Event::SoftBreak if ends_line(events.last()) => events.push(Event::SoftBreak),
             Event::SoftBreak => events.push(Event::HardBreak),
             Event::End(end) => {
                 let block_end = matches!(
@@ -551,33 +596,14 @@ pub fn to_html(text: &str, scope: &str) -> String {
         }
     }
     html::push_html(&mut out, events.into_iter());
-    out
+    out.replace(MARK, "")
 }
 
-/// The text without its `<style>...</style>` blocks, and what was in them.
-/// (Taken out before markdown, as SillyTavern does, so markdown doesn't
-/// see the CSS.)
-fn take_styles(text: &str) -> (String, Vec<String>) {
-    let lower = text.to_ascii_lowercase();
-    let mut out = String::with_capacity(text.len());
-    let mut styles = Vec::new();
-    let mut at = 0;
-    while let Some(open) = lower[at..].find("<style").map(|i| at + i) {
-        // `<style>` or `<style ...>`, not `<styles>`.
-        let after = lower.as_bytes().get(open + 6);
-        let Some(gt) = lower[open..].find('>').map(|i| open + i) else { break };
-        if !matches!(after, Some(b'>' | b' ' | b'\t' | b'\n')) {
-            out.push_str(&text[at..=gt]);
-            at = gt + 1;
-            continue;
-        }
-        let Some(close) = lower[gt..].find("</style").map(|i| gt + i) else { break };
-        out.push_str(&text[at..open]);
-        styles.push(text[gt + 1..close].to_owned());
-        at = lower[close..].find('>').map_or(text.len(), |i| close + i + 1);
-    }
-    out.push_str(&text[at..]);
-    (out, styles)
+/// Whether what was just written is a tag that's a block, so a line break
+/// after it would leave an empty line.
+fn ends_line(last: Option<&Event>) -> bool {
+    let Some(Event::InlineHtml(html)) = last else { return false };
+    ["<details", "</summary>", "<center", "<hr"].iter().any(|tag| html.starts_with(tag))
 }
 
 /// One click handler for every code block's Copy button (they're in
@@ -665,6 +691,15 @@ mod tests {
             html.contains("<video src=\"https://a.b/v.mp4\" loop controls preload=\"metadata\"></video>"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn entities_in_attributes_are_read_once() {
+        let html = to_html("<a href=\"https://a.b/?x=1&amp;y=2&z\" title=\"&quot;&#65;\">x</a>", MESSAGES);
+        assert!(html.contains("href=\"https://a.b/?x=1&amp;y=2&amp;z\" title=\"&quot;A\""), "{html}");
+        // Nor do they hide what isn't allowed.
+        assert!(!to_html("<p style=\"background: &#117;rl(/api/x)\">x</p>", MESSAGES).contains("style"));
+        assert!(!to_html("<a href=\"&#106;avascript:x\">x</a>", MESSAGES).contains("href"));
     }
 
     #[test]

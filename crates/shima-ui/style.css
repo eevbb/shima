@@ -599,6 +599,8 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 .text :is(img, video) { max-width: 100%; height: auto; }
 .text audio { max-width: 100%; }
 .text > * + * { margin-top: 0.6em; }
+/* Left where a block in a message (<details>) ended a paragraph. */
+.text p:empty { display: none; }
 /* Blocks inside quotes, list items and details are spaced the same way. */
 .text :is(p, ul, ol, blockquote, .codeblock, table, h1, h2, h3, h4, h5, h6, hr, details, pre)
   + :is(p, ul, ol, blockquote, .codeblock, table, h1, h2, h3, h4, h5, h6, hr, details, pre) { margin-top: 0.6em; }
