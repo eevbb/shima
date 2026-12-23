@@ -250,6 +250,9 @@ impl Socket {
                     }
                 }
             }
+            ServerMsg::RepliesEnded { chat_id, id, outcome } => {
+                crate::chime::replies_ended(id, &outcome, self.view_of(chat_id).is_some());
+            }
             ServerMsg::CommandResult { request_id, error } => {
                 if let Some(callback) = self.pending.try_update_value(|p| p.remove(&request_id)).flatten() {
                     callback(error.map_or(Ok(()), Err));

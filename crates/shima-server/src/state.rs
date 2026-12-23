@@ -48,6 +48,8 @@ pub struct Inner {
     pub http: shima_providers::reqwest::Client,
     /// Tells every WebSocket when a list (characters, chats...) changed.
     pub changes: broadcast::Sender<Resource>,
+    /// Messages for every tab of one user.
+    pub to_user: broadcast::Sender<(UserId, shima_protocol::ws::ServerMsg)>,
     /// Flips to `true` when the server is shutting down, so long-lived
     /// connections (WebSockets) can close instead of blocking shutdown.
     pub shutdown: watch::Receiver<bool>,

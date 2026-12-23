@@ -1465,16 +1465,20 @@ impl Actor {
         tracing::debug!(chat = %self.id(), ?outcome, "generation ended");
         let go_on = outcome == GenerationOutcome::Done;
         let (chat_id, id) = (self.id(), running.generation.id);
-        self.broadcast(&ServerMsg::GenerationEnded { chat_id, id, outcome });
+        self.broadcast(&ServerMsg::GenerationEnded { chat_id, id, outcome: outcome.clone() });
         // Stopped or failed: the replies after it aren't written either.
         if go_on {
             self.next_in_queue().await;
-            // The replies are written: summarize what they pushed out.
-            if self.running.is_none() {
-                self.auto_summarize(&running.user).await;
-            }
         } else {
             self.queue = None;
+        }
+        if self.running.is_none() {
+            let owner = self.chat.header.owner;
+            let _ = self.state.to_user.send((owner, ServerMsg::RepliesEnded { chat_id, id, outcome }));
+            // The replies are written: summarize what they pushed out.
+            if go_on {
+                self.auto_summarize(&running.user).await;
+            }
         }
     }
 }

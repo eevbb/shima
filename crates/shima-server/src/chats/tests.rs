@@ -79,6 +79,7 @@ pub(crate) async fn setup(provider_url: &str) -> (AppState, UserInfo, std::path:
         logs: crate::logs::LogStore::new(broadcast::channel(16).0),
         http: shima_providers::http_client(),
         changes: broadcast::channel(16).0,
+        to_user: broadcast::channel(16).0,
         shutdown,
     });
     let user = UserInfo { id: Uuid::new_v4(), username: "mo".into(), is_admin: true };
@@ -540,12 +541,22 @@ async fn a_cast_replies_in_turn_each_as_itself() {
         c.until(|m| if let ServerMsg::GenerationEnded { outcome, .. } = m { Some(outcome) } else { None })
             .await
     };
+    let mut to_user = state.to_user.subscribe();
     let send = ChatCommand::Send { text: "Hi all".into(), as_character: None, reply_as: None };
     state.chats.send(&state, chat.id, command(1, send)).ok().unwrap();
     assert_eq!(ended(&mut c).await, GenerationOutcome::Done);
     assert_eq!(ended(&mut c).await, GenerationOutcome::Done);
 
     let messages = state.chats.snapshot(&state, chat.id).await.unwrap().messages;
+    // The owner's tabs hear once that the round of replies is done: after
+    // the last.
+    let (to, msg) = tokio::time::timeout(Duration::from_secs(5), to_user.recv()).await.unwrap().unwrap();
+    assert_eq!(to, user.id);
+    assert_eq!(
+        msg,
+        ServerMsg::RepliesEnded { chat_id: chat.id, id: messages[3].id, outcome: GenerationOutcome::Done }
+    );
+    assert!(to_user.try_recv().is_err(), "only once");
     let by = |m: &shima_protocol::chat::Message| match &m.author {
         Author::Character { character_id, name } => (*character_id, name.clone(), m.text().to_owned()),
         other => (None, other.name().to_owned(), m.text().to_owned()),

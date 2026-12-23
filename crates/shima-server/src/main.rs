@@ -168,6 +168,7 @@ async fn serve(
         models: model_cache::ModelCache::default(),
         http,
         changes,
+        to_user: broadcast::channel(64).0,
         shutdown: shutdown_rx,
     });
 

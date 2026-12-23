@@ -92,6 +92,7 @@ pub fn SettingsPage() -> impl IntoView {
     view! {
         <div class="stack narrow">
             <WithSettings title="Settings" children=|s, version| view! { <SettingsForm settings=s version /> }.into_any() />
+            <crate::chime::SoundSettings />
             <ServerStatus socket />
             <section class="card stack">
                 <h2>"Import from SillyTavern"</h2>

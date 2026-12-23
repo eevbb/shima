@@ -123,6 +123,7 @@ async fn run(mut socket: WebSocket, user: UserInfo, state: AppState) {
 
     let (outbox, mut inbox) = mpsc::unbounded_channel();
     let mut changes = state.changes.subscribe();
+    let mut to_user = state.to_user.subscribe();
     let mut shutdown = state.shutdown.clone();
     let mut conn = Conn { id: connection_id, user, state, outbox, watching: HashSet::new() };
     loop {
@@ -143,6 +144,15 @@ async fn run(mut socket: WebSocket, user: UserInfo, state: AppState) {
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            msg = to_user.recv() => match msg {
+                Ok((user_id, msg)) if user_id == conn.user.id => {
+                    if !send(&mut socket, &msg).await {
+                        break;
+                    }
+                }
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             incoming = socket.recv() => {

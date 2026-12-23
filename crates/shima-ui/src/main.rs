@@ -11,6 +11,7 @@ mod characters;
 mod chat;
 mod chat_info;
 mod chats;
+mod chime;
 mod color_picker;
 mod connections;
 mod css_scope;
@@ -193,6 +194,7 @@ fn Home(user: UserInfo, on_logout: Callback<()>) -> impl IntoView {
     let socket = Socket::connect();
     on_cleanup(move || socket.close());
     provide_context(socket);
+    chime::listen();
     provide_context(user);
     provide_context(OpenChatCharacter(RwSignal::new(None)));
     recent::provide();

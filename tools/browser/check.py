@@ -4557,6 +4557,68 @@ def check_summaries(s, ids):
     f.check(w, saved(None), "emptied, it's the connection's own again")
     s.no_errors("summaries")
 
+def check_sound(s, ids):
+    print(f"- {s.name} sound when replies are done")
+    page, f, w = s.page, s.failures, s.where("sound")
+    # Count the notes played: each starts three oscillators.
+    page.add_init_script("""(() => {
+        window.__notes = 0;
+        const make = AudioContext.prototype.createOscillator;
+        AudioContext.prototype.createOscillator = function () { window.__notes += 1; return make.call(this); };
+    })()""")
+    notes = lambda: page.evaluate("window.__notes")
+    s.goto("/settings")
+    when = page.locator("label", has_text="Sound when replies are done").locator("select")
+    f.check(w, when.input_value() == "off", "it's off to begin with")
+    page.locator("button", has_text="Preview failure").click()
+    f.check(w, notes() == 6, f"Preview plays it, off or not ({notes()})")
+    when.select_option("always")
+    stored = page.evaluate("JSON.parse(localStorage.getItem('shima.chime'))")
+    f.check(w, stored == {"when": "always", "volume": 60}, f"it's kept in this browser ({stored})")
+
+    chat = s.context.request.post("/api/chats", data={"characters": [ids["aki"]]}).json()["id"]
+    s.goto(f"/chat/{chat}")
+    page.wait_for_selector("article.msg")
+    played = lambda n, timeout=5000: page.wait_for_function(f"window.__notes === {n}", timeout=timeout) is not None
+    send(page, "Hello")
+    f.check(w, played(6), f"'Always' plays it in the chat in front ({notes()})")
+
+    page.evaluate("localStorage.setItem('shima.chime', JSON.stringify({when: 'away', volume: 60}))")
+    send(page, "Hello again")
+    page.wait_for_timeout(800)
+    f.check(w, notes() == 6, f"'When you're not looking' doesn't, there ({notes()})")
+    # Another window in front.
+    page.evaluate("document.hasFocus = () => false")
+    send(page, "Still there?")
+    f.check(w, played(12), f"but does when this window isn't focused ({notes()})")
+    page.evaluate("delete document.hasFocus")
+
+    # Away from the chat, in the same tab, during a long reply: it isn't
+    # watched there, but still heard of.
+    page.locator(".composer textarea").fill("Which road?")
+    page.locator(".composer button[type=submit]").click()
+    page.locator(".msg.streaming .text").wait_for(timeout=5000)
+    page.evaluate("""() => { window.__same = true; const a = document.createElement('a'); a.href = '/characters';
+        document.body.append(a); a.click(); a.remove(); }""")
+    page.wait_for_url("**/characters", timeout=5000)
+    f.check(w, page.evaluate("window.__same === true"), "(it went there without reloading)")
+    f.check(w, played(18, 30_000), f"and on another page ({notes()})")
+
+    # Stopped: you were there.
+    s.goto(f"/chat/{chat}")
+    page.wait_for_selector("article.msg")
+    page.evaluate("document.hasFocus = () => false")
+    before = notes()
+    page.locator(".composer textarea").fill("Which road?")
+    page.locator(".composer button[type=submit]").click()
+    page.locator(".msg.streaming .text").wait_for(timeout=5000)
+    page.locator(".composer button.danger").click()
+    page.wait_for_selector(".composer button[type=submit]", timeout=10000)
+    page.wait_for_timeout(800)
+    f.check(w, notes() == before, f"nothing plays when it's stopped ({notes() - before})")
+    page.evaluate("localStorage.removeItem('shima.chime')")
+
+
 CHECKS = [
     check_markdown, check_message_html, check_chat_scroll, check_stream_steady, check_message_editor, check_chat_actions, check_preset_editor,
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
@@ -4564,7 +4626,7 @@ CHECKS = [
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info, check_group_chat,
     check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_logs, check_theme_gallery, check_layout_gallery, check_layouts, check_message_settings, check_reasoning,
-    check_summaries, check_st_import, check_lists,
+    check_summaries, check_st_import, check_lists, check_sound,
 ]
 
 SIZES = {"desktop": DESKTOP, "phone": PHONE}

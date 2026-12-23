@@ -819,6 +819,15 @@ pub mod ws {
             id: Uuid,
             outcome: GenerationOutcome,
         },
+        /// The replies asked for in a chat are all written, or stopped
+        /// short (one failed or was stopped). Sent to every tab of the
+        /// chat's owner, watching the chat or not, so they can let them know.
+        /// `id` is the last reply's generation, the same in each tab.
+        RepliesEnded {
+            chat_id: ChatId,
+            id: Uuid,
+            outcome: GenerationOutcome,
+        },
         /// A summary is being written (one of several, maybe).
         SummaryStarted {
             chat_id: ChatId,
