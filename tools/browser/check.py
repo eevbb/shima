@@ -580,21 +580,23 @@ def check_chat_scroll(s, ids):
 # won't do: the next piece of a reply can come in before it runs, and it'd
 # see the list with that in but not yet put right, which is never painted.
 RECORD_JS = """sel => {
-  window.__rec = []; window.__recOn = true;
+  const rec = window.__rec = []; window.__recOn = true;
   const s = document.querySelector('.messages'), content = s.firstElementChild;
   const frame = () => {
     const el = document.querySelector(sel);
+    const h = document.querySelector('.msg.streaming')?.offsetHeight ?? 0;
     const seen = new IntersectionObserver(entries => {
       seen.disconnect();
       const at = target => entries.find(e => e.target === target);
       const list = at(content), it = at(el), top = list.rootBounds.top;
       // No size: it was taken out before the paint.
-      window.__rec.push({t: Math.round(list.time), top: top - list.boundingClientRect.top,
+      rec.push({t: list.time, h, top: top - list.boundingClientRect.top,
         y: it?.boundingClientRect.width ? it.boundingClientRect.top - top : null});
     }, {root: s});
     seen.observe(content);
     if (el && el !== s) seen.observe(el);
-    if (window.__recOn) requestAnimationFrame(frame);
+    // Not once another recording has begun.
+    if (window.__recOn && window.__rec === rec) requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
 }"""
@@ -602,7 +604,8 @@ RECORD_JS = """sel => {
 
 def recorded(page):
     page.evaluate("window.__recOn = false")
-    return page.evaluate("window.__rec")
+    # Under load the observers can report out of order.
+    return sorted(page.evaluate("window.__rec"), key=lambda r: r["t"])
 
 
 def jumps(rec, key="y", since=0, tolerance=1.5):
@@ -652,6 +655,27 @@ def check_stream_steady(s, ids):
     moved = jumps(rec, since=settled)
     f.check(w, not moved, f"left alone, the list doesn't move while the reply grows, shrinks and is saved ({moved[:6]})")
 
+    # The block going away while the list still slides to the reply: the
+    # slide goes on, one way, to where it was going.
+    for ms in (60, 120, 200, 300, 450):
+        count = page.locator("article.msg").count()
+        page.locator(".composer textarea").fill(f"Now the regex slide {ms}.")
+        # Your message, from the frame it's first in.
+        page.evaluate(RECORD_JS, f"article.msg:nth-child({count + 1} of article.msg)")
+        page.locator(".composer button[type=submit]").click()
+        if ms in (200, 450):
+            # Writing the next message meanwhile doesn't stop it either.
+            page.wait_for_selector(".msg.streaming", timeout=5000)
+            page.locator(".composer textarea").press_sequentially("and so on and on ", delay=25)
+        page.wait_for_function("n => document.querySelectorAll('article.msg:not(.streaming)').length === n", arg=count + 2, timeout=30_000)
+        page.wait_for_timeout(800)
+        rec = recorded(page)
+        ys = [round(r["y"], 1) for r in rec if r["y"] is not None]
+        f.check(w, any(a["h"] > b["h"] + 100 > 100 for a, b in zip(rec, rec[1:])), f"(the reply did shrink, {ms}ms in)")
+        back = [(a, b) for a, b in zip(ys, ys[1:]) if b > a + 1]
+        f.check(w, len(ys) > 10 and not back and -4 <= ys[-1] <= 16,
+                f"a reply shrinking {ms}ms into the slide to it doesn't disturb it (back: {back[:6]}, from {ys[:1]} to {ys[-1:]})")
+
     # Scrolled down to its end while it streams: the block going away
     # doesn't pull the list up.
     count = page.locator("article.msg").count()
@@ -694,6 +718,41 @@ def check_stream_steady(s, ids):
     f.check(w, not moved, f"a new swipe doesn't move its message, from asking to saved ({moved[:6]})")
     f.check(w, slid, "the new swipe slides in, empty while it's on its way")
     s.no_errors("steady streaming")
+
+
+def check_send(s, ids):
+    """Sending: the message box is back to its size at once, and the message
+    is in view, wherever in the chat you were."""
+    print(f"- {s.name} sending")
+    page, f, w = s.page, s.failures, s.where("sending")
+    api = s.context.request
+    wren = api.post("/api/characters", data={"name": "Wren", "first_mes": "Hello.\n\n" * 40}).json()["summary"]["id"]
+    chat = api.post("/api/chats", data={"characters": [wren]}).json()["id"]
+    s.goto(f"/chat/{chat}")
+    page.wait_for_selector("article.msg")
+    page.wait_for_timeout(500)
+    box, scroller = page.locator(".composer textarea"), page.locator(".messages")
+    height = "e => e.offsetHeight"
+    empty = box.evaluate(height)
+    in_view = """() => { const m = [...document.querySelectorAll('article.msg.user')].pop()?.getBoundingClientRect(),
+        l = document.querySelector('.messages').getBoundingClientRect();
+        return !!m && m.top >= l.top - 1 && m.bottom <= l.bottom + 1; }"""
+    for n, how in enumerate(("Post", "Send")):
+        box.fill("One line\n" * 6 + "and the last.")
+        tall = box.evaluate(height)
+        f.check(w, tall > empty + 40, f"the message box grows with its text ({empty} -> {tall})")
+        scroller.evaluate("e => e.scrollTo(0, 0)")
+        page.wait_for_timeout(700)
+        if how == "Post":
+            send_menu(page, "Post")
+        else:
+            page.locator(".composer button[type=submit]").click()
+        page.wait_for_function("n => document.querySelectorAll('article.msg.user').length === n", arg=n + 1)
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        f.check(w, box.evaluate(height) == empty, f"{how}: the box is back to its size ({empty}, now {box.evaluate(height)})")
+        f.check(w, page.evaluate(in_view), f"{how}: from the top of the chat, the message is in view at once")
+    page.wait_for_function("() => document.querySelectorAll('article.msg:not(.streaming)').length === 4", timeout=20_000)
+    s.no_errors("sending")
 
 
 def check_message_editor(s, ids):
@@ -4846,7 +4905,7 @@ def check_avatars(s, ids):
 
 
 CHECKS = [
-    check_markdown, check_message_html, check_chat_scroll, check_stream_steady, check_message_editor, check_chat_actions, check_preset_editor,
+    check_markdown, check_message_html, check_chat_scroll, check_stream_steady, check_send, check_message_editor, check_chat_actions, check_preset_editor,
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,

@@ -247,19 +247,39 @@ pub fn new_id() -> uuid::Uuid {
 
 /// Size a textarea to its text. Its CSS `max-height` caps it (it scrolls
 /// inside beyond that) and `min-height` keeps it from collapsing. The list
-/// it's in keeps its scroll position, so measuring doesn't make it jump.
+/// it's in, or the messages it's under, keep their scroll position, so
+/// measuring doesn't make them jump.
 pub fn fit_textarea(el: &web_sys::HtmlTextAreaElement) {
     use wasm_bindgen::JsCast;
-    let scroller =
-        el.closest(".messages, .page").ok().flatten().and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
-    let kept = scroller.as_ref().map(web_sys::HtmlElement::scroll_top);
+    let around = |selector| el.closest(selector).ok().flatten();
+    let scroller = around(".messages, .page")
+        .or_else(|| around(".chat")?.query_selector(".messages").ok().flatten())
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+    let kept = scroller.as_ref().map(scroll_top);
     let style = web_sys::HtmlElement::style(el);
     let _ = style.set_property("height", "auto");
     let border = el.offset_height() - el.client_height();
     let _ = style.set_property("height", &format!("{}px", el.scroll_height() + border));
-    if let (Some(s), Some(top)) = (scroller, kept) {
-        s.set_scroll_top(top);
+    // Only if it moved: setting it ends a smooth scroll that's going.
+    if let (Some(s), Some(top)) = (scroller, kept)
+        && (scroll_top(&s) - top).abs() > 0.01
+    {
+        set_scroll_top(&s, top);
     }
+}
+
+/// An element's scroll position, with the fraction that web-sys drops
+/// (screens scaled to 125%, phones).
+pub fn scroll_top(el: &web_sys::HtmlElement) -> f64 {
+    js_sys::Reflect::get(el, &"scrollTop".into())
+        .ok()
+        .and_then(|top| top.as_f64())
+        .unwrap_or_else(|| f64::from(el.scroll_top()))
+}
+
+/// Scroll an element to `top` at once.
+pub fn set_scroll_top(el: &web_sys::HtmlElement, top: f64) {
+    let _ = js_sys::Reflect::set(el, &"scrollTop".into(), &top.into());
 }
 
 /// "1 message", "3 messages". `word` is the singular; `-y` becomes `-ies`.

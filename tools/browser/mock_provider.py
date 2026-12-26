@@ -2,11 +2,13 @@
 
 Streams a fixed markdown reply word by word; asked to "think it over", it
 reasons first; asked for a "regex test", it streams a block for a display
-regex to hide. A connection test it answers in one piece, and a request
+regex to hide ("regex slide N": the block closes N ms
+after the reply starts). A connection test it answers in one piece, and a request
 for a summary with SUMMARY. Usage:
     python mock_provider.py PORT [DELAY_SECONDS]
 """
 import json
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -93,6 +95,16 @@ class Handler(BaseHTTPRequestHandler):
                 words = (["Before", "the", "block."] + ["[hide]"]
                          + [f"Hidden line {i}.\n\n" for i in range(40)] + ["[/hide]"]
                          + ["After", "the", "block."] * 40)
+            slide = re.findall(rb"regex (?:slide (\d+)|test)", LAST[0])[-1:]
+            if slide and slide[0]:
+                # The same, all while the list still slides to the reply.
+                wait = int(slide[0]) / 1000 / 8
+                for i in range(8):
+                    text = ("Before the block. [hide]" if i == 0 else "") + f"Hidden line {i}.\n\n" * 5
+                    self.wfile.write(f"data: {json.dumps({'choices': [{'delta': {'content': text}}]})}\n\n".encode())
+                    self.wfile.flush()
+                    time.sleep(wait)
+                words = ["[/hide]"] + ["After", "the", "block."] * 10
             for word in words:
                 chunk = {"choices": [{"delta": {"content": word + " "}}]}
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())

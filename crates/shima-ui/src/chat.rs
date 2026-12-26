@@ -45,7 +45,7 @@ use crate::socket::{ChatView, Socket};
 use crate::summaries::{PromptMenu, SummariesSection, SummaryStatus};
 use crate::tokens::format_count;
 use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, PageHeader, Pick, PickNote, SearchList};
-use crate::util::{ago, coarse_pointer, fit_textarea, when};
+use crate::util::{ago, coarse_pointer, fit_textarea, scroll_top, set_scroll_top, when};
 
 #[component]
 pub fn ChatPage() -> impl IntoView {
@@ -1068,7 +1068,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                 on:scroll=move |_| {
                 scroll.on_scroll();
                 // Near the earliest shown: show those before.
-                if scroll.top() < 600 && untrack(|| ctx.earlier()) > 0 {
+                if scroll.top() < 600.0 && untrack(|| ctx.earlier()) > 0 {
                     ctx.show_earlier();
                 }
             }>
@@ -1096,8 +1096,8 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                     }
                 />
                 {move || streaming_id.get().map(|_| view! { <StreamingMessage view ctx /> })}
-                <div class="chat-spacer" node_ref=scroll.spacer></div>
                 </div>
+                <div class="chat-floor" node_ref=scroll.floor></div>
             </div>
             <Composer ctx />
             {move || ctx.swipe_list.get().map(|id| view! { <SwipeList id ctx /> })}
@@ -2272,10 +2272,14 @@ fn Composer(ctx: Ctx) -> impl IntoView {
     });
     let generating = move || view.generation.with(Option::is_some);
     let textarea = NodeRef::<html::Textarea>::new();
-    // Grows with the text (also when it's cleared after sending).
+    // As tall as the text, also when it's cleared by sending.
     Effect::new(move |_| {
-        text.track();
+        let text = text.get();
         if let Some(el) = textarea.get() {
+            // `bind:value` may not have put it in yet: measure the real text.
+            if el.value() != text {
+                el.set_value(&text);
+            }
             fit_textarea(&el);
         }
     });
@@ -2363,15 +2367,21 @@ fn Composer(ctx: Ctx) -> impl IntoView {
                 ChatCommand::Post { text: message.clone(), as_character }
             }
         };
-        ctx.socket.command(view.id, command, move |r| match r {
-            Ok(()) if how == Submit::PostAndContinue => ctx.run(ChatCommand::Continue),
-            Ok(()) => {}
-            Err(e) => {
-                // Give the text back so it isn't lost.
-                if text.get_untracked().is_empty() {
-                    text.set(message);
+        let sending = ctx.scroll.sending;
+        sending.set_value(true);
+        ctx.socket.command(view.id, command, move |r| {
+            // In the list by now, or not coming.
+            sending.try_set_value(false);
+            match r {
+                Ok(()) if how == Submit::PostAndContinue => ctx.run(ChatCommand::Continue),
+                Ok(()) => {}
+                Err(e) => {
+                    // Give the text back so it isn't lost.
+                    if text.get_untracked().is_empty() {
+                        text.set(message);
+                    }
+                    error.set(Some(e));
                 }
-                error.set(Some(e));
             }
         });
     };
@@ -2479,9 +2489,9 @@ fn Composer(ctx: Ctx) -> impl IntoView {
     }
 }
 
-/// How many pixels the spacer's hold may be more than the view needs
-/// before it's trimmed (see `ChatScroll::fit`).
-const HOLD_SLACK: i32 = 3;
+/// How many pixels past the view the floor may hold before it's lowered to
+/// it (see `ChatScroll::fit`).
+const HOLD_SLACK: f64 = 3.0;
 
 /// A reply being written: its id, kind and target, and whether its text
 /// has started arriving.
@@ -2490,51 +2500,63 @@ type Started = (Uuid, GenerationKind, Option<Uuid>, bool);
 /// Scrolling for the message list:
 ///
 /// - opening a chat shows the newest message;
-/// - new messages are followed only while you're at the bottom;
+/// - new messages are followed only while you're at the bottom, except the
+///   one you just sent: that's always brought into view;
 /// - a new reply that starts being written is scrolled to the top of the
 ///   list once (with the message it answers above it, if that's yours and
 ///   fits), then left alone: streaming never moves the list, and you can
 ///   scroll freely while it writes. A new swipe doesn't move the list;
-/// - a spacer after the last message makes that position reachable while the
-///   reply is short, and shrinks as it grows, so the list never jumps;
+/// - a floor under the messages makes that position reachable while the
+///   reply is short: the list is never shorter than it takes to scroll there.
+///   It's in the list's own layout, so there's no moment at which a reply
+///   getting shorter could move the view, not even halfway through that scroll;
 /// - the list getting shorter under the view (a message edited shorter, a
 ///   reply a regex shortens as it streams) doesn't pull the view up: the
-///   spacer holds the room until you scroll back up.
+///   floor holds the room until you scroll back up.
 #[derive(Clone, Copy)]
 struct ChatScroll {
     scroller: NodeRef<html::Div>,
     /// Everything in the list, to see it grow: images and fonts loading,
     /// notes opening, a message re-rendering.
     content: NodeRef<html::Div>,
-    spacer: NodeRef<html::Div>,
+    /// Takes no room beside the messages, only keeps the list from being
+    /// shorter than a scroll position needs (see `size_floor`).
+    floor: NodeRef<html::Div>,
+    /// The scroll position the floor now keeps reachable.
+    floor_at: StoredValue<f64>,
     at_bottom: StoredValue<bool>,
     /// Where `to_bottom` last put the list. The scroll event for it comes a
     /// frame later, maybe after the content grew: that one isn't the user
     /// scrolling up, so it mustn't stop the list following.
-    pinned: StoredValue<Option<i32>>,
+    pinned: StoredValue<Option<f64>>,
     /// Where the view was put for the reply being written (or last
-    /// written), in list coordinates: the spacer keeps it reachable.
-    anchor: StoredValue<Option<i32>>,
+    /// written), in list coordinates: the floor keeps it reachable.
+    anchor: StoredValue<Option<f64>>,
+    /// The one smooth scroll to a new reply, while it's going.
+    slide: StoredValue<Option<Slide>>,
+    /// Whether a message you're sending is on its way to the list.
+    sending: StoredValue<bool>,
     /// Where the list was last scrolled to (by you or by this), to tell the
     /// list getting shorter under the view from you scrolling up.
-    last_top: StoredValue<i32>,
-    /// Extra spacer that keeps the view still when the list gets shorter
-    /// under it (see `keep_still`). Trimmed away as you scroll back up, so
-    /// it never shows as blank space.
-    hold: StoredValue<i32>,
+    last_top: StoredValue<f64>,
+    /// The scroll position kept reachable though the list gets shorter under
+    /// it (see `keep_still`): wherever the view is, while a reply is
+    /// written. Lowered as you scroll back up, so it never shows as blank
+    /// space.
+    hold: StoredValue<Option<f64>>,
     /// The first message in view and where its top was in the list: if
     /// something above it changes size, it's kept where it was in the view.
     seen: StoredValue<Option<(String, i32)>>,
     /// A message being moved and where its top is on screen: when the order
     /// changes it's put back there, the one it passed moving around it.
-    steady: StoredValue<Option<(Uuid, i32)>>,
+    steady: StoredValue<Option<(Uuid, f64)>>,
     /// While a reply is written, and for a moment after it's saved: the
     /// list getting shorter under the view then is held, even at the bottom.
     writing: StoredValue<bool>,
     /// Until when (ms) the list may be moving by your doing: a wheel or a
-    /// key just now, a finger's fling still going, or the one smooth scroll
-    /// to a new reply. Any other move up that this didn't make is the list
-    /// getting shorter under the view, and is put back.
+    /// key just now, or a finger's fling still going. Any other move up that
+    /// this didn't make is the list getting shorter under the view, and is
+    /// put back.
     yours_until: StoredValue<f64>,
     /// Whether a finger or button is down on the list (dragging it, or its
     /// scrollbar).
@@ -2543,6 +2565,18 @@ struct ChatScroll {
     /// a tap, nor a sideways swipe of a message).
     dragged: StoredValue<bool>,
 }
+
+/// The smooth scroll to a new reply (see `ChatScroll::slide_on`).
+#[derive(Clone, Copy)]
+struct Slide {
+    /// Where it started; it ends at the anchor.
+    from: f64,
+    /// How long it's been going, and the time of its last frame (ms).
+    elapsed: f64,
+    last: f64,
+}
+
+const SLIDE_MS: f64 = 450.0;
 
 /// How long after a reply is done the list stays held as while it's
 /// written: it's saved (and its row built again) a moment after.
@@ -2553,12 +2587,15 @@ impl ChatScroll {
         let this = Self {
             scroller: NodeRef::new(),
             content: NodeRef::new(),
-            spacer: NodeRef::new(),
+            floor: NodeRef::new(),
+            floor_at: StoredValue::new(0.0),
             at_bottom: StoredValue::new(true),
             pinned: StoredValue::new(None),
             anchor: StoredValue::new(None),
-            last_top: StoredValue::new(0),
-            hold: StoredValue::new(0),
+            slide: StoredValue::new(None),
+            sending: StoredValue::new(false),
+            last_top: StoredValue::new(0.0),
+            hold: StoredValue::new(None),
             seen: StoredValue::new(None),
             steady: StoredValue::new(None),
             writing: StoredValue::new(false),
@@ -2573,7 +2610,12 @@ impl ChatScroll {
                 ev.key().as_str(),
                 "ArrowUp" | "ArrowDown" | "PageUp" | "PageDown" | "Home" | "End" | " " | "Tab"
             );
-            if scrolls && !ev.ctrl_key() && !ev.meta_key() {
+            // Typing in the message box scrolls nothing.
+            let writing = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                .is_some_and(|t| t.closest(".composer").ok().flatten().is_some());
+            if scrolls && !ev.ctrl_key() && !ev.meta_key() && (!writing || ev.key() == "Tab") {
                 this.yours_for(600.0);
             }
         });
@@ -2592,11 +2634,17 @@ impl ChatScroll {
         Effect::new(move |_| {
             if view.generation.with(Option::is_some) {
                 grace.set_value(None);
-                this.writing.set_value(true);
+                if !this.writing.get_value() {
+                    this.writing.set_value(true);
+                    // From before the list is next laid out.
+                    this.hold.set_value(Some(this.last_top.get_value()));
+                    this.size_floor();
+                }
             } else if this.writing.get_value() {
                 grace.set_value(Some(gloo_timers::callback::Timeout::new(WRITING_GRACE_MS, move || {
                     if this.alive() {
                         this.writing.set_value(false);
+                        this.fit();
                     }
                 })));
             }
@@ -2627,14 +2675,22 @@ impl ChatScroll {
             let now = shape.get();
             match (prev.flatten(), now) {
                 (None, Some(_)) => this.later(Self::to_bottom),
-                (Some((before, _)), Some((count, last_is_user))) if count > before && last_is_user => {
+                (Some((before, _)), Some((count, last_is_user)))
+                    if count > before && (last_is_user || this.sending.get_value()) =>
+                {
                     // You (or someone) wrote a message: the next reply anchors anew.
                     this.anchor.set_value(None);
-                    let follow = this.at_bottom.get_value();
+                    // Yours is shown wherever you were in the chat.
+                    let yours = this.sending.get_value();
+                    this.sending.set_value(false);
+                    let follow = yours || this.at_bottom.get_value();
                     this.later(move |s| {
+                        // Room left under a short reply stays: the message
+                        // goes in it, and nothing above moves.
+                        s.hold.set_value(Some(s.top()));
                         s.fit();
                         if follow {
-                            s.to_bottom();
+                            s.show_last();
                         }
                     });
                 }
@@ -2646,7 +2702,7 @@ impl ChatScroll {
 
         // A new reply starting: bring it to the top, once, when its first
         // text arrives (until then there's nothing to read, and the provider
-        // may still fail). A new swipe stays where it is; the spacer only
+        // may still fail). A new swipe stays where it is; the floor only
         // keeps its message's top reachable as it starts again short.
         let started = Memo::new(move |_| {
             view.generation.with(|g| {
@@ -2670,7 +2726,7 @@ impl ChatScroll {
             }
             now
         });
-        // While it streams, only the spacer changes, unless the reply got
+        // While it streams, only the floor changes, unless the reply got
         // shorter under the view.
         Effect::new(move |_| {
             view.generation.with(|g| g.as_ref().map(|g| g.text.len() + g.reasoning.len()));
@@ -2739,6 +2795,7 @@ impl ChatScroll {
 
     /// The list may move by your doing for the next `ms`.
     fn yours_for(self, ms: f64) {
+        self.slide.try_set_value(None);
         let until = js_sys::Date::now() + ms;
         self.yours_until.try_update_value(|u| *u = u.max(until));
     }
@@ -2768,37 +2825,71 @@ impl ChatScroll {
         // could make room. While a reply is written, what was taken out may
         // be back by now; else it's at its new end.
         if let Some(el) = self.scroller.get_untracked() {
-            let (top, last) = (el.scroll_top(), self.last_top.get_value());
-            let at_end = top + el.client_height() >= el.scroll_height() - 1;
-            let shrunk = self.writing.get_value() || at_end;
-            if top < last && shrunk && self.pinned.get_value() != Some(top) && !self.by_you() && self.holds()
-            {
+            let (top, last) = (scroll_top(&el), self.last_top.get_value());
+            let shrunk = self.writing.get_value() || at_end(&el);
+            if top < last && shrunk && !self.is_pinned(top) && !self.by_you() && self.holds() {
                 self.put_back(last);
                 return;
             }
         }
-        if self.hold.get_value() > 0 {
+        if self.hold.get_value().is_some() {
             self.fit();
         }
         self.note_seen();
         if let Some(el) = self.scroller.get_untracked() {
             // Wherever it got to, even where this put it last.
-            self.last_top.set_value(el.scroll_top());
-            if self.pinned.get_value() == Some(el.scroll_top()) {
+            let top = scroll_top(&el);
+            let stayed = same(top, self.last_top.get_value());
+            self.last_top.set_value(top);
+            // Moved and put back within a frame (measuring an editor): being
+            // near the end now, of a list got shorter, is no choice of yours.
+            if self.is_pinned(top) || stayed {
                 return;
             }
             self.pinned.set_value(None);
-            self.at_bottom.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
+            self.at_bottom.set_value(near_end(&el));
+        }
+    }
+
+    /// Whether `top` is where this last put the list.
+    fn is_pinned(self, top: f64) -> bool {
+        self.pinned.get_value().is_some_and(|p| same(p, top))
+    }
+
+    /// Scroll to `top` at once, as this's doing and not yours.
+    fn jump(self, el: &web_sys::HtmlElement, top: f64) {
+        set_scroll_top(el, top);
+        let top = scroll_top(el);
+        self.pinned.set_value(Some(top));
+        self.last_top.set_value(top);
+        if self.writing.get_value() {
+            self.hold.set_value(Some(top));
+            self.size_floor();
         }
     }
 
     fn to_bottom(self) {
         if let Some(el) = self.scroller.get_untracked() {
-            el.set_scroll_top(el.scroll_height());
-            self.pinned.set_value(Some(el.scroll_top()));
-            self.last_top.set_value(el.scroll_top());
+            self.jump(&el, f64::from(el.scroll_height()));
             self.at_bottom.set_value(true);
         }
+    }
+
+    /// Bring the last message's end into view: the list's end, unless a reply
+    /// is already being written below it (that's `align_reply`'s to show).
+    fn show_last(self) {
+        let Some(el) = self.scroller.get_untracked() else { return };
+        let last = self.find(".msg.streaming").and_then(|_| {
+            let list = el.query_selector_all("[data-msg]").ok()?;
+            list.item(list.length().checked_sub(1)?)?.dyn_into::<web_sys::HtmlElement>().ok()
+        });
+        let Some(last) = last else {
+            self.to_bottom();
+            return;
+        };
+        let end = last.offset_top() + last.offset_height() + 8 - el.client_height();
+        self.jump(&el, f64::from(end).max(scroll_top(&el)));
+        self.at_bottom.set_value(true);
     }
 
     /// The message element matching `selector`.
@@ -2810,7 +2901,7 @@ impl ChatScroll {
     /// Scroll the reply being written to the top of the view, or, if the
     /// message before it is yours, that one, as long as the reply still gets
     /// `REPLY_SHARE` of the view (else only that one's end shows above it).
-    /// The spacer keeps that place reachable.
+    /// The floor keeps that place reachable.
     fn align_reply(self) {
         /// The least of the view a new reply gets.
         const REPLY_SHARE: f64 = 0.6;
@@ -2832,14 +2923,51 @@ impl ChatScroll {
             None => reply_top,
         }
         .max(0);
-        self.anchor.set_value(Some(top));
+        self.anchor.set_value(Some(f64::from(top)));
         self.fit();
-        // Its scroll events are as good as yours.
-        self.yours_for(1500.0);
-        let options = web_sys::ScrollToOptions::new();
-        options.set_top(f64::from(top));
-        options.set_behavior(web_sys::ScrollBehavior::Smooth);
-        el.scroll_to_with_scroll_to_options(&options);
+        let still = window()
+            .match_media("(prefers-reduced-motion: reduce)")
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.matches());
+        if still {
+            self.jump(&el, f64::from(top));
+            return;
+        }
+        self.slide.set_value(Some(Slide { from: scroll_top(&el), elapsed: 0.0, last: frame_time() }));
+        self.later(Self::slide_on);
+    }
+
+    /// The next frame of the slide to a new reply, until it's there or you
+    /// scroll. The browser's own smooth scroll won't do: it runs apart from
+    /// the page, and loses its place when the list changes size under it.
+    fn slide_on(self) {
+        let (Some(slide), Some(anchor), Some(el)) =
+            (self.slide.get_value(), self.anchor.get_value(), self.scroller.get_untracked())
+        else {
+            self.slide.set_value(None);
+            return;
+        };
+        if self.pressed.get_value() {
+            self.slide.set_value(None);
+            return;
+        }
+        let now = frame_time();
+        // After a frame that took long it goes on from where it was, rather
+        // than leaping ahead.
+        let elapsed = slide.elapsed + (now - slide.last).clamp(0.0, 34.0);
+        let done = (elapsed / SLIDE_MS).min(1.0);
+        // Slow at both ends.
+        let eased = if done < 0.5 { 4.0 * done.powi(3) } else { 1.0 - (2.0 - 2.0 * done).powi(3) / 2.0 };
+        self.jump(&el, slide.from + (anchor - slide.from) * eased);
+        self.at_bottom.set_value(near_end(&el));
+        self.note_seen();
+        if done < 1.0 {
+            self.slide.set_value(Some(Slide { elapsed, last: now, ..slide }));
+            self.later(Self::slide_on);
+        } else {
+            self.slide.set_value(None);
+        }
     }
 
     /// Keep the top of the element matching `selector` reachable at the top
@@ -2848,7 +2976,7 @@ impl ChatScroll {
         let Some(target) = self.find(selector) else { return };
         // The swipe it had is gone: the list stays where it was.
         self.undo_shrink();
-        self.anchor.set_value(Some((target.offset_top() - 8).max(0)));
+        self.anchor.set_value(Some(f64::from((target.offset_top() - 8).max(0))));
         self.fit();
     }
 
@@ -2860,39 +2988,33 @@ impl ChatScroll {
     }
 
     /// The list's scroll position now.
-    fn top(self) -> i32 {
-        self.scroller.get_untracked().map_or(0, |el| el.scroll_top())
+    fn top(self) -> f64 {
+        self.scroller.get_untracked().map_or(0.0, |el| scroll_top(&el))
     }
 
     /// If the list got shorter under the view, so it's at its end above
-    /// where it was scrolled to (`last_top`), put it back there, the spacer
+    /// where it was scrolled to (`last_top`), put it back there, the floor
     /// holding the room.
     fn undo_shrink(self) {
         self.hold_at(self.last_top.get_value());
     }
 
     /// Back to `top` if the list got shorter and pulled the view above it
-    /// (it's at its end now): the spacer holds the room that takes.
-    fn hold_at(self, top: i32) {
+    /// (it's at its end now): the floor holds the room that takes.
+    fn hold_at(self, top: f64) {
         let Some(el) = self.scroller.get_untracked() else { return };
-        let at_end = el.scroll_top() + el.client_height() >= el.scroll_height() - 1;
-        if el.scroll_top() < top && at_end {
+        if scroll_top(&el) < top && !same(scroll_top(&el), top) && at_end(&el) {
             self.put_back(top);
         }
     }
 
-    /// Scroll back to `top`, the spacer holding any room below the messages
+    /// Scroll back to `top`, the floor holding any room below the messages
     /// that takes.
-    fn put_back(self, top: i32) {
-        let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked()) else {
-            return;
-        };
-        let below = top + el.client_height() - (el.scroll_height() - spacer.offset_height());
-        self.hold.set_value(below.max(0));
-        self.size_spacer();
-        el.set_scroll_top(top);
-        self.pinned.set_value(Some(el.scroll_top()));
-        self.last_top.set_value(el.scroll_top());
+    fn put_back(self, top: f64) {
+        let Some(el) = self.scroller.get_untracked() else { return };
+        self.hold.set_value(Some(top));
+        self.size_floor();
+        self.jump(&el, top);
         self.note_seen();
     }
 
@@ -2902,14 +3024,14 @@ impl ChatScroll {
         let Some(el) = self.scroller.get_untracked() else { return };
         let msg = el.query_selector(&format!("[data-msg=\"{id}\"]")).ok().flatten();
         let Some(msg) = msg.and_then(|m| m.dyn_into::<web_sys::HtmlElement>().ok()) else { return };
-        self.steady.set_value(Some((id, msg.offset_top() - el.scroll_top())));
+        self.steady.set_value(Some((id, f64::from(msg.offset_top()) - scroll_top(&el))));
     }
 
     /// Make a change to one message's size (its editor opening or closing) without
     /// moving it on screen: its top stays where it was, and the list doesn't
     /// follow the bottom (being at the bottom while it was shorter was no
     /// choice of yours). Only if the list would then end above the view does
-    /// the spacer hold the difference.
+    /// the floor hold the difference.
     fn keep_still(self, id: Uuid, change: impl FnOnce()) {
         let selector = format!("[data-msg=\"{id}\"]");
         let find = move |el: &web_sys::HtmlElement| {
@@ -2923,42 +3045,44 @@ impl ChatScroll {
             return;
         };
         // Where the message's top is in the view.
-        let on_screen = msg.offset_top() - el.scroll_top();
+        let on_screen = f64::from(msg.offset_top()) - scroll_top(&el);
         change();
         self.later(move |s| s.put(&id.to_string(), on_screen));
     }
 
-    /// Scroll so message `id`'s top is `on_screen` down the view, the spacer
+    /// Scroll so message `id`'s top is `on_screen` down the view, the floor
     /// holding any room that needs below the messages.
-    fn put(self, id: &str, on_screen: i32) {
-        let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked()) else {
-            return;
-        };
+    fn put(self, id: &str, on_screen: f64) {
+        let Some(el) = self.scroller.get_untracked() else { return };
         let msg = el.query_selector(&format!("[data-msg=\"{id}\"]")).ok().flatten();
         let Some(msg) = msg.and_then(|m| m.dyn_into::<web_sys::HtmlElement>().ok()) else { return };
-        let top = msg.offset_top() - on_screen;
-        if top == el.scroll_top() {
+        let top = f64::from(msg.offset_top()) - on_screen;
+        if same(top, scroll_top(&el)) {
+            self.still_at_bottom(&el);
             return;
         }
-        // How much room below the messages that position needs.
-        let below = top + el.client_height() - (el.scroll_height() - spacer.offset_height());
-        self.hold.set_value(below.max(0));
-        self.size_spacer();
-        el.set_scroll_top(top);
-        self.pinned.set_value(Some(el.scroll_top()));
-        self.last_top.set_value(el.scroll_top());
-        self.at_bottom.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
+        self.hold.set_value(Some(top));
+        self.size_floor();
+        self.jump(&el, top);
+        self.still_at_bottom(&el);
         self.note_seen();
+        self.fit();
+    }
+
+    /// After a change that kept the view still: the list follows its end only
+    /// if it did before and is still there.
+    fn still_at_bottom(self, el: &web_sys::HtmlElement) {
+        self.at_bottom.update_value(|b| *b = *b && near_end(el));
     }
 
     /// Note the first message in view, and where it is in the list.
     fn note_seen(self) {
         let Some(el) = self.scroller.get_untracked() else { return };
-        let top = el.scroll_top();
+        let top = scroll_top(&el);
         let Ok(list) = el.query_selector_all("[data-msg]") else { return };
         let seen = (0..list.length())
             .filter_map(|i| list.item(i)?.dyn_into::<web_sys::HtmlElement>().ok())
-            .find(|m| m.offset_top() + m.offset_height() > top)
+            .find(|m| f64::from(m.offset_top() + m.offset_height()) > top)
             .and_then(|m| Some((m.get_attribute("data-msg")?, m.offset_top())));
         self.seen.set_value(seen);
     }
@@ -2971,37 +3095,96 @@ impl ChatScroll {
         };
         let msg = el.query_selector(&format!("[data-msg=\"{id}\"]")).ok().flatten();
         let Some(msg) = msg.and_then(|m| m.dyn_into::<web_sys::HtmlElement>().ok()) else { return };
-        if msg.offset_top() != was {
-            self.put(&id, was - el.scroll_top());
-        }
-    }
-
-    /// Size the spacer so the anchored reply can sit at the top of the list,
-    /// letting go of any `hold` the view no longer needs.
-    fn fit(self) {
-        if let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked()) {
-            let needed = el.scroll_top() + el.client_height() - (el.scroll_height() - spacer.offset_height());
-            // Only once you've scrolled up past it: positions are read in
-            // whole pixels, so trimming it to the pixel could leave it a
-            // pixel short, pull the list up one, and so on (a slow slide).
-            self.hold.update_value(|h| {
-                if *h > needed + HOLD_SLACK {
-                    *h = needed.max(0);
-                }
-            });
-        }
-        self.size_spacer();
-    }
-
-    fn size_spacer(self) {
-        let (Some(el), Some(spacer)) = (self.scroller.get_untracked(), self.spacer.get_untracked()) else {
+        let moved = msg.offset_top() - was;
+        if moved == 0 {
             return;
-        };
-        let anchored = match self.anchor.get_value() {
-            Some(top) => (el.client_height() - (spacer.offset_top() - top)).max(0),
-            None => 0,
-        };
-        let height = anchored.max(self.hold.get_value());
-        let _ = web_sys::HtmlElement::style(&spacer).set_property("height", &format!("{height}px"));
+        }
+        // The reply's place, below that, moved with it.
+        let by = f64::from(moved);
+        self.anchor.update_value(|a| {
+            if let Some(a) = a.as_mut().filter(|a| f64::from(was) <= **a + 8.0) {
+                *a = (*a + by).max(0.0);
+            }
+        });
+        // And so does a slide to it.
+        self.slide.update_value(|s| {
+            if let Some(s) = s {
+                s.from += by;
+            }
+        });
+        self.put(&id, f64::from(was) - scroll_top(&el));
     }
+
+    /// Size the floor so the anchored reply can sit at the top of the list,
+    /// letting go of any `hold` the view no longer needs. While a reply is
+    /// written, the view is held wherever it is.
+    fn fit(self) {
+        let Some(el) = self.scroller.get_untracked() else { return };
+        let top = scroll_top(&el);
+        let hold = if self.writing.get_value() {
+            Some(top)
+        } else {
+            self.hold
+                .get_value()
+                .map(|h| if h > top + HOLD_SLACK { top } else { h })
+                // Not once the messages reach that far by themselves.
+                .filter(|h| self.messages_end(&el) < h + f64::from(el.client_height()))
+        };
+        self.hold.set_value(hold);
+        self.size_floor();
+    }
+
+    /// How tall the list would be without the floor.
+    fn messages_end(self, el: &web_sys::HtmlElement) -> f64 {
+        let Some(content) = self.content.get_untracked() else { return 0.0 };
+        let padding = window()
+            .get_computed_style(el)
+            .ok()
+            .flatten()
+            .and_then(|s| s.get_property_value("padding-bottom").ok())
+            .and_then(|p| p.trim_end_matches("px").parse::<f64>().ok())
+            .unwrap_or(0.0);
+        f64::from(content.offset_top() + content.offset_height()) + padding
+    }
+
+    /// Put the floor a view's height below the furthest position to keep
+    /// reachable. The view's height is the stylesheet's `100%`, so it's right
+    /// also as the list itself changes size (the message box growing).
+    fn size_floor(self) {
+        let Some(floor) = self.floor.get_untracked() else { return };
+        let at = self.anchor.get_value().unwrap_or(0.0).max(self.hold.get_value().unwrap_or(0.0));
+        if (at - self.floor_at.get_value()).abs() > 0.01 {
+            self.floor_at.set_value(at);
+            let _ = web_sys::HtmlElement::style(&floor).set_property("--at", &format!("{at}px"));
+        }
+    }
+}
+
+/// The time of the frame being made (ms): the same all through it.
+fn frame_time() -> f64 {
+    let get = |of: &wasm_bindgen::JsValue, key: &str| js_sys::Reflect::get(of, &key.into()).ok();
+    get(&document(), "timeline")
+        .and_then(|t| get(&t, "currentTime"))
+        .and_then(|t| t.as_f64())
+        .unwrap_or_else(js_sys::Date::now)
+}
+
+/// Whether two scroll positions are the same, give or take what browsers
+/// round them by.
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.5
+}
+
+/// How far a list is from being scrolled to its end.
+fn left_below(el: &web_sys::HtmlElement) -> f64 {
+    f64::from(el.scroll_height() - el.client_height()) - scroll_top(el)
+}
+
+fn at_end(el: &web_sys::HtmlElement) -> bool {
+    left_below(el) <= 1.0
+}
+
+/// Near enough to the end to follow what's added there.
+fn near_end(el: &web_sys::HtmlElement) -> bool {
+    left_below(el) < 80.0
 }

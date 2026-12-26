@@ -710,6 +710,9 @@ textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0;
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--sp-2) var(--messages-pad) var(--sp-4);
   overscroll-behavior: contain; overflow-anchor: none; position: relative;
 }
+/* Keeps the list tall enough to be scrolled to `--at`, however short what's
+   in it gets (chat.rs `ChatScroll`). Beside the messages, not after them. */
+.chat-floor { position: absolute; top: 0; left: 0; width: 1px; height: calc(var(--at, 0px) + 100%); visibility: hidden; pointer-events: none; }
 .creator-notes { margin-bottom: var(--message-gap); padding: var(--sp-2) var(--sp-3); background: var(--panel); }
 /* In bubbles, a bubble too. */
 .bubbles .creator-notes { border-radius: var(--radius-lg); }
