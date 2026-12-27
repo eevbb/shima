@@ -630,8 +630,10 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 }
 .codeblock-head .lang { flex: 1; }
 .codeblock-head button { min-height: 26px; padding: 0 var(--sp-2); font-size: 0.8rem; border: none; }
-.codeblock pre { padding: var(--sp-3); overflow-x: auto; }
-.text .codeblock code { background: none; border: none; padding: 0; font-size: 0.85rem; line-height: 1.5; white-space: pre; overflow-wrap: normal; }
+/* Long lines wrap, between words where they can (anywhere: from .text). */
+.text pre { white-space: pre-wrap; }
+.codeblock pre { padding: var(--sp-3); }
+.text .codeblock code { background: none; border: none; padding: 0; font-size: 0.85rem; line-height: 1.5; }
 /* Mixed with the text color, so they stay readable on light themes too. */
 .hl-kw { color: color-mix(in oklab, #c792ea 75%, var(--text)); }
 .hl-str { color: color-mix(in oklab, #a5d46a 75%, var(--text)); }

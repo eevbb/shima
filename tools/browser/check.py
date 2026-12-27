@@ -432,6 +432,27 @@ def check_markdown(s, ids):
     f.check(w, look["codeBorder"] == "solid", "inline code has an outline")
     f.check(w, look["nextTag"] == "TABLE" and look["gap"] >= 6, f"space between a code block and a table ({look['gap']}px)")
     f.check(w, msg.locator(".codeblock .hl-kw").count() > 0, "code block highlighted")
+    # Long lines wrap at a space; a word longer than the block is broken; indentation stays.
+    wrap = msg.evaluate("""m => {
+        const pre = m.querySelector('.codeblock pre'), code = pre.querySelector('code'), was = code.innerHTML;
+        const rects = (from, to) => {
+            const r = document.createRange();
+            r.setStart(code.firstChild, from); r.setEnd(code.firstChild, to);
+            return [...r.getClientRects()].filter(b => b.width > 0);
+        };
+        const words = '    ' + 'some words '.repeat(40), long = 'x'.repeat(400);
+        code.textContent = words + '\\n' + long;
+        const split = [...words.matchAll(/\\w+/g)].filter(w => rects(w.index, w.index + w[0].length).length > 1).length;
+        const box = code.getBoundingClientRect(), start = words.length + 1;
+        const out = {
+            over: pre.scrollWidth - pre.clientWidth, split, indent: rects(4, 5)[0].left - box.left,
+            words: new Set(rects(0, words.length).map(b => b.top)).size, long: rects(start, start + 400).length,
+        };
+        code.innerHTML = was;
+        return out;
+    }""")
+    f.check(w, wrap["over"] <= 0 and wrap["words"] > 1 and wrap["long"] > 1 and wrap["split"] == 0 and wrap["indent"] > 10,
+            f"long lines in a code block wrap, between words where they can ({wrap})")
     f.check(w, msg.locator("input[type=checkbox][disabled]").count() == 2, "task list checkboxes")
     off = msg.evaluate("""m => [...m.querySelectorAll('li > input[type=checkbox]')].map(c => {
         const li = c.parentElement, range = document.createRange();
