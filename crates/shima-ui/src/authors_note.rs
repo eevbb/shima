@@ -98,6 +98,7 @@ fn NoteEditor(view: ChatView) -> impl IntoView {
             <AutosaveBar auto />
             <label class="field">
                 <textarea
+                    class="fold-empty open-on-focus"
                     aria-label="Author's note"
                     rows=4
                     placeholder="Sent with every reply in this chat"

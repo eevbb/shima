@@ -747,7 +747,7 @@ def check_send(s, ids):
     print(f"- {s.name} sending")
     page, f, w = s.page, s.failures, s.where("sending")
     api = s.context.request
-    wren = api.post("/api/characters", data={"name": "Wren", "first_mes": "Hello.\n\n" * 40}).json()["summary"]["id"]
+    wren = api.post("/api/characters", data={"name": "Tarn", "first_mes": "Hello.\n\n" * 40}).json()["summary"]["id"]
     chat = api.post("/api/chats", data={"characters": [wren]}).json()["id"]
     s.goto(f"/chat/{chat}")
     page.wait_for_selector("article.msg")
@@ -4196,7 +4196,22 @@ def check_authors_note(s, ids):
     s.goto(f"/chat/{chat}/details")
     box = page.locator(".authors-note")
     text = box.locator("textarea")
+    height = lambda: text.evaluate("e => e.offsetHeight")
+    small = height()
+    text.click()
+    opened = height()
     text.fill("{{char}} is tired.")
+    page.wait_for_timeout(300)
+    typed = height()
+    text.fill("")
+    text.blur()
+    page.wait_for_timeout(400)
+    f.check(w, small < 50 and opened > 2 * small and abs(typed - opened) <= 1 and height() == small,
+            f"empty, it's small until clicked, and again once left ({small}, {opened}, {typed}, {height()})")
+    text.fill("{{char}} is tired.")
+    text.blur()
+    page.wait_for_timeout(300)
+    f.check(w, height() == typed, "with text in it, it stays open")
     f.check(w, appears(box.locator(".field-foot", has_text="token")), "it counts the note's tokens")
     wait_saved(page)
     parts = lambda: api.post(f"/api/chats/{chat}/prompt", data={}).json()["parts"]
