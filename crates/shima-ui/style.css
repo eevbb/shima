@@ -691,11 +691,6 @@ button.icon.danger:hover:not(:disabled) { color: var(--error); }
 /* An empty text box is one line tall, until something is typed in it
    (it needs a placeholder, even " ", for :placeholder-shown). */
 textarea.fold-empty:placeholder-shown { height: var(--control-h); min-height: 0; resize: none; overflow: hidden; }
-/* Or until it's clicked: four lines then, as with text in it (rows=4). It
-   folds a moment after it's left, so a click on something below it lands
-   before that moves. */
-textarea.open-on-focus:placeholder-shown { transition: min-height 0s 0.2s; }
-textarea.open-on-focus:placeholder-shown:focus { min-height: calc(4lh + 20px); transition: none; }
 .chat-head-end { display: flex; align-items: flex-start; gap: var(--sp-1); margin-left: auto; max-width: 100%; }
 .chat-head .chat-close { margin-left: var(--sp-1); }
 .chat-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-1); }
