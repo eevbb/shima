@@ -65,7 +65,7 @@ impl Form {
         let form = RwSignal::new(settings);
         let auto = Autosave::new(Spec {
             label: "your settings".into(),
-            resource: Resource::Settings,
+            resource: Some(Resource::Settings),
             version,
             read: Box::new(move || form.get()),
             write: Box::new(move |s| {

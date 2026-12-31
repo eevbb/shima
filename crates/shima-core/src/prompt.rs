@@ -13,7 +13,7 @@ use crate::card::CharacterCard;
 use crate::lorebook::activate::{LoreSource, Placement, ScanInput, activate};
 use crate::macros::{MapEnv, RenderMode, render};
 use crate::tokens::{self, Tokenizer};
-use shima_protocol::chat::join_names;
+use shima_protocol::chat::{AuthorsNote, NotePlace, join_names};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy)]
@@ -48,6 +48,8 @@ pub struct PromptInput<'a> {
     pub summaries: &'a [SummaryText<'a>],
     /// Lorebooks to scan, in priority order (chat, character, global).
     pub lore: &'a [LoreSource<'a>],
+    /// The chat's author's note.
+    pub note: &'a AuthorsNote,
     /// Which greeting the chat starts with, for `@@is_greeting`.
     pub greeting: Option<usize>,
     /// Seeds `{{random}}`, `{{roll}}` and `{{pick}}`.
@@ -315,6 +317,23 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
     let mut examples_total = 0;
     // Where the summaries go, once it's known which are sent.
     let mut summary_slot: Option<(&PromptBlock, Slot)> = None;
+    let note = |env: &mut MapEnv| {
+        let text = render(&input.note.text, env, RenderMode::Prompt);
+        let text = text.trim();
+        (!text.is_empty()).then(|| Placed {
+            part: PromptPart {
+                role: input.note.role,
+                content: text.to_owned(),
+                source: PartSource::AuthorsNote,
+                tokens: message_tokens(tokenizer, text),
+            },
+            example: None,
+        })
+    };
+    // First of all, so the summaries' slot counts it.
+    if input.note.place == NotePlace::BeforePrompt {
+        before.extend(note(&mut env));
+    }
     for block in preset.blocks.iter().filter(|b| b.enabled) {
         if block.kind == BlockKind::ChatHistory {
             has_history = true;
@@ -352,6 +371,14 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
             Some(depth) => injected.extend(parts.map(|p| (Spot::FromEnd(depth as usize), p))),
             None if has_history => after.extend(parts),
             None => before.extend(parts),
+        }
+    }
+    match input.note.place {
+        NotePlace::BeforePrompt => {}
+        NotePlace::AfterPrompt => before.extend(note(&mut env)),
+        NotePlace::InChat => {
+            let spot = Spot::FromEnd(input.note.depth as usize);
+            injected.extend(note(&mut env).map(|p| (spot, p)));
         }
     }
     // In-chat lore needs a history to go into.
@@ -428,7 +455,8 @@ pub fn assemble(input: &PromptInput<'_>) -> AssembledPrompt {
     let history_used = history.len();
 
     // Depth n goes before the last n messages (deeper than the history: first).
-    // Injections at the same spot keep their order: preset blocks, then lore.
+    // Injections at the same spot keep their order: preset blocks, the
+    // author's note, then lore.
     let position = |spot: Spot| match spot {
         Spot::FromEnd(depth) => history_used.saturating_sub(depth),
         Spot::FromStart(depth) => depth.min(history_used),
@@ -609,6 +637,7 @@ fn breakdown(preset: &Preset, parts: &[PromptPart]) -> TokenBreakdown {
         let total = match &p.source {
             PartSource::History { .. } => &mut t.messages,
             PartSource::Lore { .. } => &mut t.lore,
+            PartSource::AuthorsNote => &mut t.prompt,
             PartSource::Block { id, .. } => match kind(*id) {
                 Some(BlockKind::LoreBefore | BlockKind::LoreAfter) => &mut t.lore,
                 Some(BlockKind::Summary) => &mut t.summaries,
@@ -627,6 +656,9 @@ mod tests {
     use shima_protocol::presets::NamesInPrompt;
     use std::ops::Range;
     use uuid::Uuid;
+
+    static NO_NOTE: AuthorsNote =
+        AuthorsNote { text: String::new(), place: NotePlace::InChat, depth: 4, role: Role::System };
 
     fn card() -> CharacterCard {
         CharacterCard {
@@ -662,6 +694,7 @@ mod tests {
             history,
             summaries: &[],
             lore: &[],
+            note: &NO_NOTE,
             greeting: None,
             seed: 1,
             tokenizer: Tokenizer::Estimate,
@@ -694,6 +727,66 @@ mod tests {
         assert_eq!(out.parts[4].source, PartSource::History { index: 0 });
         assert_eq!((out.history_used, out.history_total), (2, 2));
         assert_eq!(out.tokens, out.parts.iter().map(|p| p.tokens).sum::<usize>());
+    }
+
+    #[test]
+    fn the_authors_note_goes_where_its_set_to() {
+        let (card, preset) = (card(), Preset::default_named("Default"));
+        let history = [h(Role::Assistant, "One"), h(Role::User, "Two"), h(Role::Assistant, "Three")];
+        let with = |text: &str, place, depth, summaries: &[SummaryText<'_>]| {
+            let note = AuthorsNote { text: text.into(), place, depth, role: Role::User };
+            assemble(&PromptInput { note: &note, summaries, ..input(&preset, &card, &history) })
+        };
+        let plain = assemble(&input(&preset, &card, &history));
+        let first = plain.parts.iter().position(|p| p.content == "One").unwrap();
+        let cases = [
+            (NotePlace::BeforePrompt, 4, 0),
+            (NotePlace::AfterPrompt, 4, first),
+            (NotePlace::InChat, 0, first + 3),
+            (NotePlace::InChat, 1, first + 2),
+            (NotePlace::InChat, 99, first),
+        ];
+        for (place, depth, at) in cases {
+            let out = with(" {{char}} is tired. ", place, depth, &[]);
+            let part = &out.parts[at];
+            assert_eq!(
+                (part.content.as_str(), part.role),
+                ("Aki is tired.", Role::User),
+                "{place:?} {depth}"
+            );
+            assert_eq!(part.source, PartSource::AuthorsNote);
+            assert_eq!(out.parts.len(), plain.parts.len() + 1);
+            assert_eq!(out.tokens, plain.tokens + part.tokens);
+            assert_eq!(out.breakdown.prompt, plain.breakdown.prompt + part.tokens);
+        }
+        assert_eq!(with(" \n", NotePlace::BeforePrompt, 0, &[]).parts, plain.parts, "a blank one isn't sent");
+    }
+
+    #[test]
+    fn the_authors_note_leaves_the_summaries_in_their_place() {
+        let (card, mut preset) = (card(), Preset::default_named("Default"));
+        let long = "word ".repeat(400);
+        let history = [h(Role::Assistant, &long), h(Role::User, "Two")];
+        preset.sampling.max_tokens = 100;
+        preset.sampling.context_tokens = 400;
+        let summaries = [SummaryText { id: Uuid::from_u128(1), from: 0, to: 1, text: "Before." }];
+        let order = |place| {
+            let note = AuthorsNote { text: "NOTE".into(), place, ..NO_NOTE.clone() };
+            let out = assemble(&PromptInput {
+                note: &note,
+                summaries: &summaries,
+                ..input(&preset, &card, &history)
+            });
+            let at = |needle: &str| out.parts.iter().position(|p| p.content.contains(needle)).unwrap();
+            (at("NOTE"), at("Write Aki's"), at("Before."), at("Two"))
+        };
+        let (note, main, summary, two) = order(NotePlace::BeforePrompt);
+        assert!(
+            note == 0 && main == 1 && main < summary && summary + 1 == two,
+            "{note} {main} {summary} {two}"
+        );
+        let (note, main, summary, two) = order(NotePlace::AfterPrompt);
+        assert!(main == 0 && summary < note && note + 1 == two, "{note} {main} {summary} {two}");
     }
 
     #[test]

@@ -513,6 +513,8 @@ pub enum PartSource {
         book: String,
         entry: String,
     },
+    /// The chat's author's note.
+    AuthorsNote,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -595,7 +597,8 @@ pub struct SummaryFix {
 /// A prompt's tokens by what they are.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenBreakdown {
-    /// The preset's blocks: instructions, cards, persona, examples.
+    /// The preset's blocks: instructions, cards, persona, examples
+    /// (and the chat's author's note).
     pub prompt: usize,
     pub lore: usize,
     pub summaries: usize,

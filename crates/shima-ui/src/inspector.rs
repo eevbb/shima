@@ -167,6 +167,7 @@ fn message_view(parts: Vec<PromptPart>, approx: &'static str) -> impl IntoView {
             PartSource::Block { name, .. } => name.clone(),
             PartSource::History { index } => format!("message {}", index + 1),
             PartSource::Lore { book, entry } => format!("{book} › {entry}"),
+            PartSource::AuthorsNote => "Author's note".to_owned(),
         })
         .collect::<Vec<_>>()
         .join(" + ");

@@ -335,7 +335,8 @@ impl ChatHub {
         });
         let title = sillytavern::name_from_file(file_name).unwrap_or_else(|| format!("{name} (imported)"));
         let cast = vec![CastMember::new(character_id)];
-        let header = ChatHeader::new(Uuid::new_v4(), user.id, cast, title, st.created_at.unwrap_or(now));
+        let mut header = ChatHeader::new(Uuid::new_v4(), user.id, cast, title, st.created_at.unwrap_or(now));
+        header.authors_note = sillytavern::folder::authors_note(&st.metadata).unwrap_or_default();
         Ok(self.insert(header, ops, &HashMap::from([(character_id, name)])).await?)
     }
 

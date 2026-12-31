@@ -1,7 +1,7 @@
 use serde_json::json;
 use shima_core::card::{CardData, CharacterCard};
 use shima_protocol::characters::CharacterFields;
-use shima_protocol::chat::AttachmentKind;
+use shima_protocol::chat::{AttachmentKind, NotePlace};
 
 use super::*;
 use crate::chats::tests::setup;
@@ -74,7 +74,7 @@ fn folder(dir: &Path) -> BTreeMap<String, PathBuf> {
             "chats/Bo/Bo - 2024-01-02@15h00m00s.jsonl",
             lines(&[
                 json!({"user_name": "Kit", "character_name": "Bo",
-                   "chat_metadata": {"note_prompt": "Short replies.", "persona": "kit.png", "world_info": "Harbor"}}),
+                   "chat_metadata": {"note_prompt": "Short replies.", "note_interval": 2, "note_position": 0, "persona": "kit.png", "world_info": "Harbor"}}),
                 json!({"name": "Kit", "is_user": true, "mes": "Hello.", "force_avatar": "User Avatars/kit.png",
                 "extra": {
                     "media": [{"url": "user/images/Bo/1734_-12.png", "type": "image", "title": "cat.png",
@@ -166,7 +166,10 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
     let gone = &shown.unreadable[0];
     assert!(!gone.reason.contains("Gone"), "the reason is shared: {}", gone.reason);
     assert_eq!(gone.detail.as_deref(), Some("characters/Gone.png, “Nobody”"));
-    assert_eq!(left_out(&shown, Gap::AuthorsNote), Some(&["Bo - 2024-01-02@15h00m00s".to_owned()][..]));
+    assert_eq!(
+        left_out(&shown, Gap::AuthorsNoteInterval),
+        Some(&["Bo - 2024-01-02@15h00m00s".to_owned()][..])
+    );
     assert_eq!(left_out(&shown, Gap::MissingLorebooks), Some(&["Bo".to_owned()][..]));
     assert_eq!(left_out(&shown, Gap::MissingMembers), Some(&["Tavern".to_owned()][..]));
     assert_eq!(left_out(&shown, Gap::Groups), Some(&["Tavern".to_owned()][..]));
@@ -220,6 +223,8 @@ async fn a_folder_is_planned_then_imported_and_importing_again_skips_it() {
         (solo.header.persona_id, solo.header.lorebooks.clone()),
         (Some(kit.id), vec![books["Harbor"]])
     );
+    let note = &solo.header.authors_note;
+    assert_eq!((note.text.as_str(), note.place), ("Short replies.", NotePlace::AfterPrompt));
     assert!(matches!(solo.messages[0].author, Author::User { persona_id: Some(p), .. } if p == kit.id));
     let attached: Vec<_> =
         solo.messages[0].swipes[0].attachments.iter().map(|a| (a.name.as_str(), a.kind, a.size)).collect();

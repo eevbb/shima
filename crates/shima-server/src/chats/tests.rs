@@ -7,8 +7,8 @@ use std::time::Duration;
 use shima_protocol::UserInfo;
 use shima_protocol::characters::CharacterFields;
 use shima_protocol::chat::{
-    Attachment, AttachmentKind, Author, AuthorChoice, CastMember, ChatCommand, ChatOp, GenerationOutcome,
-    ReplyMode,
+    Attachment, AttachmentKind, Author, AuthorChoice, AuthorsNote, CastMember, ChatCommand, ChatOp,
+    GenerationOutcome, ReplyMode,
 };
 use shima_protocol::connections::{AuthHeader, ConnectionInput, ProviderKind};
 use shima_protocol::settings::{Persona, UserSettings};
@@ -363,6 +363,40 @@ async fn posting_as_the_character() {
     let authors: Vec<_> = messages.iter().map(|m| (m.text().to_owned(), m.author.is_character())).collect();
     assert_eq!(authors, [("Line 1".into(), true), ("Line 2".into(), false)]);
     assert_eq!(messages[0].author.name(), "Aki");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_authors_note_is_kept_and_branched() {
+    let mock = MockServer::start().await;
+    let (state, user, dir) = setup(&mock.uri()).await;
+    let fields = CharacterFields { name: "Aki".into(), ..Default::default() };
+    let aki = state.characters.create(fields).await.unwrap();
+    let chat = state.chats.create(&state, &user, vec![aki], None).await.unwrap();
+    let mut c = Client::new();
+    let note = AuthorsNote { text: "It rains.".into(), depth: 5000, ..AuthorsNote::default() };
+    let commands = [
+        ChatCommand::SetAuthorsNote { note: note.clone() },
+        ChatCommand::Post { text: "Hi.".into(), as_character: None },
+    ];
+    for (id, command) in (1..).zip(commands) {
+        let msg = ActorMsg::Command { user: user.clone(), request_id: id, command, outbox: c.tx.clone() };
+        state.chats.send(&state, chat.id, msg).ok().unwrap();
+        let error = c
+            .until(|m| match m {
+                ServerMsg::CommandResult { request_id, error } if request_id == id => Some(error),
+                _ => None,
+            })
+            .await;
+        assert_eq!(error, None);
+    }
+    let kept = AuthorsNote { depth: AuthorsNote::MAX_DEPTH, ..note };
+    let snapshot = state.chats.snapshot(&state, chat.id).await.unwrap();
+    assert_eq!(snapshot.header.authors_note, kept);
+    let branch = state.chats.branch(&state, &user, chat.id, snapshot.messages[0].id).await.unwrap();
+    // As written to disk, header and all.
+    let branch = state.chats.snapshot(&state, branch.id).await.unwrap();
+    assert_eq!(branch.header.authors_note, kept);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

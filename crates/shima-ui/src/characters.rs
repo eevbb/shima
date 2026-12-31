@@ -369,7 +369,7 @@ fn CharacterDetailView(
     let on_server = StoredValue::new(detail.avatar_id.clone());
     let auto = Autosave::new(Spec {
         label: "the character".into(),
-        resource: Resource::Characters,
+        resource: Some(Resource::Characters),
         version,
         read: Box::new(move || CardEdit { fields: form.read(), avatar: avatar_id.get() }),
         write: Box::new(move |e: CardEdit| {

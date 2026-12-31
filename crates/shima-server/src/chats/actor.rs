@@ -19,8 +19,8 @@ use shima_core::lorebook::activate::LoreSource;
 use shima_core::prompt::{HistoryEntry, PromptInput, SummaryText};
 use shima_protocol::characters::card_lorebook_name;
 use shima_protocol::chat::{
-    AttachmentKind, Author, AuthorChoice, CastAuthor, CharacterId, Chat, ChatCommand, ChatEvent, ChatId,
-    ChatOp, ChatSummary, GenInfo, Generation, GenerationKind, GenerationOutcome, Message, MessageId,
+    AttachmentKind, Author, AuthorChoice, AuthorsNote, CastAuthor, CharacterId, Chat, ChatCommand, ChatEvent,
+    ChatId, ChatOp, ChatSummary, GenInfo, Generation, GenerationKind, GenerationOutcome, Message, MessageId,
     ReplyMode, SummaryVersion, Swipe,
 };
 use shima_protocol::connections::ProviderKind;
@@ -780,6 +780,13 @@ impl Actor {
                 }
                 self.commit(vec![ChatOp::LorebooksOffSet { cards, ids }], by).await
             }
+            ChatCommand::SetAuthorsNote { mut note } => {
+                note.depth = note.depth.min(AuthorsNote::MAX_DEPTH);
+                if note == self.chat.header.authors_note {
+                    return Ok(());
+                }
+                self.commit(vec![ChatOp::AuthorsNoteSet { note }], by).await
+            }
             ChatCommand::EditSummary { id, text } => {
                 let summary = self.chat.summary(id).ok_or(NO_SUMMARY)?;
                 let text = text.trim().to_owned();
@@ -1248,6 +1255,7 @@ impl Actor {
             history: &history,
             summaries: &summaries,
             lore: &lore,
+            note: &self.chat.header.authors_note,
             greeting,
             seed: Uuid::new_v4().as_u64_pair().0,
             tokenizer: ctx.tokenizer,

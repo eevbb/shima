@@ -341,7 +341,7 @@ fn LookEditor<T: Look>(initial: T, version: Option<String>) -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let auto = Autosave::new(Spec {
         label: format!("the {}", T::WHAT),
-        resource: T::RESOURCE,
+        resource: Some(T::RESOURCE),
         version,
         read: Box::new(move || item.get()),
         write: Box::new(move |t| {

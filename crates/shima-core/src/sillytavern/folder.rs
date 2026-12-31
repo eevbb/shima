@@ -6,8 +6,10 @@
 //! the parent module and in [`crate::card`].
 
 use serde_json::{Map, Value};
+use shima_protocol::Role;
+use shima_protocol::chat::{AuthorsNote, NotePlace};
 
-use super::{AttachedFrom, ImportError, bool_of, format, int_of, str_of, strings_of};
+use super::{AttachedFrom, ImportError, bool_of, format, int_of, str_of, strings_of, to_int};
 use crate::card::CharacterCard;
 
 /// What `settings.json` says about personas and lorebooks.
@@ -182,7 +184,8 @@ pub fn card_lorebook(card: &CharacterCard) -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Gap {
     // Chats.
-    AuthorsNote,
+    AuthorsNoteOff,
+    AuthorsNoteInterval,
     ChatScenario,
     ChatVariables,
     /// Files whose message points to a file that wasn't in the folder
@@ -222,7 +225,8 @@ impl Gap {
     /// What it is.
     pub fn what(self) -> &'static str {
         match self {
-            Gap::AuthorsNote => "Author's notes",
+            Gap::AuthorsNoteOff => "Author's notes that were turned off",
+            Gap::AuthorsNoteInterval => "Author's notes sent only every few messages",
             Gap::ChatScenario => "Scenarios set for a chat",
             Gap::ChatVariables => "Chat variables",
             Gap::MissingAttachments => "Attached files that aren't in the folder",
@@ -256,8 +260,8 @@ impl Gap {
     /// What happens to it instead.
     pub fn instead(self) -> &'static str {
         match self {
-            Gap::AuthorsNote
-            | Gap::ChatVariables
+            Gap::AuthorsNoteInterval => "they're sent every time",
+            Gap::ChatVariables
             | Gap::CharactersNote
             | Gap::Favorite
             | Gap::PersonaTitle
@@ -273,7 +277,8 @@ impl Gap {
             Gap::Groups => "each group chat becomes a chat with the group's characters",
             Gap::PooledOrder => "the characters reply by talkativeness instead",
             Gap::JoinedCards => "each character replies with its own card",
-            Gap::MissingMembers
+            Gap::AuthorsNoteOff
+            | Gap::MissingMembers
             | Gap::MissingLorebooks
             | Gap::MissingAttachments
             | Gap::LinkedAttachments => "they're left out",
@@ -287,6 +292,39 @@ impl Gap {
     }
 }
 
+/// A chat's author's note, from its metadata: none if it has no text or was
+/// turned off. What isn't set is as SillyTavern starts one.
+pub fn authors_note(meta: &Map<String, Value>) -> Option<AuthorsNote> {
+    let text = note_text(meta).filter(|_| note_interval(meta) > 0)?;
+    let int = |k: &str| meta.get(k).and_then(to_int);
+    let default = AuthorsNote::default();
+    Some(AuthorsNote {
+        text: text.to_owned(),
+        place: match int("note_position") {
+            Some(0) => NotePlace::AfterPrompt,
+            Some(2) => NotePlace::BeforePrompt,
+            _ => NotePlace::InChat,
+        },
+        depth: int("note_depth")
+            .and_then(|d| u32::try_from(d).ok())
+            .map_or(default.depth, |d| d.min(AuthorsNote::MAX_DEPTH)),
+        role: match int("note_role") {
+            Some(1) => Role::User,
+            Some(2) => Role::Assistant,
+            _ => Role::System,
+        },
+    })
+}
+
+fn note_text(meta: &Map<String, Value>) -> Option<&str> {
+    meta.get("note_prompt").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+}
+
+/// It's sent every this many of the user's messages; 0 is never.
+fn note_interval(meta: &Map<String, Value>) -> i64 {
+    meta.get("note_interval").and_then(to_int).unwrap_or(1)
+}
+
 /// What a chat has that shima doesn't.
 pub fn chat_gaps(chat: &super::Chat) -> Vec<Gap> {
     let meta = &chat.metadata;
@@ -297,7 +335,8 @@ pub fn chat_gaps(chat: &super::Chat) -> Vec<Gap> {
     };
     let any = |f: fn(&super::ChatMessage) -> bool| chat.messages.iter().any(f);
     [
-        (Gap::AuthorsNote, has_text("note_prompt")),
+        (Gap::AuthorsNoteOff, note_text(meta).is_some() && note_interval(meta) <= 0),
+        (Gap::AuthorsNoteInterval, note_text(meta).is_some() && note_interval(meta) > 1),
         (Gap::ChatScenario, has_text("scenario")),
         (Gap::ChatVariables, has_items("variables")),
         (
@@ -426,16 +465,40 @@ mod tests {
     }
 
     #[test]
+    fn authors_notes() {
+        let note = |v: Value| authors_note(v.as_object().unwrap());
+        let brief = |place, depth, role| Some(AuthorsNote { text: "Be brief.".into(), place, depth, role });
+        assert_eq!(note(json!({"note_prompt": "Be brief."})), brief(NotePlace::InChat, 4, Role::System));
+        assert_eq!(
+            note(json!({"note_prompt": "Be brief.", "note_position": 1, "note_depth": "0", "note_role": 2})),
+            brief(NotePlace::InChat, 0, Role::Assistant)
+        );
+        assert_eq!(
+            note(json!({"note_prompt": "Be brief.", "note_position": 0, "note_role": 1, "note_interval": 5})),
+            brief(NotePlace::AfterPrompt, 4, Role::User)
+        );
+        assert_eq!(
+            note(json!({"note_prompt": "Be brief.", "note_position": 2})),
+            brief(NotePlace::BeforePrompt, 4, Role::System)
+        );
+        assert_eq!(note(json!({"note_prompt": " ", "note_position": 2})), None);
+        assert_eq!(note(json!({"note_prompt": "Be brief.", "note_interval": 0})), None);
+    }
+
+    #[test]
     fn what_chats_and_lorebooks_have_that_shima_doesnt() {
         let file = [
-            r#"{"user_name":"Mo","character_name":"Aki","chat_metadata":{"note_prompt":"Be brief.","variables":{}}}"#,
+            r#"{"user_name":"Mo","character_name":"Aki","chat_metadata":{"note_prompt":"Be brief.","note_interval":3,"variables":{}}}"#,
             r#"{"name":"Aki","is_user":false,"is_system":true,"mes":"Hidden."}"#,
             r#"{"name":"Mo","is_user":true,"mes":"Look.","extra":{"image":"user/images/x.png"}}"#,
             r#"{"name":"Mo","is_user":true,"mes":"And.","extra":{"media":[{"url":"https://a.b/c.png","append_title":true}]}}"#,
         ]
         .join("\n");
         let chat = super::super::chat(&file, 0).unwrap();
-        assert_eq!(chat_gaps(&chat), [Gap::AuthorsNote, Gap::LinkedAttachments, Gap::PictureCaptions]);
+        assert_eq!(
+            chat_gaps(&chat),
+            [Gap::AuthorsNoteInterval, Gap::LinkedAttachments, Gap::PictureCaptions]
+        );
         assert_eq!(chat.messages[0].attachments, [vec![]]);
         assert_eq!((chat.messages[1].attachments[0].len(), chat.messages[2].attachments[0].len()), (1, 1));
         let book = json!({"entries": {

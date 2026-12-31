@@ -68,8 +68,9 @@ type Running = Shared<LocalBoxFuture<'static, Result<(), String>>>;
 pub struct Spec<T> {
     /// What is being edited, for messages: "the preset".
     pub label: String,
-    /// Changes to this on the server are merged into the editor.
-    pub resource: Resource,
+    /// Changes to this on the server are merged into the editor. For
+    /// something that isn't one, see [`Autosave::follow`].
+    pub resource: Option<Resource>,
     /// The version the editor's state was loaded at.
     pub version: Option<String>,
     /// The editor's state (a tracked read).
@@ -214,14 +215,11 @@ impl Autosave {
                 schedule(&watched, shown);
             }
         });
-        // Changes made elsewhere.
-        let refreshed = SendWrapper::new(core.clone());
-        Effect::new(move |seen: Option<()>| {
-            socket.version(resource);
-            if seen.is_some() {
-                spawn_local(refresh((*refreshed).clone()));
-            }
-        });
+        if let Some(resource) = resource {
+            auto.follow(move || {
+                socket.version(resource);
+            });
+        }
         // Closing the editor saves what's left, then forgets it.
         let core = SendWrapper::new(core);
         on_cleanup(move || {
@@ -243,6 +241,19 @@ impl Autosave {
             }
         });
         auto
+    }
+
+    /// Merge in changes made elsewhere whenever what `changed` reads
+    /// (tracked) changes.
+    pub fn follow(self, changed: impl Fn() + 'static) {
+        let core = SendWrapper::new(self.core.get_value());
+        let changed = SendWrapper::new(changed);
+        Effect::new(move |seen: Option<()>| {
+            changed();
+            if seen.is_some() {
+                spawn_local(refresh((*core).clone()));
+            }
+        });
     }
 
     pub fn state(self) -> Signal<SaveState> {

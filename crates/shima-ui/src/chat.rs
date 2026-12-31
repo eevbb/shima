@@ -28,6 +28,7 @@ use wasm_bindgen::closure::Closure;
 use crate::OpenChatCharacter;
 use crate::api;
 use crate::attachments::Attachments;
+use crate::authors_note::AuthorsNoteSection;
 use crate::cast::{CastEditor, Member, stacked};
 use crate::chat_info::{MessageStats, live_tokens, reply_icons};
 use crate::chats::{Avatar, ShownAvatar, ShownAvatars, character_avatar};
@@ -45,7 +46,7 @@ use crate::socket::{ChatView, Socket};
 use crate::summaries::{PromptMenu, SummariesSection, SummaryStatus};
 use crate::tokens::format_count;
 use crate::ui::{Choose, Ic, Icon, Lead, Menu, MenuItem, Modal, PageHeader, Pick, PickNote, SearchList};
-use crate::util::{ago, coarse_pointer, fit_textarea, scroll_top, set_scroll_top, when};
+use crate::util::{ago, coarse_pointer, fit_textarea, narrow_screen, scroll_top, set_scroll_top, when};
 
 #[component]
 pub fn ChatPage() -> impl IntoView {
@@ -1046,7 +1047,7 @@ fn ChatScreen(id: Uuid) -> impl IntoView {
                         "Preset".into(),
                         "The preset the next reply is written with",
                     )}
-                    {move || tool(Some("/details".into()), None, "Details".into(), "This chat's summaries, lorebooks and regexes")}
+                    {move || tool(Some("/details".into()), None, "Details".into(), "This chat's characters, author's note, summaries, lorebooks and regexes")}
                     {move || tool(Some("/prompt".into()), None, "Prompt".into(), "See the prompt the next reply will be written from")}
                 </nav>
                 <a
@@ -1134,6 +1135,37 @@ fn swipe_keys(ctx: &Ctx) {
         };
         if done {
             ev.prevent_default();
+        }
+    });
+    on_cleanup(move || keys.remove());
+}
+
+/// Tab goes to the message box when nothing has the focus (as after Escape
+/// in it). Otherwise it moves the focus as usual.
+fn tab_to_composer(textarea: NodeRef<html::Textarea>) {
+    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() != "Tab"
+            || ev.default_prevented()
+            || ev.shift_key()
+            || ev.ctrl_key()
+            || ev.alt_key()
+            || ev.meta_key()
+            || keys_taken()
+        {
+            return;
+        }
+        let document = document();
+        let focused = document.active_element().is_some_and(|el| el.tag_name() != "BODY");
+        // A menu, or what covers the chat on a narrow screen, has its own
+        // things to go to.
+        let covers =
+            if narrow_screen() { ".action-menu, .drawer-open, .side-panel.open" } else { ".action-menu" };
+        if focused || document.query_selector(covers).ok().flatten().is_some() {
+            return;
+        }
+        if let Some(el) = textarea.get_untracked() {
+            ev.prevent_default();
+            let _ = el.focus();
         }
     });
     on_cleanup(move || keys.remove());
@@ -1482,6 +1514,10 @@ pub fn DetailsPanel() -> impl IntoView {
             <section class="card stack">
             <h2>"Characters"</h2>
             <CastSection ctx=t.ctx />
+            </section>
+            <section class="card stack">
+            <h2>"Author's note"</h2>
+            <AuthorsNoteSection view=t.ctx.view />
             </section>
             <section class="card stack">
             <h2>"Summaries"</h2>
@@ -2272,6 +2308,7 @@ fn Composer(ctx: Ctx) -> impl IntoView {
     });
     let generating = move || view.generation.with(Option::is_some);
     let textarea = NodeRef::<html::Textarea>::new();
+    tab_to_composer(textarea);
     // As tall as the text, also when it's cleared by sending.
     Effect::new(move |_| {
         let text = text.get();
@@ -2396,6 +2433,13 @@ fn Composer(ctx: Ctx) -> impl IntoView {
         if ev.key() == "Enter" && !ev.shift_key() && !ev.is_composing() && !coarse_pointer() {
             ev.prevent_default();
             submit(main());
+        }
+        // Out of the box, so the chat's keys work (see `swipe_keys`).
+        if ev.key() == "Escape"
+            && !ev.is_composing()
+            && let Some(el) = textarea.get_untracked()
+        {
+            let _ = el.blur();
         }
     };
     let more = move || {

@@ -667,7 +667,7 @@ fn PresetEditor(mut initial: Preset, version: Option<String>) -> impl IntoView {
 
     let auto = Autosave::new(Spec {
         label: "the preset".into(),
-        resource: Resource::Presets,
+        resource: Some(Resource::Presets),
         version,
         read: Box::new(move || preset.get()),
         write: Box::new(move |p| {

@@ -1011,6 +1011,7 @@ async fn add_chat(
     let meta =
         |k: &str| chat.metadata.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     header.persona_id = meta("persona").and_then(|a| personas.get(a)).copied();
+    header.authors_note = folder::authors_note(&chat.metadata).unwrap_or_default();
     header.lorebooks = meta("world_info").map(|w| book_ids(&[w.to_owned()])).unwrap_or_default();
     if let Err(e) = state.chats.add(header, ops, &names).await {
         let _ = tokio::fs::remove_dir_all(files_dir.parent().unwrap_or(&files_dir)).await;

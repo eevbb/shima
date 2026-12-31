@@ -322,10 +322,10 @@ fn LorebookEditor(
             Target::Standalone(_) => "the lorebook".into(),
             Target::Character(_) => "the character's lorebook".into(),
         },
-        resource: match target {
+        resource: Some(match target {
             Target::Standalone(_) => Resource::Lorebooks,
             Target::Character(_) => Resource::Characters,
-        },
+        }),
         version,
         read: Box::new(read),
         write: Box::new(write),

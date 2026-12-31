@@ -4,6 +4,7 @@
 
 mod api;
 mod attachments;
+mod authors_note;
 mod autosave;
 mod block_order;
 mod cast;

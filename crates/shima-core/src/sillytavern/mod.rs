@@ -41,10 +41,13 @@ fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
+fn int_of(v: &Value, key: &str) -> Option<i64> {
+    to_int(v.get(key)?)
+}
+
 // `as` saturates, which is what a lenient reader wants for out-of-range floats.
 #[allow(clippy::cast_possible_truncation)]
-fn int_of(v: &Value, key: &str) -> Option<i64> {
-    let v = v.get(key)?;
+fn to_int(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_f64().map(|f| f.round() as i64)).or_else(|| v.as_str()?.trim().parse().ok())
 }
 

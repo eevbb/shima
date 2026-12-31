@@ -4189,6 +4189,60 @@ def new_reply(s, ids):
     page.wait_for_timeout(300)
 
 
+def check_authors_note(s, ids):
+    print(f"- {s.name} author's note")
+    page, f, w, api = s.page, s.failures, s.where("author's note"), s.context.request
+    chat = api.post("/api/chats", data={"characters": [ids["aki"]]}).json()["id"]
+    s.goto(f"/chat/{chat}/details")
+    box = page.locator(".authors-note")
+    text = box.locator("textarea")
+    text.fill("{{char}} is tired.")
+    f.check(w, appears(box.locator(".field-foot", has_text="token")), "it counts the note's tokens")
+    wait_saved(page)
+    parts = lambda: api.post(f"/api/chats/{chat}/prompt", data={}).json()["parts"]
+    at = lambda ps: next((i for i, p in enumerate(ps) if p["source"]["kind"] == "authors_note"), None)
+    first = lambda ps: next(i for i, p in enumerate(ps) if p["source"]["kind"] == "history")
+    ps = parts()
+    f.check(w, at(ps) is not None and ps[at(ps)]["content"] == "Aki is tired." and ps[at(ps)]["role"] == "system",
+            "it's in the prompt, its macros filled in")
+    box.locator("input[aria-label=Depth]").fill("0")
+    box.locator("input[aria-label=Depth]").press("Enter")
+    box.locator("select").last.select_option("user")
+    page.wait_for_timeout(100)
+    wait_saved(page)
+    ps = parts()
+    f.check(w, at(ps) > first(ps) and ps[at(ps)]["role"] == "user", "at depth 0 it's after the last message, as the role picked")
+    s.shot("authors-note")
+    s.layout("author's note")
+    box.locator("select").first.select_option("before_prompt")
+    page.wait_for_timeout(100)
+    wait_saved(page)
+    f.check(w, at(parts()) == 0, "before the main prompt it comes first")
+    f.check(w, box.locator("input[aria-label=Depth]").count() == 0, "and has no depth to set")
+    box.locator("select").first.select_option("after_prompt")
+    page.wait_for_timeout(100)
+    wait_saved(page)
+    ps = parts()
+    # (The test preset has blocks inside the chat, deeper than it is long.)
+    f.check(w, 0 < at(ps) < first(ps), "after the main prompt it's before the messages")
+
+    # The same chat elsewhere follows along, and a reply waits for the save.
+    other = s.context.new_page()
+    other.goto(f"{BASE}/chat/{chat}/details")
+    other.locator(".authors-note textarea").wait_for()
+    f.check(w, other.locator(".authors-note textarea").input_value() == "{{char}} is tired.", "it's kept")
+    text.fill("{{char}} is wide awake.")
+    other.wait_for_function("document.querySelector('.authors-note textarea').value === '{{char}} is wide awake.'", timeout=5000)
+    f.check(w, True, "a change shows up in another tab")
+    other.close()
+    # Left right after typing, it's still saved.
+    text.fill("Last words.")
+    page.locator(".side-panel .panel-close").click()
+    page.wait_for_timeout(500)
+    f.check(w, parts()[at(parts())]["content"] == "Last words.", "closing the details keeps what was just typed")
+    s.no_errors("author's note")
+
+
 def check_swipe_keys(s, ids):
     if s.page.viewport_size["width"] <= PHONE_BAR:
         return
@@ -4199,7 +4253,17 @@ def check_swipe_keys(s, ids):
     page.keyboard.press("Control+ArrowRight")
     page.wait_for_timeout(500)
     f.check(w, swipe_count(page) == "1/1", "while typing, the arrow keys are the text box's")
-    page.evaluate("document.activeElement.blur()")
+    in_box = "document.activeElement === document.querySelector('.composer textarea')"
+    page.locator(".composer textarea").fill("Half a thought")
+    page.keyboard.press("Escape")
+    f.check(w, page.evaluate("document.activeElement === document.body"), "Escape leaves the message box")
+    page.keyboard.press("Tab")
+    f.check(w, page.evaluate(in_box) and page.locator(".composer textarea").input_value() == "Half a thought",
+            "Tab goes back to it, its text kept")
+    page.keyboard.press("Tab")
+    f.check(w, not page.evaluate(in_box), "from the message box, Tab moves on as usual")
+    page.locator(".composer textarea").fill("")
+    page.keyboard.press("Escape")
     page.evaluate("""() => { window.__counts = [];
         new MutationObserver(() => { const t = document.querySelector('article.msg:last-of-type .swipe-count')?.textContent.trim();
             if (t && window.__counts.at(-1) !== t) window.__counts.push(t); })
@@ -4349,7 +4413,7 @@ def st_folder():
         "worlds/Docks.json": json.dumps({"entries": {"0": {"key": ["dock"], "content": "Ships come and go.",
                                                            "useProbability": True, "probability": 40}}}),
         "chats/Wren/Wren - 2024-01-02@15h00m00s.jsonl": lines(
-            {"user_name": "Mo", "character_name": "Wren", "chat_metadata": {"note_prompt": "Keep it short."}},
+            {"user_name": "Mo", "character_name": "Wren", "chat_metadata": {"note_prompt": "Keep it short.", "note_interval": 4}},
             {"name": "Wren", "is_user": False, "mes": "The tide is out.", "send_date": "2024-01-02T15:00:00.000Z"},
             {"name": "Mo", "is_user": True, "mes": "Then we walk.", "send_date": "2024-01-02T15:01:00.000Z"},
             {"name": "Mo", "is_user": True, "is_system": True, "mes": "(An aside.)", "send_date": "2024-01-02T15:02:00.000Z"}),
@@ -4931,7 +4995,7 @@ CHECKS = [
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
     check_recent, check_regexes, check_stop, check_chat_info, check_group_chat,
-    check_themes, check_swipe_keys, check_touch_swipe, check_clock_skew, check_logs, check_theme_gallery, check_layout_gallery, check_layouts, check_message_settings, check_reasoning,
+    check_themes, check_authors_note, check_swipe_keys, check_touch_swipe, check_clock_skew, check_logs, check_theme_gallery, check_layout_gallery, check_layouts, check_message_settings, check_reasoning,
     check_summaries, check_st_import, check_lists, check_sound, check_avatars,
 ]
 

@@ -228,7 +228,7 @@ fn RegexEditor(initial: RegexScript, version: Option<String>) -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let auto = Autosave::new(Spec {
         label: "the regex".into(),
-        resource: Resource::Regexes,
+        resource: Some(Resource::Regexes),
         version,
         read: Box::new(move || script.get()),
         write: Box::new(move |s| {

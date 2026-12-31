@@ -11,8 +11,8 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::UserId;
 use crate::connections::{ProviderKind, Usage};
+use crate::{Role, UserId};
 
 pub type ChatId = Uuid;
 pub type MessageId = Uuid;
@@ -412,6 +412,46 @@ impl CastMember {
     }
 }
 
+/// A chat's author's note: text of its own put into every prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuthorsNote {
+    /// A macro template. Nothing is sent while it's blank.
+    pub text: String,
+    pub place: NotePlace,
+    /// For [`NotePlace::InChat`]: how many messages from the end (0 = after
+    /// the last message). Kept while it's elsewhere.
+    pub depth: u32,
+    pub role: Role,
+}
+
+impl AuthorsNote {
+    pub const MAX_DEPTH: u32 = 999;
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for AuthorsNote {
+    /// As SillyTavern starts one.
+    fn default() -> Self {
+        Self { text: String::new(), place: NotePlace::InChat, depth: 4, role: Role::System }
+    }
+}
+
+/// Where an author's note goes in the prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotePlace {
+    /// At the very beginning.
+    BeforePrompt,
+    /// Right before the chat history.
+    AfterPrompt,
+    /// Among the chat's messages, at a depth.
+    InChat,
+}
+
 /// The fixed part of a chat, written when it's created and changed only by
 /// its events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -447,6 +487,8 @@ pub struct ChatHeader {
     /// Summaries of its messages, in the order they were written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub summaries: Vec<Summary>,
+    #[serde(default, skip_serializing_if = "AuthorsNote::is_default")]
+    pub authors_note: AuthorsNote,
     /// Where it was imported from, so importing again can skip it:
     /// `sillytavern:chats/Aki/Aki - 2024-01-02@15h00m00s.jsonl`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -469,6 +511,7 @@ impl ChatHeader {
             cards_lorebook_off: BTreeSet::new(),
             lorebooks_off: Vec::new(),
             summaries: Vec::new(),
+            authors_note: AuthorsNote::default(),
             imported_from: None,
         }
     }
@@ -513,6 +556,8 @@ struct HeaderWire {
     #[serde(default)]
     summaries: Vec<Summary>,
     #[serde(default)]
+    authors_note: AuthorsNote,
+    #[serde(default)]
     imported_from: Option<String>,
 }
 
@@ -539,6 +584,7 @@ impl From<HeaderWire> for ChatHeader {
             cards_lorebook_off,
             lorebooks_off: w.lorebooks_off,
             summaries: w.summaries,
+            authors_note: w.authors_note,
             imported_from: w.imported_from,
         }
     }
@@ -649,6 +695,9 @@ pub enum ChatOp {
     /// The chat's persona changed.
     PersonaSet {
         id: Option<Uuid>,
+    },
+    AuthorsNoteSet {
+        note: AuthorsNote,
     },
     /// Before casts: which lorebooks from elsewhere the chat leaves out
     /// changed, `card` being the lead's card lorebook.
@@ -917,6 +966,7 @@ impl Chat {
             ChatOp::Renamed { title } => self.header.title = title,
             ChatOp::LorebooksSet { ids } => self.header.lorebooks = ids,
             ChatOp::PersonaSet { id } => self.header.persona_id = id,
+            ChatOp::AuthorsNoteSet { note } => self.header.authors_note = note,
             ChatOp::LoreOffSet { card, ids } => {
                 self.header.cards_lorebook_off = self.header.lead().filter(|_| card).into_iter().collect();
                 self.header.lorebooks_off = ids;
@@ -1372,6 +1422,9 @@ pub enum ChatCommand {
     /// Play as this persona in the chat (`None`: the default one).
     SetPersona {
         id: Option<Uuid>,
+    },
+    SetAuthorsNote {
+        note: AuthorsNote,
     },
     /// Leave lorebooks from elsewhere out of the chat: these characters'
     /// card lorebooks and these lorebooks (yours, the characters'). Replaces
