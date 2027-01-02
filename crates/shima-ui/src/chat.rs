@@ -2583,6 +2583,9 @@ struct ChatScroll {
     /// Where the list was last scrolled to (by you or by this), to tell the
     /// list getting shorter under the view from you scrolling up.
     last_top: StoredValue<f64>,
+    /// How tall the list's view last was, to tell it changing size (see
+    /// `resized`).
+    height: StoredValue<i32>,
     /// The scroll position kept reachable though the list gets shorter under
     /// it (see `keep_still`): wherever the view is, while a reply is
     /// written. Lowered as you scroll back up, so it never shows as blank
@@ -2639,6 +2642,7 @@ impl ChatScroll {
             slide: StoredValue::new(None),
             sending: StoredValue::new(false),
             last_top: StoredValue::new(0.0),
+            height: StoredValue::new(0),
             hold: StoredValue::new(None),
             seen: StoredValue::new(None),
             steady: StoredValue::new(None),
@@ -2796,6 +2800,9 @@ impl ChatScroll {
                 if !this.alive() {
                     return;
                 }
+                if this.resized() {
+                    return;
+                }
                 // A reply getting shorter as it streams.
                 if this.holds() {
                     this.undo_shrink();
@@ -2864,6 +2871,10 @@ impl ChatScroll {
         if self.pressed.get_value() {
             self.dragged.set_value(true);
         }
+        // The message box getting smaller moves the view up too.
+        if self.resized() {
+            return;
+        }
         // Moved up, and not by you, nor by this: the list got shorter under
         // the view, and the browser moved the view up before anything here
         // could make room. While a reply is written, what was taken out may
@@ -2917,6 +2928,29 @@ impl ChatScroll {
             self.jump(&el, f64::from(el.scroll_height()));
             self.at_bottom.set_value(true);
         }
+    }
+
+    /// If the list's view changed height (the message box growing or getting
+    /// smaller) while it was scrolled to its end, keep it there, also when it
+    /// keeps a reply's place. Not while a reply is written: nothing moves the
+    /// list then. Whether it did.
+    fn resized(self) -> bool {
+        let Some(el) = self.scroller.get_untracked() else { return false };
+        let (before, now) = (self.height.get_value(), el.client_height());
+        if before == now {
+            return false;
+        }
+        self.height.set_value(now);
+        // The furthest it could be scrolled before. Not `at_bottom`: a reply
+        // may have grown past the view since that was noted.
+        let end = (self.messages_end(&el) - f64::from(before)).max(self.floor_at.get_value());
+        if before == 0 || self.writing.get_value() || end - self.last_top.get_value() > 1.0 {
+            return false;
+        }
+        self.to_bottom();
+        self.note_seen();
+        self.fit();
+        true
     }
 
     /// Bring the last message's end into view: the list's end, unless a reply

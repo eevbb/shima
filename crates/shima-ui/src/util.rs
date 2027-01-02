@@ -252,8 +252,10 @@ pub fn new_id() -> uuid::Uuid {
 pub fn fit_textarea(el: &web_sys::HtmlTextAreaElement) {
     use wasm_bindgen::JsCast;
     let around = |selector| el.closest(selector).ok().flatten();
-    let scroller = around(".messages, .page")
-        .or_else(|| around(".chat")?.query_selector(".messages").ok().flatten())
+    // The chat's first: it's in a `.page` too, which isn't what scrolls there.
+    let scroller = around(".chat")
+        .and_then(|chat| chat.query_selector(".messages").ok().flatten())
+        .or_else(|| around(".page"))
         .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
     let kept = scroller.as_ref().map(scroll_top);
     let style = web_sys::HtmlElement::style(el);

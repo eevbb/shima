@@ -776,6 +776,54 @@ def check_send(s, ids):
     s.no_errors("sending")
 
 
+def check_typing_at_bottom(s, ids):
+    """At the bottom of a chat, typing keeps it there: as the message box
+    grows, at its tallest, and as it gets smaller again. Also after a reply,
+    whose place the list keeps."""
+    print(f"- {s.name} typing at the bottom")
+    page, f, w = s.page, s.failures, s.where("typing")
+    api = s.context.request
+    wren = api.post("/api/characters", data={"name": "Sorrel", "first_mes": "Hello.\n\n" * 40}).json()["summary"]["id"]
+    chat = api.post("/api/chats", data={"characters": [wren]}).json()["id"]
+    s.goto(f"/chat/{chat}")
+    page.wait_for_selector("article.msg")
+    page.wait_for_timeout(500)
+    box, scroller = page.locator(".composer textarea"), page.locator(".messages")
+    gap = "e => e.scrollHeight - e.scrollTop - e.clientHeight"
+    frame = "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+
+    def type_lines(when):
+        scroller.evaluate("e => e.scrollTo(0, e.scrollHeight)")
+        page.wait_for_timeout(700)
+        box.click()
+        small, off = box.evaluate("e => e.offsetHeight"), []
+        began = scroller.evaluate("e => e.scrollTop")
+        for key in [k for n in range(14) for k in ("Shift+Enter", "a", "b")] + ["Backspace"] * 42:
+            page.keyboard.press(key)
+            page.evaluate(frame)
+            left = scroller.evaluate(gap)
+            if left > 1.5:
+                off.append((box.evaluate("e => e.offsetHeight"), key, round(left)))
+        f.check(w, not off, f"{when}: typing keeps the chat at the bottom (box from {small}px; off: {off[:12]})")
+        ended = scroller.evaluate("e => e.scrollTop")
+        f.check(w, abs(ended - began) <= 1, f"{when}: with the box empty again the chat is where it was ({began} -> {ended})")
+
+    type_lines("just opened")
+    send(page, "A question.")
+    page.wait_for_timeout(900)
+    type_lines("after a reply")
+    # Scrolled up, it stays where it is instead.
+    scroller.evaluate("e => e.scrollTo(0, 200)")
+    page.wait_for_timeout(700)
+    tops = []
+    for key in ["Shift+Enter", "a"] * 10:
+        page.keyboard.press(key)
+        page.evaluate(frame)
+        tops.append(scroller.evaluate("e => e.scrollTop"))
+    f.check(w, max(tops) - min(tops) <= 1 and abs(tops[0] - 200) <= 1, f"scrolled up, typing doesn't move the chat ({min(tops)}..{max(tops)})")
+    s.no_errors("typing at the bottom")
+
+
 def check_message_editor(s, ids):
     print(f"- {s.name} message editor")
     s.goto(f"/chat/{ids['chat']}")
@@ -4993,7 +5041,7 @@ def check_avatars(s, ids):
 
 
 CHECKS = [
-    check_markdown, check_message_html, check_chat_scroll, check_stream_steady, check_send, check_message_editor, check_chat_actions, check_preset_editor,
+    check_markdown, check_message_html, check_chat_scroll, check_stream_steady, check_send, check_typing_at_bottom, check_message_editor, check_chat_actions, check_preset_editor,
     check_lorebook, check_model_picker, check_keyring, check_personas, check_lore_panel,
     check_character_page, check_importers, check_library, check_autosave, check_reply_with, check_side_panel, check_character_browsing, check_scroll_kept,
     check_character_editor, check_stop_sequences, check_model_cache, check_chat_layout, check_sidebar,
